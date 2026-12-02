@@ -74,6 +74,7 @@ import {
   reopenServiceEstimateSchema,
   resolveServiceEstimateDisputeSchema,
   reworkServiceRequestSchema,
+  resolveServiceRequestSchema,
   roleLabels,
   putServiceConsumablesSchema,
   serviceConsumableIssueIssue,
@@ -86,6 +87,7 @@ import {
   SERVICE_REQUEST_STATUSES,
   SERVICE_WAITING_ON,
   canRunServiceBulkOperation,
+  canResolveServiceRequest,
   canStartServiceWork,
   canUseServiceBulk,
   serviceEstimatePending,
@@ -115,9 +117,11 @@ import {
   serviceResetOnTransition,
   serviceResumeSchema,
   serviceResumeTarget,
+  serviceRollbackFits,
   serviceStatusChangeRequiresReason,
   notifyServiceRequestSchema,
   type ServiceRequestNotifyResultDto,
+  type ServiceRequestWithMailDto,
   serviceStatusChangeSchema,
   setServiceUrgencySchema,
   startServiceRequestSchema,
@@ -1817,6 +1821,38 @@ function assertTransition(
 }
 
 /**
+ * A return from «Решена» is refused when it does not suit the executors of the request
+ * (`serviceRollbackFits`, ADR 0257): `in_work` needs an executor, `new` is for a request without
+ * one. The portal's menu asks the same predicate; the answer here names the arc that fits.
+ *
+ * 422, not 403: the person may make the move, the request is not the kind it is made for, and a
+ * 403 would tell him to ask somebody else for something nobody can grant.
+ *
+ * `door` only picks the words: the acceptance rework (`/rework`) is for the executor's side, which
+ * is not told to «roll back», while the status door (`/status`) belongs to the administrator.
+ */
+function assertRollbackFits(
+  from: ServiceRequestStatus,
+  to: ServiceRequestStatus,
+  executors: ServiceExecutorsRow,
+  door: 'rework' | 'status',
+): void {
+  if (serviceRollbackFits(from, to, executors)) return;
+  if (to === 'new') {
+    throw err.unprocessable(
+      'У заявки есть исполнители — из «Решена» её возвращают в «В работе». В «Новую» откатывают только заявку, закрытую без исполнителя',
+      { status: 'Есть исполнитель' },
+    );
+  }
+  throw err.unprocessable(
+    door === 'rework'
+      ? 'Заявка закрыта без исполнителя — вернуть её на доработку некому. Администратор откатывает её в «Новую»'
+      : 'Заявка закрыта без исполнителя — в «В работе» ей некому работать. Откатите её в «Новую»',
+    { status: 'Нет исполнителя' },
+  );
+}
+
+/**
  * An executor move that **does not change the status**: editing the estimate lines or withdrawing
  * the approval. Such routes have no corridor (there is nothing to move), but the side is the same
  * and still has to be checked: the route is open to "one of the permissions" (`estimate` **or**
@@ -1943,32 +1979,67 @@ function assertConsumablesNotHidden(
 }
 
 /**
- * Сторона «Ведения» у двери, где своего хода нет вовсе, — повтор служебного письма (план аудита
- * исполнителей, Р9; находка Н8).
+ * The side of «Ведение» at a door: the repeat of a service letter (audit plan Р9; finding Н8, a door
+ * with no move of its own) and «Решена» by hand (ADR 0257).
  *
- * ЗАЧЕМ ОНА ЗДЕСЬ. Право маршрута (`serviceRequests.status`) стороны не задаёт: оно есть и у типа
- * контрагента `service` — подрядчику оно открывает ЕГО половину цикла, — то есть держатель
- * назначенной заявки мог бы САМ инициировать повтор служебной рассылки о ней. Сегодня его
- * останавливает область (повторяемых событий два, и в обоих подрядчика на заявке уже нет по
- * построению), но это совпадение построения, а не запрет: появись третье повторяемое событие,
- * сохраняющее подрядчика, — и дверь открылась бы молча.
+ * WHY IT IS HERE. The right of the route (`serviceRequests.status`) does not set a side: it is also
+ * held by the counterparty type `service` — for the contractor it opens HIS half of the cycle — so
+ * the holder of an assigned request could start a service mailing about it himself. Today the scope
+ * stops him (there are two repeatable events, and in both the contractor is by construction no
+ * longer on the request), but that is a coincidence of construction, not a prohibition: a third
+ * repeatable event that keeps the contractor would open the door silently.
  *
- * ПОЧЕМУ КОД НАБОРА, А НЕ ПРАВО. Правило то же и записано один раз в контрактах
- * (`actsAsServiceOperator`): администратор либо держатель `office_equipment_operator`, и ни при
- * каких условиях не подрядчик. Спрашивается оно у самого субъекта — коды наборов принципал читает
- * из БД на каждом запросе, — поэтому реестр профилей соседнего плана здесь не нужен и ждать его
- * незачем. Ни назначение, ни `serviceRequests.execute` двери не открывают: письмо зовёт службу
- * РАЗОБРАТЬ заявку, и повторяет его тот, кто её ведёт.
+ * WHY THE SET CODE, NOT A RIGHT. The rule is the same and written once in the contracts
+ * (`actsAsServiceOperator`): the administrator, or the holder of `office_equipment_operator`, and
+ * under no condition the contractor. It is asked of the subject himself — the principal reads the
+ * set codes from the database on every request — so the registry of profiles of the neighbouring
+ * plan is not needed here and there is no point waiting for it. Neither an assignment nor
+ * `serviceRequests.execute` opens the door: the letter calls the service to SORT THE REQUEST OUT,
+ * and whoever leads the request repeats it.
  *
- * СТОИТ ПОСЛЕ ОБЛАСТИ, как и всякая сторона в модуле: сперва «ваша ли это заявка», потом «ваш ли
- * это шаг». Порядок виден в отказах — подрядчику по чужой заявке отвечает область, по своей
- * назначенной — эта проверка, — и оба отказа попадают в журнал `serviceRequest.access_denied`
- * своими причинами (Р6).
+ * WHERE IT STANDS IS THE CALLER'S CHOICE, and the two callers choose differently on purpose.
+ * `/notify` asks it AFTER the scope (`requireEditable`): first «is this your request», then «is
+ * this your step», so the contractor on a foreign request is answered by the scope and on his own
+ * assigned one by this check — and both refusals reach the `serviceRequest.access_denied` journal
+ * with their own reasons (Р6). `/resolve` asks it BEFORE the request is read: the contractor holds
+ * the right of the route as well, and what he needs is the direct «this is not your step», not a
+ * 404 of someone else's request.
  */
 function assertServiceOperatorSide(p: Principal, requestId: string, action: string): void {
   if (actsAsServiceOperator(p)) return;
   const who = p.role ? roleLabels[p.role] : 'Учётная запись';
   throw serviceDenied.side(`${who} не ${action} — это шаг ведущего заявку`, requestId);
+}
+
+/**
+ * «Решена» by hand is open on this row (ADR 0257) — asked of the same contract predicate that the
+ * portal draws the menu item by. It stands AFTER the scope and the side, and is called twice: on
+ * the row from `requireEditable` (so the letter is not prepared for nothing) and on the row under
+ * the lock (the last word).
+ *
+ * 422, not 409: the row in hand did not change, and the answer «this is closed here» is mended not
+ * by a retry but by another action — the administrator's rollback out of a closed status, or giving
+ * the idea up. The words «version conflict» would tell the person an untruth here.
+ */
+function assertResolvable(p: Principal, row: RequestRow): void {
+  if (
+    canResolveServiceRequest(p, {
+      status: row.status,
+      heldFromStatus: row.heldFromStatus,
+      deletedAt: row.deletedAt?.toISOString() ?? null,
+    })
+  ) {
+    return;
+  }
+  const effective = row.status === 'on_hold' ? row.heldFromStatus : row.status;
+  throw err.unprocessable(
+    `Заявка в статусе «${serviceRequestStatusLabels[row.status]}»${
+      row.status === 'on_hold' && effective
+        ? ` (отложена из «${serviceRequestStatusLabels[effective]}»)`
+        : ''
+    } руками не решается: «Решена» ставится из «Новой», «В работе» и «Отложена» из них. Закрытую или отменённую сначала возвращает откатом администратор`,
+    { status: 'Другой статус' },
+  );
 }
 
 /**
@@ -2600,6 +2671,23 @@ async function applyTransition(
    * сделал.
    */
   const side = await readServiceSide(tx, row.id);
+  /*
+   * BACKSTOP for the return from «Решена» (ADR 0257), under the lock and in the one function every
+   * status change goes through. A request resolved WITHOUT an executor cannot go back to `in_work`:
+   * `service_request_executor_present` demands an executor there, no door assigns anybody to a
+   * `done` request, and the trigger would answer at `COMMIT` with a 500 after the history row and
+   * the mail were already queued. The doors (`/rework`, `/status`) ask the same predicate first and
+   * answer with words suited to them; this line is for the door that forgets to.
+   */
+  assertRollbackFits(
+    row.status,
+    to,
+    {
+      serviceCounterpartyId: side.serviceCounterpartyId,
+      executorCount: side.executorUserIds.length,
+    },
+    'status',
+  );
   const reset = serviceResetOnTransition(row.status, to);
   const now = new Date();
   const set: RequestPatch = {};
@@ -6753,9 +6841,13 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
       );
     }
     assertTransition(p, row.id, row.status, 'in_work', assignment);
+    // The side is the assigned executor OR «Ведение» (ADR 0257): the request is led by hand, and the
+    // operator takes an ASSIGNED request into work for the people who do not open the portal.
     if (!canStartServiceWork({ ...executors, status: row.status }, p, assignment)) {
       const who = p.role ? roleLabels[p.role] : 'Учётная запись';
-      throw err.forbidden(`${who} не берёт эту заявку в работу — это шаг назначенного исполнителя`);
+      throw err.forbidden(
+        `${who} не берёт эту заявку в работу — это шаг назначенного исполнителя или ведущего заявку`,
+      );
     }
     // Приняли в работу — событие переходов (№ 4): службе и стороне заявки, кроме того, кто нажал.
     const mailPlan = await prepareTransitionMail('in_work', p, row.createdBy);
@@ -9222,7 +9314,25 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
       const body = req.body;
       assertSideAllowed(p, req.params.id, 'in_work', ['done']);
       const row = await requireEditable(p, req.params.id);
+      /*
+       * The rework is the return of a RESOLVED request, and the corridor alone does not say so:
+       * `new → in_work` is an arc of the executor's corridor and, since ADR 0257, of «Ведение»'s,
+       * and this door shares its target with it. Without this line `/rework` on a `new` request
+       * would take it into work around `/start` — which demands executors — and, with none, would
+       * reach `service_request_executor_present` at `COMMIT` with a 500. Asked before the corridor:
+       * a person who holds the arc but meets a request of the wrong status is told the status, not
+       * «this is not your step».
+       */
+      if (row.status !== 'done') {
+        throw err.unprocessable(
+          `Вернуть на доработку можно только решённую заявку, а эта в статусе «${serviceRequestStatusLabels[row.status]}»`,
+          { status: 'Другой статус' },
+        );
+      }
       assertTransition(p, row.id, row.status, 'in_work');
+      // A request resolved without an executor has nobody to rework it (ADR 0257): the answer names
+      // the administrator's rollback to «Новая» instead of a 500 from the executor trigger.
+      assertRollbackFits(row.status, 'in_work', await executorsRowOf(row), 'rework');
       // Возврат на доработку — событие переходов: причина в письме, иначе исполнитель узнает факт без дела.
       const mailPlan = await prepareTransitionMail('in_work', p, row.createdBy);
       const reworked = await db.transaction(async (tx) =>
@@ -9245,6 +9355,148 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
         metadata: { reason: body.reason, clearedWarranties: reworked.clearedWarranties },
       });
       return (await getDto(p, row.id))!;
+    },
+  );
+
+  // ── «Решена» by hand ──
+  /**
+   * «РЕШЕНА» FROM THE OPEN STATUSES — THE REQUEST IS LED BY HAND (ADR 0257). The executors write by
+   * email and do not work in the portal, so «Ведение» and the administrator close the request
+   * themselves: from `new` (including one without a single executor), `in_work` and `on_hold`, with
+   * a reason, without the completion window, the estimate and the closing documents.
+   *
+   * ONE DOOR, NOT ONE MORE ARC OF THE CORRIDOR. The corridor arc `in_work → done` is the executor's
+   * move with a date, lines and a document, and opening it to the operator would let him into
+   * `/complete` and `/status`. `PATCH /:id/status` stays cancel and rollbacks, `PATCH /:id/complete`
+   * stays the executor's closing; who may resolve by hand, and from where, is one contract predicate
+   * (`canResolveServiceRequest`), and the portal asks the same one.
+   *
+   * WHAT THE TRANSITION WRITES. The status and the auto-close anchor `done_at` come from
+   * `applyTransition` itself; the completion date comes from here — the Moscow day of «today», like
+   * the executor's closing (it is never in the future, and warranties count from it). The pending
+   * wait for a signature is quenched by the same patch (it would hang on a closed request as a raw
+   * column); the approval snapshot is left alone — it explains on what ground the work was done.
+   * Leaving a hold clears its fields by the transition itself.
+   *
+   * AN OPEN DISPUTE IS CLOSED BY THE SAME TRANSACTION, as a cancel does: the decision «the request is
+   * resolved» is the end of the proceedings, and a dispute left open on a closed request would hold
+   * the ban on acceptance for ever. The outcome is `keep`: the exemption stays as it was, no
+   * signature is gathered, and neither of the other two outcomes («signature needed», «cancel the
+   * request») matches what the person did.
+   *
+   * THE STOCK IS NOT MOVED: for a consumables request from our own shelf the closing by hand writes
+   * nothing off (the write-off is a consequence of the executor's closing, `/complete`), and the
+   * history says so in words: what was issued earlier by the separate issue mark stays a fact, and
+   * this door adds nothing.
+   *
+   * THE SIDE IS ASKED BEFORE THE REQUEST IS READ (like the corridor at acceptance): the contractor
+   * and the executor need the direct answer «this is not your step», not a 404 of someone else's
+   * request. The state is asked under the row lock, of the same predicate the portal draws the menu
+   * item by.
+   */
+  r.patch(
+    '/:id/resolve',
+    { ...canChangeStatus, schema: { params: idParams, body: resolveServiceRequestSchema } },
+    async (req): Promise<ServiceRequestWithMailDto> => {
+      const p = requirePrincipal(req);
+      const body = req.body;
+      assertServiceOperatorSide(p, req.params.id, 'закрывает заявку руками');
+      const row = await requireEditable(p, req.params.id);
+      assertResolvable(p, row);
+      // «Решена» is a transition event: the requester and the service learn that the request was
+      // closed, and why.
+      const mailPlan = await prepareTransitionMail('done', p, row.createdBy);
+      const outcome = await db.transaction(async (tx) => {
+        const locked = await lockRequest(tx, row.id);
+        // The state is decided by the row re-read under the lock: between the first read and the
+        // lock the request could be held out of «Решена», archived or closed. The version check
+        // below would catch that too, but with the words «refresh the data» instead of an answer to
+        // why «Решена» is no longer open here.
+        assertResolvable(p, locked);
+        const ourShelf = serviceRequestConsumablesAreOurs(locked);
+        const dispute = await openDisputeOf(tx, locked.id);
+        // The reason is the person's words, the notes are the system's: what else was closed with
+        // the request and what did not happen. The history must be readable without the audit log.
+        const notes = [
+          ...(dispute
+            ? [
+                `Спор об освобождении от подписи (ревизия ${dispute.revision}) закрыт: освобождение остаётся`,
+              ]
+            : []),
+          ...(ourShelf ? ['Расходники со склада этим закрытием не списывались'] : []),
+        ];
+        const comment = [`Решена: ${body.reason.replace(/[.\s]+$/u, '')}`, ...notes].join('. ');
+        const applied = await applyTransition(tx, {
+          row: locked,
+          to: 'done',
+          version: body.version,
+          actor: p,
+          comment,
+          patch: {
+            completedAt: moscowInstantOf(warrantyToday(), '00:00'),
+            // The pending presentation is quenched together with its origin: a closed request with
+            // a live wait for a signature would be read by the queues as one that still needs
+            // something.
+            estimatePendingRevision: null,
+            estimatePendingSource: null,
+          },
+          mail: mailPlan,
+        });
+        // AFTER THE TRANSITION, as at a cancel: the transition does the version check, and a dispute
+        // closed before it would stay «resolved» on a request that went nowhere. `state = 'open'`
+        // keeps the row from being closed a second time.
+        let disputeRevision: number | null = null;
+        if (dispute) {
+          const resolvedAt = new Date();
+          const [closed] = await tx
+            .update(serviceRequestEstimateDisputes)
+            .set({
+              state: 'resolved',
+              outcome: 'keep',
+              resolvedBy: p.id,
+              resolvedAt,
+              updatedAt: resolvedAt,
+            })
+            .where(
+              and(
+                eq(serviceRequestEstimateDisputes.id, dispute.id),
+                eq(serviceRequestEstimateDisputes.state, 'open'),
+              ),
+            )
+            .returning({ revision: serviceRequestEstimateDisputes.revision });
+          disputeRevision = closed?.revision ?? null;
+        }
+        return { ...applied, disputeRevision, ourShelf };
+      });
+      await writeAudit({
+        actorUserId: p.id,
+        action: 'serviceRequest.resolve',
+        entityType: 'serviceRequest',
+        entityId: row.id,
+        metadata: {
+          from: row.status,
+          // Where the hold was taken from: the transition makes the hold forget it, and «closed a
+          // held request» without the original status does not say what exactly was closed.
+          ...(row.heldFromStatus ? { heldFrom: row.heldFromStatus } : {}),
+          reason: body.reason,
+          ...(outcome.disputeRevision !== null
+            ? { disputeResolved: { revision: outcome.disputeRevision, outcome: 'keep' } }
+            : {}),
+          // The stock did not move — a flag of its own, so that a report on write-offs need not
+          // look for an absence.
+          ...(outcome.ourShelf ? { stockUntouched: true } : {}),
+        },
+      });
+      if (outcome.mailFailed) {
+        await writeAudit({
+          actorUserId: p.id,
+          action: 'serviceRequest.mailFailed',
+          entityType: 'serviceRequest',
+          entityId: row.id,
+          metadata: { event: mailPlan?.intent.event ?? null },
+        });
+      }
+      return { request: (await getDto(p, row.id))!, mail: outcome.mail?.outcome ?? 'not_needed' };
     },
   );
 
@@ -9292,6 +9544,12 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
       );
     }
     assertTransition(p, row.id, row.status, to);
+    // Which return from «Решена» a request gets depends on its executors (ADR 0257): `in_work` for a
+    // request that has them, `new` for one that does not. Asked after the right (a 403 first) and
+    // before the reason (a person asked for the wrong arc is not asked to explain it).
+    if (row.status === 'done') {
+      assertRollbackFits(row.status, to, await executorsRowOf(row), 'status');
+    }
     // Переход, отменяющий чужую работу, требует объяснения: без него в истории останется пара
     // строк, по которой не понять, что именно случилось.
     if (serviceStatusChangeRequiresReason(row.status, to) && !body.reason) {

@@ -416,6 +416,38 @@ export const SERVICE_OPERATOR_TRANSITIONS: Record<ServiceRequestStatus, ServiceR
 };
 
 /**
+ * The one executor move that «Ведение» makes by hand: «В работу» (ADR 0257). The request is led
+ * manually now — the service writes by email, nobody keeps a card in the portal — and the operator
+ * moves the status for the people who do the work.
+ *
+ * A TABLE OF ITS OWN, GATED BY THE PROFILE, NOT BY A PERMISSION. `SERVICE_OPERATOR_TRANSITIONS`
+ * above is opened by `serviceRequests.status`, and that right is held by the contractor's operator
+ * too (his side is cut off before the sum of corridors, but a hand-built set with the same right is
+ * not). The arc here is asked by `actsAsServiceOperator`: «Ведение» is a code of an issued set, and
+ * a right that merely resembles it opens nothing.
+ *
+ * `in_work → done` is NOT here. «Решена» by hand is not a corridor arc: it has its own door with a
+ * reason (`PATCH /:id/resolve`) and its own predicate (`canResolveServiceRequest`), and keeping it
+ * out of the corridor leaves `PATCH /:id/status` and `PATCH /:id/complete` exactly as closed to the
+ * operator as they were.
+ */
+export const SERVICE_OPERATOR_START_TRANSITIONS: Record<
+  ServiceRequestStatus,
+  ServiceRequestStatus[]
+> = {
+  new: ['in_work'], // «В работу» for the assigned people, by «Ведение»
+  it_approved: [], // dead status (0197)
+  assigned: [], // dead status (0224)
+  diagnostics: [], // dead status (0197)
+  estimate_review: [], // dead status (0224)
+  in_work: [],
+  on_hold: [],
+  done: [],
+  accepted: [],
+  cancelled: [],
+};
+
+/**
  * Откаты администратора. Дуги `in_work → estimate_review` здесь намеренно нет: объём работ меняют
  * повторным предъявлением из «В работе» с подъёмом ревизии, и второй путь назад сделал бы этот
  * подъём необязательным — а на нём держится обесценивание подписи (Н3, Р9).
@@ -439,10 +471,46 @@ export const SERVICE_ADMIN_ROLLBACKS: Record<ServiceRequestStatus, ServiceReques
   // откатов **в** `on_hold` нет ни у одного статуса: заморозка — решение оператора, а не ошибка
   // хода, которую администратор отматывает.
   on_hold: [],
-  done: ['in_work'],
+  /*
+   * Two targets, and WHICH ONE a request gets depends on its executors, not on the administrator's
+   * choice (ADR 0257): `serviceRollbackFits` is the one question. A request with executors returns
+   * to `in_work`, as before. A request resolved by hand WITHOUT an executor returns to `new`, the
+   * only open status that may stand without one (`service_request_executor_present` demands an
+   * executor of `in_work`, and no door assigns anybody to a `done` request). Listing both here
+   * keeps the corridor honest about the arcs that exist; the predicate keeps each arc from being
+   * taken by the wrong kind of request.
+   */
+  done: ['in_work', 'new'],
   accepted: ['done'],
   cancelled: ['new'],
 };
+
+/**
+ * Whether a rollback arc fits the executors of the request (ADR 0257). One question for the server
+ * (the door answers 422 naming the other target) and for the portal (the menu offers only the arc
+ * that will be accepted).
+ *
+ * WHY IT EXISTS. «Решена» by hand lets a request be `done` with nobody on it, and from `done` the
+ * request has two ways back that differ only in the executors: `in_work` needs one (the deferred
+ * trigger would answer 500 at `COMMIT` otherwise, and there is no step in between to assign
+ * anybody), and `new` is where an unassigned request belongs. Taking `new` for a request WITH
+ * executors would not break anything in the database, but it would be a second way to do what
+ * `in_work` does and would leave the people assigned to a request the list shows as «Назначена»;
+ * the owner's decision is one way per kind of request, so it is refused here too.
+ *
+ * Arcs that are not a rollback from `done` have nothing to say about executors and always fit: the
+ * question is asked of any arc so that a caller need not know which ones matter.
+ */
+export function serviceRollbackFits(
+  from: ServiceRequestStatus,
+  to: ServiceRequestStatus,
+  executors: ServiceExecutorsRow,
+): boolean {
+  if (from !== 'done') return true;
+  if (to === 'in_work') return serviceHasExecutors(executors);
+  if (to === 'new') return !serviceHasExecutors(executors);
+  return true;
+}
 
 // ── Ход исполнителя: назначение вместо права ──
 
@@ -509,6 +577,7 @@ export function allowedServiceStatusTransitions(
   subject: AccessSubject | null | undefined,
   assignment?: ServiceExecutorAssignment | null,
   has: (permission: Permission) => boolean = (permission) => can(subject, permission),
+  executors?: ServiceExecutorsRow,
 ): ServiceRequestStatus[] {
   if (!subject) return [];
   // Сторона подрядчика отвечает **вместо** остальных, а не вместе с ними: право
@@ -524,6 +593,11 @@ export function allowedServiceStatusTransitions(
     has('serviceRequests.estimate')
   ) {
     for (const to of SERVICE_EXECUTOR_TRANSITIONS[from]) allowed.add(to);
+  }
+  // «В работу» by hand (ADR 0257): the profile, not the permission, opens it. Whether the request
+  // has anybody to take it is the question of `canStartServiceWork`, not of the corridor.
+  if (actsAsServiceOperator(subject)) {
+    for (const to of SERVICE_OPERATOR_START_TRANSITIONS[from]) allowed.add(to);
   }
   if (has('serviceRequests.assign')) {
     for (const to of SERVICE_ASSIGNER_TRANSITIONS[from]) allowed.add(to);
@@ -548,7 +622,10 @@ export function allowedServiceStatusTransitions(
   if (has('requests.rollbackStatus') && has('serviceRequests.status')) {
     for (const to of SERVICE_ADMIN_ROLLBACKS[from]) allowed.add(to);
   }
-  return [...allowed];
+  // The executors are OPTIONAL, like the assignment: without them the corridor lists every arc that
+  // exists and the door answers for the request (`serviceRollbackFits`). A caller that holds the row
+  // (the portal's menu) passes it and gets only the rollback this request will be given.
+  return [...allowed].filter((to) => !executors || serviceRollbackFits(from, to, executors));
 }
 
 export function canTransitionServiceStatus(
@@ -557,8 +634,9 @@ export function canTransitionServiceStatus(
   subject: AccessSubject | null | undefined,
   assignment?: ServiceExecutorAssignment | null,
   has: (permission: Permission) => boolean = (permission) => can(subject, permission),
+  executors?: ServiceExecutorsRow,
 ): boolean {
-  return allowedServiceStatusTransitions(from, subject, assignment, has).includes(to);
+  return allowedServiceStatusTransitions(from, subject, assignment, has, executors).includes(to);
 }
 
 /**
@@ -661,7 +739,10 @@ export function serviceStatusChangeRequiresReason(
    * обязательна ровно тогда, когда исполнители у заявки уже были. Требуй мы её и здесь, откат
    * молча стал бы строже, чем был, без единой просьбы об этом.
    */
-  if (from === 'done' && to === 'in_work') return true; // возврат на доработку
+  // A return from «Решена» in either direction undoes a closing somebody made: `in_work` is the
+  // rework, `new` is the administrator's rollback of a request resolved without an executor
+  // (ADR 0257). Both leave the history to explain why the closing was taken back.
+  if (from === 'done' && (to === 'in_work' || to === 'new')) return true;
   return false;
 }
 
@@ -785,8 +866,13 @@ function baseServiceReset(
       rejection: true,
     };
   }
-  // Возврат на доработку и одноимённый откат: факт закрытия предъявлен заново.
-  if (from === 'done' && to === 'in_work') return { ...NO_RESET, completion: true };
+  // The rework and the rollback of the same name: the fact of the closing is presented anew. The
+  // rollback of a request resolved without an executor to `new` (ADR 0257) takes the closing back in
+  // the same way: a `new` request with a completion date and a final total would read as finished
+  // work.
+  if (from === 'done' && (to === 'in_work' || to === 'new')) {
+    return { ...NO_RESET, completion: true };
+  }
   if (from === 'accepted' && to === 'done') return { ...NO_RESET, acceptance: true };
   // Остальные переходы не стирают ничего. Согласования объёма работ среди них больше нет вовсе
   // (Р8): «согласовано» статуса не меняет и до этой функции не доходит, а «не согласовано» —
@@ -1506,6 +1592,13 @@ export function canDeclineServiceRequest(
  * Поэтому `start` перестаёт спрашивать коридор в одиночку и получает предикат, как остальные пять
  * действий: статус, наличие исполнителей и сторона. Портал спрашивает его же — иначе он рисовал бы
  * «Принять в работу» у нераспределённой заявки держателю права на объём работ.
+ *
+ * The side is the executor OR «Ведение» (ADR 0257). The request is led by hand now: the people who
+ * do the work write by email and do not open the portal, so the operator moves the status for them.
+ * The executors are still required — «В работу» is the take-over of an ASSIGNED request, and a
+ * request nobody was given is closed by `canResolveServiceRequest`, not started. The operator's
+ * branch comes through `actsAsServiceOperator` (the issued profile code), the same answer the
+ * corridor gives (`SERVICE_OPERATOR_START_TRANSITIONS`), so the menu and the door cannot part.
  */
 export function canStartServiceWork(
   row: Pick<ServiceActionRequest, 'status' | 'serviceCounterpartyId' | 'executorCount'>,
@@ -1515,7 +1608,45 @@ export function canStartServiceWork(
 ): boolean {
   if (row.status !== 'new') return false;
   if (!serviceHasExecutors(row)) return false;
-  return actsAsServiceExecutor(subject, assignment, has);
+  return actsAsServiceExecutor(subject, assignment, has) || actsAsServiceOperator(subject);
+}
+
+/**
+ * Close a request by hand: «Решена» from an open status with a reason (`PATCH /:id/resolve`,
+ * ADR 0257). One predicate for the menu and the handler — the portal draws the item exactly where
+ * the server answers 200.
+ *
+ * WHO: «Ведение» and the administrator, and nobody else — `actsAsServiceOperator`, the profile code
+ * (the administrator has no code and is listed there on his own line; the contractor is excluded
+ * there explicitly). Not the assigned executor, not the requester: the executor closes his work by
+ * the ordinary completion, and the requester asks for a cancel.
+ *
+ * FROM WHICH STATUS: the three open ones — `new` (a request that has executors is shown as
+ * «Назначена», but its status is still `new`), `in_work` and `on_hold`. A request on hold is asked by
+ * the status it was held FROM (`heldFromStatus`): a hold taken from «Решена» is a closed request,
+ * and closing it again would restart the objection window of the auto-close (`done_at`) and
+ * overwrite the completion date. Closed and cancelled requests are returned by the administrator's
+ * rollback first (`SERVICE_ADMIN_ROLLBACKS`), then resolved.
+ *
+ * NOT ARCHIVED: an archived request answers 404 to every changing door (`requireEditable`); the
+ * predicate says the same, so a row of the archive tab never offers the item.
+ *
+ * `deletedAt` and `heldFromStatus` are REQUIRED, not optional with a lenient default: the shape is
+ * assembled by hand in the portal, and a builder that forgot a field must fail the compiler, not
+ * open a door the server will answer with a refusal.
+ */
+export function canResolveServiceRequest(
+  subject: AccessSubject | null | undefined,
+  request: {
+    status: ServiceRequestStatus;
+    heldFromStatus: ServiceRequestStatus | null;
+    deletedAt: string | null;
+  },
+): boolean {
+  if (request.deletedAt !== null) return false;
+  if (!actsAsServiceOperator(subject)) return false;
+  const effective = request.status === 'on_hold' ? request.heldFromStatus : request.status;
+  return effective === 'new' || effective === 'in_work';
 }
 
 /**
@@ -3407,6 +3538,23 @@ export const reworkServiceRequestSchema = z.object({
   reason: reasonSchema,
   version: z.number().int().nonnegative(),
 });
+
+/**
+ * «Решена» by hand (`PATCH /:id/resolve`, ADR 0257): the reason and the version, and nothing else.
+ *
+ * `.strict()` because the door replaces a dialog the old portal never had: any further field
+ * (a completion date, estimate rows, a discount, `forceWithoutDocument`) means a client assembled
+ * around the completion window, and silently dropping it would answer «saved» for content that was
+ * not. The reason is the module's one reason rule (`reasonSchema`, the same as for a cancel or a
+ * hold): a person who closes a request without the work being done owes the history the words.
+ */
+export const resolveServiceRequestSchema = z
+  .object({
+    reason: reasonSchema,
+    version: z.number().int().nonnegative(),
+  })
+  .strict();
+export type ResolveServiceRequestInput = z.infer<typeof resolveServiceRequestSchema>;
 
 /**
  * Заморозка. Причина обязательна (Р107) — тем же `reasonSchema`, что у отмены и отказа: даты

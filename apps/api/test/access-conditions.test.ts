@@ -874,6 +874,16 @@ const FIXTURES: Partial<Record<ManifestRouteKey, RouteFixture>> = {
     payload: { reason: 'подача по-прежнему не работает', version: 1 },
   },
   /*
+   * «Решена» by hand (ADR 0257). The right `serviceRequests.status` opens the handler, and the
+   * handler's first line is the side: the issued profile of «Ведение» or the administrator, which a
+   * synthetic subject «a role plus exactly these rights» never is. The refusal of that line is the
+   * proof the guard let the request in, and in the negative case — the sign that it did not ask.
+   */
+  'PATCH /api/v1/service-requests/:id/resolve': {
+    payload: { reason: 'работу сделали сами, заявку закрываем', version: 1 },
+    selfRefusal: 'это шаг ведущего заявку',
+  },
+  /*
    * Назначение перестало быть переходом (Р5): статуса оно не меняет, коридорного отсева у ручки нет,
    * и первым делом обработчик читает заявку. Доступность считает предикат
    * `canAssignServiceExecutors` — статус, право и «предъявление не висит», — то есть уже за

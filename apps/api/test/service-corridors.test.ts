@@ -6,6 +6,7 @@ import {
   actsAsServiceExecutor,
   allowedServiceStatusTransitions,
   can,
+  canResolveServiceRequest,
   canRunServiceBulkOperation,
   canUseServiceBulk,
   canApproveServiceEstimate,
@@ -24,6 +25,7 @@ import {
   SERVICE_ADMIN_ROLLBACKS,
   SERVICE_ASSIGNER_TRANSITIONS,
   SERVICE_CANCEL_TRANSITIONS,
+  SERVICE_OPERATOR_START_TRANSITIONS,
   SERVICE_OPERATOR_TRANSITIONS,
   SERVICE_REQUEST_STATUSES,
   SERVICE_WAITING_ON,
@@ -35,6 +37,7 @@ import {
   serviceRequestWaitingOn,
   serviceResetOnTransition,
   serviceResumeTarget,
+  serviceRollbackFits,
   serviceStatusChangeRequiresReason,
   serviceStepLabelFor,
   serviceStepLabels,
@@ -79,11 +82,24 @@ const namedExecutor: AccessSubject = {
   grantPermissions: ['serviceRequests.execute'],
 };
 
-/** Оператор оргтехники: базовая роль плюс надстройка (ADR 0086). Их две, и ведут они одинаково. */
-const shtabOperator: AccessSubject = { role: 'shtab', addons: ['office_equipment_operator'] };
+/**
+ * The office-equipment operator: a base role plus the addon (ADR 0086). There are two of them and
+ * they lead the same way.
+ *
+ * The set code stands next to the addon, as on a live principal (it derives the addons from the
+ * codes): «В работу» by hand and «Решена» are opened by the PROFILE — `actsAsServiceOperator` reads
+ * the code, not a sum of rights (ADR 0257), and a subject with the addon alone would not count as
+ * «Ведение».
+ */
+const shtabOperator: AccessSubject = {
+  role: 'shtab',
+  addons: ['office_equipment_operator'],
+  grantCodes: ['office_equipment_operator'],
+};
 const departmentOperator: AccessSubject = {
   role: 'department',
   addons: ['office_equipment_operator'],
+  grantCodes: ['office_equipment_operator'],
 };
 const OPERATORS: AccessSubject[] = [shtabOperator, departmentOperator];
 
@@ -335,9 +351,10 @@ describe('коридор «Ведения»: решения заказчика �
   it('принимает, возвращает на доработку, отменяет и откладывает', () => {
     for (const operator of OPERATORS) {
       const who = accessProfileLabel(operator);
-      // Назначения в перечне больше нет (Р5): оно не переход. Переназначение есть, но приходит
-      // правом распределения и ведёт в «Новую».
-      expect(from('new', operator), who).toEqual(['cancelled', 'on_hold']);
+      // Assignment is no longer in the list (Р5): it is not a transition. Reassignment is, but it
+      // comes by the right to assign and leads to «Новая». «В работу» is the one executor move that
+      // «Ведение» makes for him by hand (ADR 0257).
+      expect(from('new', operator), who).toEqual(['cancelled', 'in_work', 'on_hold']);
       // Согласования объёма работ нет вовсе (Р8): «согласовано» статуса не меняет, а «не
       // согласовано» — та же отмена, которой отменяют по любому другому основанию. Различает исходы
       // тело ручки, а доступность действия — предикат `canApproveServiceEstimate`.
@@ -357,16 +374,27 @@ describe('коридор «Ведения»: решения заказчика �
   });
 
   /**
-   * Ключевая проверка модуля. Право `serviceRequests.status` у «Ведения» и у подрядчика одно и то
-   * же, и по общей таблице переходов «Ведение» выполнило бы работу исполнителя: приняло бы заявку в
-   * работу за него и закрыло бы работы, которых не делало. Коридоры на то и разведены — сервер
-   * обязан отказать, независимо от того, нарисовал ли портал кнопку.
+   * The key check of the module. The right `serviceRequests.status` is the same for «Ведение» and
+   * for the contractor, and a shared table of transitions would let «Ведение» do the executor's
+   * work: take a request into work for him and close works it never did. The corridors are kept
+   * apart for that — the server must refuse whether or not the portal drew the button.
+   *
+   * ADR 0257 opens ONE arc of those: the request is led by hand, the people who do the work do not
+   * work in the portal, and «Ведение» presses «В работу» for them. Closing the works stays closed —
+   * «Решена» of the operator is a door of its own with a reason (`canResolveServiceRequest`), and
+   * the corridor does not know it.
    */
-  it('не принимает заявку в работу и не закрывает работы', () => {
+  it('принимает распределённую заявку в работу, но работы не закрывает', () => {
     for (const operator of OPERATORS) {
       const who = accessProfileLabel(operator);
-      expect(canTransitionServiceStatus('new', 'in_work', operator), who).toBe(false);
+      expect(canTransitionServiceStatus('new', 'in_work', operator), who).toBe(true);
       expect(canTransitionServiceStatus('in_work', 'done', operator), who).toBe(false);
+      // «В работу» leads only from «Новая»: a table of its own, one arc.
+      for (const status of SERVICE_REQUEST_STATUSES) {
+        expect(SERVICE_OPERATOR_START_TRANSITIONS[status], status).toEqual(
+          status === 'new' ? ['in_work'] : [],
+        );
+      }
       // Отменить заявку из работы он может — в том числе как исход «не согласовано» (Р8).
       expect(canTransitionServiceStatus('in_work', 'cancelled', operator), who).toBe(true);
       // Откаты остаются администратору: у оператора нет `requests.rollbackStatus`.
@@ -386,6 +414,47 @@ describe('коридор «Ведения»: решения заказчика �
     for (const status of SERVICE_REQUEST_STATUSES) {
       expect(from(status, { role: 'shtab' }), status).toEqual([]);
       expect(from(status, { role: 'department' }), status).toEqual([]);
+    }
+  });
+
+  /**
+   * «В работу» by hand is opened by the ISSUED PROFILE (`actsAsServiceOperator`), not by the right
+   * (ADR 0257). Three subjects that hold `serviceRequests.status` and are not «Ведение» get nothing
+   * from it: the addon without the set code (the principal always carries both), a hand-built set
+   * with the same right, and the contractor's operator with the code issued to him by mistake.
+   * Each would turn the arc into a door for someone who was never given the profile.
+   */
+  it('«В работу» руками открывает профиль, а не право', () => {
+    const addonWithoutCode: AccessSubject = {
+      role: 'shtab',
+      addons: ['office_equipment_operator'],
+    };
+    const handBuilt: AccessSubject = {
+      role: 'shtab',
+      grantPermissions: ['serviceRequests.status'],
+      grantCodes: ['hand-built-set'],
+    };
+    const contractorWithCode: AccessSubject = {
+      role: 'operator',
+      counterpartyType: 'service',
+      grantCodes: ['office_equipment_operator'],
+    };
+    for (const subject of [addonWithoutCode, handBuilt]) {
+      expect(canTransitionServiceStatus('new', 'in_work', subject)).toBe(false);
+    }
+    // The contractor's side answers INSTEAD of the others: his arc is the executor's own, only when
+    // the request is assigned to his company, and the code adds nothing to it.
+    expect(from('new', contractorWithCode, BY_COUNTERPARTY)).toEqual(['in_work']);
+    expect(from('in_work', contractorWithCode, BY_COUNTERPARTY)).toEqual(['done']);
+    expect(from('new', contractorWithCode, NOT_ASSIGNED)).toEqual([]);
+    // The administrator held the arc through the estimate right already; the table changes nothing.
+    expect(from('new', admin)).toContain('in_work');
+    // IT service and customers never get it.
+    for (const subject of [...IT_APPROVERS, ...CUSTOMERS, observer]) {
+      expect(
+        canTransitionServiceStatus('new', 'in_work', subject),
+        accessProfileLabel(subject),
+      ).toBe(false);
     }
   });
 });
@@ -560,6 +629,9 @@ describe('администратор проходит каждую дугу вс
     ['in_work', 'cancelled', 'отменить работы — она же исход «не согласовано» (Р8)'],
     ['done', 'accepted', 'принять работу'],
     ['done', 'in_work', 'вернуть на доработку'],
+    // The administrator's rollback of a request resolved without an executor (ADR 0257); which of
+    // the two returns a request gets is the predicate's question, below.
+    ['done', 'new', 'откатить решённую без исполнителя'],
     ['on_hold', 'cancelled', 'отменить отложенную'],
     // Заморозка
     ['new', 'on_hold', 'отложить новую'],
@@ -588,7 +660,7 @@ describe('администратор проходит каждую дугу вс
     // Из заморозки у администратора то же, что у «Ведения»: откатов отсюда нет (Р110), а возврат —
     // не дуга таблицы, а своя ручка.
     expect(from('on_hold', admin)).toEqual(['cancelled']);
-    expect(from('done', admin)).toEqual(['accepted', 'in_work', 'on_hold']);
+    expect(from('done', admin)).toEqual(['accepted', 'in_work', 'new', 'on_hold']);
     expect(from('accepted', admin)).toEqual(['done']);
     expect(from('cancelled', admin)).toEqual(['new']);
     // Мёртвые статусы: ходов нет и у администратора — заявок в них не бывает.
@@ -609,6 +681,97 @@ describe('администратор проходит каждую дугу вс
     // «Решена», наоборот, откладывается — и это единственный ручной способ снять заявку с
     // автозакрытия, пока идёт разбирательство (Р106 ADR 0125).
     expect(canTransitionServiceStatus('done', 'on_hold', admin)).toBe(true);
+  });
+
+  /**
+   * The rollback from «Решена» has two targets and the executors choose between them (ADR 0257): a
+   * request resolved by hand without an executor has no way back to `in_work` (the executor trigger
+   * and no door to assign), so the administrator returns it to `new`; a request with executors keeps
+   * its one way back. The table lists both arcs, the predicate keeps each from the wrong request.
+   */
+  describe('откат из «Решена»: цель зависит от исполнителей', () => {
+    const WITH_COMPANY = { serviceCounterpartyId: 'company-1', executorCount: 0 };
+    const WITH_NAMED = { serviceCounterpartyId: null, executorCount: 2 };
+    const NOBODY = { serviceCounterpartyId: null, executorCount: 0 };
+
+    it('таблица откатов называет обе цели, остальные откаты прежние', () => {
+      expect(SERVICE_ADMIN_ROLLBACKS.done).toEqual(['in_work', 'new']);
+      expect(SERVICE_ADMIN_ROLLBACKS.accepted).toEqual(['done']);
+      expect(SERVICE_ADMIN_ROLLBACKS.cancelled).toEqual(['new']);
+      expect(SERVICE_ADMIN_ROLLBACKS.in_work).toEqual(['new']);
+    });
+
+    it('«В работе» — только заявке с исполнителями, «Новая» — только без них', () => {
+      for (const executors of [WITH_COMPANY, WITH_NAMED]) {
+        expect(serviceRollbackFits('done', 'in_work', executors), 'with executors').toBe(true);
+        expect(serviceRollbackFits('done', 'new', executors), 'with executors').toBe(false);
+      }
+      expect(serviceRollbackFits('done', 'in_work', NOBODY)).toBe(false);
+      expect(serviceRollbackFits('done', 'new', NOBODY)).toBe(true);
+    });
+
+    it('остальные дуги про исполнителей не спрашивают: подходят любой заявке', () => {
+      for (const executors of [WITH_COMPANY, WITH_NAMED, NOBODY]) {
+        for (const a of SERVICE_REQUEST_STATUSES) {
+          for (const b of SERVICE_REQUEST_STATUSES) {
+            if (a === 'done' && (b === 'in_work' || b === 'new')) continue;
+            expect(serviceRollbackFits(a, b, executors), `${a} → ${b}`).toBe(true);
+          }
+        }
+      }
+    });
+
+    it('коридор с составом исполнителей отдаёт только подходящий откат; без него — обе дуги', () => {
+      // Without the row the corridor lists every arc that exists (the server asks the predicate by
+      // itself); with it, the portal's menu is left with the one rollback the door will accept.
+      expect(allowedServiceStatusTransitions('done', admin).sort()).toEqual([
+        'accepted',
+        'in_work',
+        'new',
+        'on_hold',
+      ]);
+      expect(
+        allowedServiceStatusTransitions('done', admin, undefined, undefined, WITH_NAMED).sort(),
+      ).toEqual(['accepted', 'in_work', 'on_hold']);
+      expect(
+        allowedServiceStatusTransitions('done', admin, undefined, undefined, NOBODY).sort(),
+      ).toEqual(['accepted', 'new', 'on_hold']);
+      // «Ведение» has no rollback right: of a request resolved without an executor it keeps the
+      // acceptance and the hold, and loses the rework that had nobody to go to.
+      for (const operator of OPERATORS) {
+        expect(
+          allowedServiceStatusTransitions('done', operator, undefined, undefined, NOBODY).sort(),
+          accessProfileLabel(operator),
+        ).toEqual(['accepted', 'on_hold']);
+        expect(
+          allowedServiceStatusTransitions(
+            'done',
+            operator,
+            undefined,
+            undefined,
+            WITH_NAMED,
+          ).sort(),
+          accessProfileLabel(operator),
+        ).toEqual(['accepted', 'in_work', 'on_hold']);
+      }
+      expect(canTransitionServiceStatus('done', 'new', admin, undefined, undefined, NOBODY)).toBe(
+        true,
+      );
+      expect(
+        canTransitionServiceStatus('done', 'new', admin, undefined, undefined, WITH_NAMED),
+      ).toBe(false);
+    });
+
+    it('«Ведение» «Новую» из «Решена» не откатывает ни при каких исполнителях', () => {
+      for (const operator of OPERATORS) {
+        for (const executors of [undefined, NOBODY, WITH_NAMED]) {
+          expect(
+            canTransitionServiceStatus('done', 'new', operator, undefined, undefined, executors),
+            accessProfileLabel(operator),
+          ).toBe(false);
+        }
+      }
+    });
   });
 
   /**
@@ -887,9 +1050,10 @@ describe('причина перехода', () => {
    */
   const REQUIRE_REASON = new Set([
     'done→in_work', // возврат на доработку
+    'done→new', // the administrator's rollback of a request resolved without an executor (ADR 0257)
   ]);
 
-  it('обязательна на отмене, заморозке и возврате на доработку', () => {
+  it('обязательна на отмене, заморозке и возвратах из «Решена»', () => {
     for (const a of SERVICE_REQUEST_STATUSES) {
       for (const b of SERVICE_REQUEST_STATUSES) {
         // Отмена — из любого статуса: она всегда закрывает заявку без результата, и «не
@@ -1062,6 +1226,9 @@ describe('сброс при возвратах и откатах', () => {
 
   it('возврат на доработку стирает факт закрытия, откат приёмки — только снимок приёмки', () => {
     expect(keysOf('done', 'in_work')).toEqual(['completion']);
+    // The rollback of a request resolved without an executor takes the closing back the same way
+    // and nothing else: there is no executor to remove and no estimate was ever made (ADR 0257).
+    expect(keysOf('done', 'new')).toEqual(['completion']);
     // Факт закрытия при откате приёмки сохраняется целиком: работу предъявляли, её просто не
     // приняли ещё раз.
     expect(keysOf('accepted', 'done')).toEqual(['acceptance']);
@@ -1670,6 +1837,115 @@ describe('действия, у которых больше нет дуги (Р11
         false,
       );
     }
+  });
+
+  /**
+   * «В работу» by hand (ADR 0257): «Ведение» takes an ASSIGNED request into work for the people who
+   * do it. The executors are still required — a request nobody was given is closed by
+   * `canResolveServiceRequest`, not started — and the status is still `new` only.
+   */
+  it('«Ведение» берёт в работу только распределённую «Новую»', () => {
+    for (const operator of OPERATORS) {
+      const who = accessProfileLabel(operator);
+      expect(canStartServiceWork(assignedNew(), operator, NOT_ASSIGNED), who).toBe(true);
+      expect(canStartServiceWork(actionRow({ status: 'new' }), operator, NOT_ASSIGNED), who).toBe(
+        false,
+      );
+      for (const status of SERVICE_REQUEST_STATUSES.filter((s) => s !== 'new')) {
+        expect(canStartServiceWork(assignedNew({ status }), operator, NOT_ASSIGNED), status).toBe(
+          false,
+        );
+      }
+    }
+    // IT service, customers and the observer are not the profile and are not assigned.
+    for (const subject of [...IT_APPROVERS, ...CUSTOMERS, observer]) {
+      expect(
+        canStartServiceWork(assignedNew(), subject, NOT_ASSIGNED),
+        accessProfileLabel(subject),
+      ).toBe(false);
+    }
+  });
+
+  /**
+   * «Решена» by hand (ADR 0257): one predicate for the menu and the handler. «Ведение» and the
+   * administrator, from the three open statuses, not archived — and nobody else, whatever the
+   * assignment says.
+   */
+  describe('«Решена» руками', () => {
+    const open = (
+      over: Partial<{
+        status: ServiceRequestStatus;
+        heldFromStatus: ServiceRequestStatus | null;
+        deletedAt: string | null;
+      }> = {},
+    ) => ({
+      status: 'new' as ServiceRequestStatus,
+      heldFromStatus: null,
+      deletedAt: null,
+      ...over,
+    });
+
+    it('«Ведение» и администратор решают «Новую», «В работе» и «Отложена» из них', () => {
+      for (const subject of [...OPERATORS, admin]) {
+        const who = accessProfileLabel(subject);
+        expect(canResolveServiceRequest(subject, open({ status: 'new' })), who).toBe(true);
+        expect(canResolveServiceRequest(subject, open({ status: 'in_work' })), who).toBe(true);
+        for (const heldFromStatus of ['new', 'in_work'] as const) {
+          expect(
+            canResolveServiceRequest(subject, open({ status: 'on_hold', heldFromStatus })),
+            `${who}: held from ${heldFromStatus}`,
+          ).toBe(true);
+        }
+      }
+    });
+
+    it('закрытые, отменённые и отложенные из «Решена» идут через откат администратора', () => {
+      for (const subject of [...OPERATORS, admin]) {
+        const who = accessProfileLabel(subject);
+        for (const status of ['done', 'accepted', 'cancelled', ...DEAD_STATUSES] as const) {
+          expect(canResolveServiceRequest(subject, open({ status })), `${who}: ${status}`).toBe(
+            false,
+          );
+        }
+        // A hold taken from «Решена» is a closed request: resolving it would restart the objection
+        // window of the auto-close and overwrite the completion date.
+        expect(
+          canResolveServiceRequest(subject, open({ status: 'on_hold', heldFromStatus: 'done' })),
+          who,
+        ).toBe(false);
+        // The archive answers 404 to every changing door.
+        expect(
+          canResolveServiceRequest(subject, open({ deletedAt: '2026-12-01T10:00:00.000Z' })),
+          who,
+        ).toBe(false);
+      }
+    });
+
+    it('исполнитель, подрядчик, ИТ-служба, заказчик и наблюдатель не решают', () => {
+      const contractorWithCode: AccessSubject = {
+        role: 'operator',
+        counterpartyType: 'service',
+        grantCodes: ['office_equipment_operator'],
+      };
+      for (const subject of [
+        service,
+        namedExecutor,
+        contractorWithCode,
+        ...IT_APPROVERS,
+        ...CUSTOMERS,
+        observer,
+        null,
+        undefined,
+      ]) {
+        const who = subject ? accessProfileLabel(subject) : String(subject);
+        for (const status of ['new', 'in_work', 'on_hold'] as const) {
+          expect(
+            canResolveServiceRequest(subject, open({ status, heldFromStatus: 'new' })),
+            `${who}: ${status}`,
+          ).toBe(false);
+        }
+      }
+    });
   });
 
   it('отказывается от «Новой» назначенный, а не тот, у кого право', () => {

@@ -26,6 +26,7 @@ import {
   putServiceEstimateSchema,
   reopenServiceEstimateSchema,
   reworkServiceRequestSchema,
+  resolveServiceRequestSchema,
   SERVICE_FILE_KINDS,
   SERVICE_REQUEST_SORT_FIELDS,
   SERVICE_REQUEST_STATUSES,
@@ -91,6 +92,11 @@ const MUTATIONS: [
   ],
   ['PATCH /:id/accept — приёмка', acceptServiceRequestSchema, {}],
   ['PATCH /:id/rework — возврат', reworkServiceRequestSchema, { reason: 'подача не работает' }],
+  [
+    'PATCH /:id/resolve — «Решена» руками',
+    resolveServiceRequestSchema,
+    { reason: 'работу сделали сами, заявку закрываем' },
+  ],
   ['PATCH /:id/hold — заморозка', serviceHoldSchema, { reason: 'ждём запчасть с завода' }],
   ['PATCH /:id/resume — возобновление', serviceResumeSchema, {}],
   ['PATCH /:id/status — отмена и откаты', serviceStatusChangeSchema, { status: 'cancelled' }],
@@ -127,6 +133,50 @@ describe('версия обязательна во всех изменяющих
       }).success,
     ).toBe(true);
     expect(attachServiceFilesSchema.safeParse({ fileIds: [UUID] }).success).toBe(true);
+  });
+});
+
+/**
+ * «Решена» by hand (ADR 0257): the body is the reason and the version, and the schema is strict.
+ * A refusal here is a 400 before the guard, so the cases pin what the door does NOT take: a body of
+ * the completion window must never be half-applied.
+ */
+describe('PATCH /:id/resolve — тело «Решена» руками', () => {
+  const BODY = { reason: 'работу сделали сами', version: 3 };
+
+  it('принимает причину и версию, причина обрезается', () => {
+    const parsed = resolveServiceRequestSchema.parse({
+      ...BODY,
+      reason: '  работу сделали сами  ',
+    });
+    expect(parsed).toEqual(BODY);
+  });
+
+  it('причина обязательна, не пуста и не длиннее тысячи знаков', () => {
+    expect(resolveServiceRequestSchema.safeParse({ version: 3 }).success).toBe(false);
+    for (const reason of ['', '   ', 'ок']) {
+      expect(resolveServiceRequestSchema.safeParse({ ...BODY, reason }).success, reason).toBe(
+        false,
+      );
+    }
+    expect(
+      resolveServiceRequestSchema.safeParse({ ...BODY, reason: 'а'.repeat(1000) }).success,
+    ).toBe(true);
+    expect(
+      resolveServiceRequestSchema.safeParse({ ...BODY, reason: 'а'.repeat(1001) }).success,
+    ).toBe(false);
+  });
+
+  it('лишних полей не принимает: тело окна закрытия сюда не ходит', () => {
+    for (const extra of [
+      { completedOn: '2026-12-02' },
+      { items: [] },
+      { forceWithoutDocument: true },
+      { adjustmentAmount: 100, adjustmentReason: 'скидка' },
+      { status: 'done' },
+    ]) {
+      expect(resolveServiceRequestSchema.safeParse({ ...BODY, ...extra }).success).toBe(false);
+    }
   });
 });
 

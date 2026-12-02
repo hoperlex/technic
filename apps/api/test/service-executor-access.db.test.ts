@@ -1080,6 +1080,7 @@ describe.skipIf(!DB_URL)('заявки на обслуживание: облас
       },
       'PATCH /api/v1/service-requests/:id/accept': { version: 0 },
       'PATCH /api/v1/service-requests/:id/rework': { reason: 'проба доступа', version: 0 },
+      'PATCH /api/v1/service-requests/:id/resolve': { reason: 'проба доступа', version: 0 },
       'PATCH /api/v1/service-requests/:id/status': {
         status: 'cancelled',
         reason: 'проба доступа',

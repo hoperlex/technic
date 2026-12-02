@@ -1167,7 +1167,20 @@ const CASES: Case[] = [
     method: 'PATCH',
     url: `/api/v1/service-requests/${RECORD_ID}/start`,
     payload: { version: 1 },
-    allowed: SERVICE_REQUEST_EXECUTORS,
+    // «Ведение» passes the corridor since ADR 0257: the request is led by hand, and the operator
+    // takes an assigned request into work for the people who do not open the portal. Whether the
+    // request is assigned is asked later, by the predicate over the row.
+    allowed: [...SERVICE_REQUEST_EXECUTORS, ...SERVICE_REQUEST_OPERATORS],
+  },
+  {
+    // «Решена» by hand (ADR 0257): the profile of «Ведение» and the administrator. The contractor
+    // holds `serviceRequests.status` as well and is cut off by the side check BEFORE the request is
+    // read, so the faked database does not see him.
+    title: 'заявки на обслуживание — «Решена» руками',
+    method: 'PATCH',
+    url: `/api/v1/service-requests/${RECORD_ID}/resolve`,
+    payload: { reason: 'работу сделали сами, заявку закрываем', version: 1 },
+    allowed: SERVICE_REQUEST_OPERATORS,
   },
   {
     // Файлы — своё право (Р29): фотография поломки от заказчика, смета и акт от исполнителя.

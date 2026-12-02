@@ -141,6 +141,8 @@ export type ServiceStateGate =
   | 'assertFileKindAllowed'
   /** Предикаты действий Р11: состояние и сторона одним ответом. */
   | 'canStartServiceWork'
+  /** «Решена» by hand (ADR 0257): the profile of «Ведение», an open status, not archived. */
+  | 'canResolveServiceRequest'
   | 'canDeclineServiceRequest'
   | 'canSubmitServiceEstimate'
   | 'canApproveServiceEstimate'
@@ -388,6 +390,9 @@ export const SERVICE_ACCESS_MANIFEST = {
     side: 'executor',
     state: 'canDeclineServiceRequest',
   },
+  // Two sides at one door, like the estimate approval below (ADR 0257): the executor named here, and
+  // «Ведение», who takes an ASSIGNED request into work by hand for the people who do not open the
+  // portal. Both are answered by `canStartServiceWork`; the run of requests must check both.
   'PATCH /api/v1/service-requests/:id/start': {
     scope: 'visibility',
     side: 'executor',
@@ -424,14 +429,15 @@ export const SERVICE_ACCESS_MANIFEST = {
     state: 'canSubmitServiceEstimate',
   },
   /*
-   * Согласование объёма работ — ЕДИНСТВЕННАЯ строка модуля, где сторон у двери две сразу, а поле
-   * однозначно по построению. `canApproveServiceEstimate` пускает держателя
-   * `serviceRequests.approveEstimate` («Ведение») ЛИБО поимённого исполнителя (Р3 плана упрощения
-   * цикла, ADR 0145) и явно отбивает оператора контрагента-сервиса: подпись под собственным счётом
-   * — не согласование.
+   * Approval of the estimate is one of the TWO rows of the module where a door has two sides at once
+   * (the other is `PATCH /:id/start`, which «Ведение» now shares with the executor, ADR 0257), and
+   * here the field is unambiguous by construction. `canApproveServiceEstimate` lets in the holder of
+   * `serviceRequests.approveEstimate` («Ведение») OR the named executor (Р3 of the cycle
+   * simplification plan, ADR 0145) and explicitly turns away the operator of the service
+   * counterparty: a signature under his own invoice is not an approval.
    *
-   * Названа сторона, ради которой ручка существует; вторая записана здесь словами, и прогон Э2
-   * обязан проверить ОБЕ — иначе строка манифеста доказывала бы половину правила.
+   * The side named is the one the handler exists for; the second is written here in words, and the
+   * Э2 run must check BOTH — otherwise the manifest row would prove half of the rule.
    */
   'PATCH /api/v1/service-requests/:id/estimate/approval': {
     scope: 'visibility',
@@ -500,6 +506,13 @@ export const SERVICE_ACCESS_MANIFEST = {
     scope: 'visibility',
     side: 'operator',
     state: 'assertTransition',
+  },
+  // «Решена» by hand (ADR 0257) is a door of its own and not an arc of the corridor: the profile of
+  // «Ведение» and the administrator, from `new`, `in_work` and `on_hold`, with a reason.
+  'PATCH /api/v1/service-requests/:id/resolve': {
+    scope: 'visibility',
+    side: 'operator',
+    state: 'canResolveServiceRequest',
   },
   // Отмена и административные откаты. Целевой статус называет тело, поэтому сторона спрашивается
   // дважды: `assertSideAllowed` по одной цели и `assertTransition` по паре «откуда → куда».

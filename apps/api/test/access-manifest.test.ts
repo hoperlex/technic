@@ -374,6 +374,7 @@ describe('манифест доступа маршрутов', () => {
     for (const route of [
       'PATCH /api/v1/service-requests/:id/accept',
       'PATCH /api/v1/service-requests/:id/rework',
+      'PATCH /api/v1/service-requests/:id/resolve',
       'POST /api/v1/service-requests/:id/notify',
     ] as const) {
       const condition = manifest[route];

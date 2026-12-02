@@ -1588,22 +1588,25 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
 
   // ── Шаг 3. Коридоры: у каждой стороны свои дуги (Р17) ──
 
-  it('оператор не выполняет шаги исполнителя: диагностика, смета и закрытие — 403', async () => {
-    // Право `serviceRequests.status` у надстройки есть, и по общей таблице переходов оператор смог
-    // бы взять заявку в диагностику. Коридор исполнителя ему недоступен именно как коридор, а не
-    // как отсутствующее право: отказ приходит от `assertSideAllowed`, а не от `requirePermission`.
+  it('оператор берёт распределённую заявку в работу руками, но смету и закрытие не ведёт — 403', async () => {
+    // ADR 0257: the request is led by hand, the executors do not work in the portal, and «Ведение»
+    // presses «В работу» for them — the one executor move the corridor opens to the operator (the
+    // profile, not a right: `SERVICE_OPERATOR_START_TRANSITIONS`). The request is assigned to the
+    // contractor, so the cycle goes on as it goes: the service presents the estimate, not the one
+    // who took the request into work.
     const start = await inject(
       'PATCH',
       `/api/v1/service-requests/${state.main.id}/start`,
       ctx.operator.auth,
       { version: await version(state.main.id) },
     );
-    expect(start.statusCode, start.body).toBe(403);
-    expect(start.json().message).toContain('шаг другой стороны');
+    expect(start.statusCode, start.body).toBe(200);
+    expect(start.json().status).toBe('in_work');
 
     // Смета — право стороны исполнителя, и у надстройки его нет намеренно: выданные одному
     // субъекту, смета и её согласование превратили бы согласование в подпись под своей работой.
-    // Здесь отказ приходит уже от права, и это разные отказы: сообщение их и различает.
+    // Here the refusal comes from the right, not from the corridor: «В работу» is open to the
+    // operator, the estimate is not.
     const submit = await inject(
       'PATCH',
       `/api/v1/service-requests/${state.main.id}/estimate/submit`,
@@ -1673,9 +1676,9 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
    * кода, а не текста: сообщение здесь даёт `requirePermission`, и требовать от него слов про
    * «шаг другой стороны» значило бы ждать отказа, которого до обработчика не доходит.
    *
-   * Заявка на этот момент назначена подрядчику и стоит в «Новой» — то есть заявитель обращается к
-   * живому ходу, а не к переходу, которого нет ни у кого: отказ приходит на действие, которое в
-   * эту же минуту законно делают двое других.
+   * At this moment the request is assigned to the contractor and taken into work by «Ведение» — so
+   * the requester addresses a live move, not a transition nobody has: the refusal comes on an action
+   * that two others may lawfully do in the same minute.
    *
    * Тела запросов законные: схема проверяется ДО `preHandler`, и кривое тело вернуло бы 400 — то
    * есть тест зеленел бы, не дойдя до права вовсе.
@@ -1709,23 +1712,20 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
 
     // И заявка после пяти отказов там же, где была: ни один из них не прошёл наполовину.
     const after = await card(state.main.id);
-    expect(after.status).toBe('new');
+    expect(after.status).toBe('in_work');
     expect(after.version).toBe(at);
   });
 
   // ── Шаг 4. Работа и смета ──
 
-  it('сервис принимает заявку в работу и наполняет смету', async () => {
-    // Отдельного статуса «Диагностика» больше нет (Н2): взявшийся за заявку стоит в «В работе» и
-    // оттуда же предъявляет смету.
-    const started = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.main.id}/start`,
-      ctx.service.auth,
-      { version: await version(state.main.id) },
-    );
-    expect(started.statusCode, started.body).toBe(200);
-    expect(started.json().status).toBe('in_work');
+  it('сервис наполняет смету по заявке, которую взяли в работу', async () => {
+    // There is no separate status «Диагностика» any more (Н2): whoever took the request stands in
+    // «В работе» and presents the estimate from there. Here «Ведение» took the request into work
+    // (the corridor case above, ADR 0257), and the contractor it is assigned to is left to lead the
+    // estimate; his own «принять в работу» is checked by the assignment case earlier in this file,
+    // on a request the operator did not touch.
+    const current = await card(state.main.id);
+    expect(current.status).toBe('in_work');
 
     const put = await inject(
       'PUT',
@@ -1749,7 +1749,7 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
             warrantyMonths: 3,
           },
         ],
-        version: started.json().version,
+        version: current.version,
       },
     );
     expect(put.statusCode, put.body).toBe(200);

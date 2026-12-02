@@ -1200,6 +1200,13 @@ export const ACCESS_MANIFEST = {
     kind: 'permissions',
     allOf: ['serviceRequests.status'],
   },
+  // «Решена» by hand (ADR 0257). The right only opens the handler: the contractor holds
+  // `serviceRequests.status` too, and the side («Ведение» or the administrator, by the issued
+  // profile) is asked by the handler before it reads the request.
+  'PATCH /api/v1/service-requests/:id/resolve': {
+    kind: 'permissions',
+    allOf: ['serviceRequests.status'],
+  },
   'PUT /api/v1/service-requests/:id/executors': {
     kind: 'permissions',
     allOf: ['serviceRequests.assign'],
@@ -1207,7 +1214,7 @@ export const ACCESS_MANIFEST = {
   'PATCH /api/v1/service-requests/:id/start': {
     kind: 'anyOf',
     anyOf: ['serviceRequests.status', 'serviceRequests.execute'],
-    why: 'ход исполнителя: у стороны — право хода, у поимённого — назначение',
+    why: 'ход исполнителя: у стороны — право хода, у поимённого — назначение; «Ведение» берёт в работу руками (ADR 0257) тем же правом хода',
   },
   // The guard admits `status` OR the cancel right of its own (workflow-fixes plan Р2); which move
   // is allowed is decided inside by the corridor, and the cancel alone opens only the cancel arcs.
