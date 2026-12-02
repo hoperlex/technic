@@ -1211,7 +1211,7 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
     expect(equipment.statusCode, equipment.body).toBe(200);
   });
 
-  it('«Новую» ждёт распределяющий — и это все, кто умеет назначать', async () => {
+  it('«Новую» ждёт распределяющий — и это «Ведение» с администратором, а не ИТ-служба', async () => {
     const card = await inject(
       'GET',
       `/api/v1/service-requests/${state.main.id}`,
@@ -1220,16 +1220,14 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
     expect(card.json().waitingOn).toBe('operator');
     expect(await listIds(ctx.operator.auth, '&waitingOnMe=true')).toContain(state.main.id);
     /*
-     * ИТ-служба **тоже** видит «Новую» в своей очереди, и это не регрессия, а следствие волны В5:
-     * вместе с набором она получила `serviceRequests.assign` — взять чужую заявку можно, только
-     * назначив на неё себя (§6.1). До В5 право было лишь у «Ведения», и очередь ИТ на «Новой»
-     * действительно пустовала.
-     *
-     * Очередь считается стороной `waitingOn`, а сторона «operator» — это «тот, кто распределяет», а
-     * не конкретный набор: расширился круг распределяющих — расширилась и очередь. Виза ИТ по-
-     * прежнему начинается со сметы, и это проверяет соседний случай.
+     * The IT service is NOT in this queue since ADR 0256. Wave В5 gave it `serviceRequests.assign`
+     * ("to take a foreign request one assigns oneself", §6.1), and with the right it stood on the
+     * `operator` side — the side is «whoever distributes», not a particular set. The owner's decision
+     * of 02.12.2026 took the right away: the IT service works only the requests assigned to it, and
+     * a «Новая» request waits for «Ведение» or the administrator. Widening the circle of distributors
+     * had widened the queue; narrowing it narrows the queue the same way.
      */
-    expect(await listIds(ctx.itApprover.auth, '&waitingOnMe=true')).toContain(state.main.id);
+    expect(await listIds(ctx.itApprover.auth, '&waitingOnMe=true')).not.toContain(state.main.id);
   });
 
   // Случай «оператор визы не имеет» снят вместе с визой (Р10): проверять разделение двух подписей

@@ -862,25 +862,29 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
    * and not with `status`; the test used to say «and does not cancel» and was rewritten with the
    * decision, not around it.
    *
+   * ADR 0256 took `serviceRequests.assign` off the IT set: the profile no longer assigns — not even
+   * itself — and the test says so first; the assignment control below is «Ведение»'s.
+   *
    * The profile is real here — both catalog codes (`office_equipment_it_approver` +
    * `office_equipment_executor`), the whole of today's set. Neither half has `serviceRequests.status`,
    * and that is a decision: the right opens the WHOLE operator corridor — the acceptance from
    * «Решена», the return for rework, the rollbacks — which is exactly what the matrix leaves to
    * «Ведение». The cancel is the one arc taken out of that corridor into a right of its own.
    *
-   * THE POSITIVE CONTROLS ARE MANDATORY AND STAND FIRST: the assignment (of oneself too), the
-   * executor's move on an assignment and the hold pass for the same subject on the same request.
+   * THE POSITIVE CONTROLS ARE MANDATORY AND STAND FIRST: the executor's move on an assignment and
+   * the hold pass for the same subject on the same request.
    * Without them the refusals below would prove anything — up to «the account does not work at all».
    *
    * The NATURE of the refusals is checked, not only the code: the sentence is not about «another
    * side's step». Had the refusal come from the corridor, the acceptance would open the day somebody
    * handed the profile `status` «along with the hold» — this way the test falls the same day.
    */
-  it('сисадмин назначает, ходит, откладывает и отменяет, но не принимает и не откатывает (Т6)', async () => {
+  it('сисадмин не назначает, но ходит, откладывает и отменяет, а не принимает и не откатывает (Т6)', async () => {
     const request = await ctx.newRequest('t6');
 
-    // — Control 1: assigns, and assigns HIMSELF. The coordination holds `assign`.
-    const assigned = await inject(
+    // — Refusal 0: does NOT assign, himself included (ADR 0256: distribution is «Ведение» and the
+    // administrator only). The route guard answers, the request stays as it was.
+    const selfAssign = await inject(
       'PUT',
       `/api/v1/service-requests/${request.id}/executors`,
       ctx.itAdmin.auth,
@@ -890,7 +894,11 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
         version: await version(request.id),
       },
     );
-    expect(assigned.statusCode, assigned.body).toBe(200);
+    expect(selfAssign.statusCode, selfAssign.body).toBe(403);
+    expect(await executorRows(request.id)).toEqual([]);
+
+    // — Control 1: «Ведение» assigns him, and from here on he works as the profile's executor.
+    await assignExecutor(request.id, ctx.itAdmin.id);
     expect(await executorRows(request.id)).toEqual([ctx.itAdmin.id]);
 
     // — Control 2: works as an executor on an assignment — the profile's second code.
@@ -913,9 +921,9 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
     expect(accept.statusCode, accept.body).toBe(403);
     expect(accept.json<{ message: string }>().message).not.toContain('шаг другой стороны');
 
-    // — Refusal 2: «Вернуть в «Новую»». The corridor gives the profile this arc through `assign`,
-    // and the status door admits the cancel right now — so the per-target question is what closes
-    // it (workflow-fixes Р2, `holdsServiceStatusRight`).
+    // — Refusal 2: «Вернуть в «Новую»». The status door admits the cancel right, so the per-target
+    // question is what closes it (workflow-fixes Р2, `holdsServiceStatusRight`); the arc itself left
+    // the profile with `assign` (ADR 0256).
     const rollback = await inject(
       'PATCH',
       `/api/v1/service-requests/${request.id}/status`,

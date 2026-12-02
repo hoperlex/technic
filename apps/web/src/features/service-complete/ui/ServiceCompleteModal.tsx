@@ -91,9 +91,10 @@ export function ServiceCompleteModal({
   const [failure, setFailure] = useState<string | null>(null);
   const mode = request ? completeMode(request) : null;
   /**
-   * Who is owed explanations (R11): the holder of `serviceRequests.assign` — «Ведение» and the IT
-   * service. Asked through ONE contracts function rather than a `can(...)` in place: eleven places
-   * ask this question, and spread over calls it would have moved only halfway.
+   * Who is owed explanations (R11): the holder of `serviceRequests.assign` — «Ведение» and the
+   * administrator, no longer the IT service (ADR 0256). Asked through ONE contracts function rather
+   * than a `can(...)` in place: eleven places ask this question, and spread over calls it would
+   * have moved only halfway.
    */
   const coordinator = canCoordinateServiceRequests(user, can);
 

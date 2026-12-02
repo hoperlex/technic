@@ -290,13 +290,33 @@ describe(`${IT}: отмена есть, остального коридора «
   );
 
   it('ни приёмки, ни возврата на доработку, ни отката приёмки, ни «Вернуть в «Новую»»', () => {
-    // The guard of the status door admits the cancel right now, so «rollback-start» (an arc that
-    // the right to assign puts into the corridor) is closed only by the per-target question.
+    // «rollback-start» is not in this profile's corridor at all: the arc came with the right to
+    // assign, which the profile no longer holds (ADR 0256). The status door would refuse it anyway,
+    // because its guard admits the cancel right and only the per-target question
+    // (`holdsServiceStatusRight`) closes every other target — two locks on one arc, on purpose.
     const forbidden = ['accept', 'rework', 'rollback-accept', 'reopen-request', 'rollback-start'];
     for (const status of WORKING) {
       const keys = keysFor(serviceRequest({ status, ...NAMED_ONLY }), itAdmin);
       for (const key of forbidden) expect(keys, `${status}: ${key}`).not.toContain(key);
     }
+  });
+
+  it('в меню нет ни «Назначить исполнителей», ни «Изменить исполнителей» — право распределения у «Ведения» (ADR 0256)', () => {
+    // «Новая» with nobody named, and a request on which the profile is the named executor: the
+    // item hangs on `serviceRequests.assign` alone, so neither the empty nor the assigned state may
+    // bring it back.
+    expect(keysFor(serviceRequest({ status: 'new' }), itAdmin)).not.toContain('assign');
+    for (const status of WORKING) {
+      expect(keysFor(serviceRequest({ status, ...NAMED_ONLY }), itAdmin), status).not.toContain(
+        'assign',
+      );
+    }
+    // The control: «Ведение» is offered the item on the same requests, so the absence above is the
+    // profile's and not a menu that never draws it.
+    expect(keysFor(serviceRequest({ status: 'new' }), operator)).toContain('assign');
+    expect(keysFor(serviceRequest({ status: 'in_work', ...NAMED_ONLY }), operator)).toContain(
+      'assign',
+    );
   });
 
   it('контроль: «Ведение» эти пункты получает там, где им положено', () => {

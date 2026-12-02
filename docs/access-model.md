@@ -102,15 +102,23 @@ right itself still implies no readings.
 | Надстройка                     | Кому можно навесить                                  | Что добавляет                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------------ | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `office_equipment_operator`    | «Штаб», «Площадка», «Отдел», «Менеджер», «Диспетчер» | 15 прав: ведение справочника (`officeEquipment.write`), решения по заявке (`assign` / `approveEstimate` / `status` / `finance` / `hold` / `urgency` / `createWithoutEquipment`), раскладка объёма работ по графам (`estimateRewrite`), закупка расходников и полный круг заказчика (чтение обоих модулей, заведение, правка, удаление, файлы) |
-| `office_equipment_it_approver` | «Штаб», «Площадка», «Отдел»                          | 10 прав: `serviceRequests.assign` / `.hold` / `.cancel` / `.finance` / `.createWithoutEquipment`, перемещение и разбор писем устройств (`officeEquipment.move` / `.telemetry`) плюс чтение обоих модулей и заведение заявки — и сквозная область двух модулей оргтехники |
+| `office_equipment_it_approver` | «Штаб», «Площадка», «Отдел»                          | 9 прав: `serviceRequests.hold` / `.cancel` / `.finance` / `.createWithoutEquipment` (права `assign` у набора нет с ADR 0256), перемещение и разбор писем устройств (`officeEquipment.move` / `.telemetry`) плюс чтение обоих модулей и заведение заявки — и сквозная область двух модулей оргтехники |
 
 Надстройка **не меняет область** — кроме набора ИТ-службы, которому сквозная область и есть весь
 смысл (ADR 0096): координатор модуля решает по всему парку компании, оставаясь собой в остальных
 модулях. Сквозная область при этом отвечает «видно», а не «моё»: правку и удаление чужой заявки она
 не открывает — их держит сторона заказчика по собственной оси субъекта либо авторство
 (`canChangeRequestAsCustomer`, план профилей оргтехники, Н8, решение заказчика 04.09.2026).
-Назначение, заморозка, работа исполнителем по назначению и подшивка документов сквозной областью
-открыты по-прежнему. Самой визы у набора больше нет: она упразднена вместе с ручкой `PATCH /:id/it-approval`, а
+Заморозка, работа исполнителем по назначению и подшивка документов сквозной областью открыты по-прежнему.
+**The set can no longer assign or reassign executors** (ADR 0256, owner decision of 02.12.2026):
+requests are distributed by «Ведение» and the administrator only, and `serviceRequests.assign` is
+taken off the set (catalog migration `*_office_equipment_it_drop_assign.sql`, which also raises the
+holders' `auth_version`). Everything that hung on the right goes with it, for the IT profile only:
+assignment and reassignment, executor candidates (`GET /executor-candidates`), the bulk «assign»
+operation, estimate-exemption disputes (opening and resolving), the `operator` side of the «Ждут
+меня» queue and the distributor's hints (`canCoordinateServiceRequests`). «Ведение» and the
+administrator keep all of it. The admission to the bulk mode stays with the IT service, through the
+hold and the cancel. Самой визы у набора больше нет: она упразднена вместе с ручкой `PATCH /:id/it-approval`, а
 мёртвое право `serviceRequests.approveIt` снято из состава миграцией `0269` (план профилей
 оргтехники, Э9) — в словаре прав и в матрице администратора оно осталось.
 **Отмена заявки ИТ-службой — своё право `serviceRequests.cancel`** (ADR 0174, волна 2; план
@@ -120,13 +128,15 @@ right itself still implies no readings.
 дуги: «Новая», «В работе», «Отложена» → «Отменена» (`SERVICE_CANCEL_TRANSITIONS`), причина обязательна
 как у любой отмены. Дверь статуса (`PATCH /:id/status`) пускает по `status` либо по `cancel`, но
 право на ход в любой статус, кроме «Отменена», по-прежнему спрашивает `status`
-(`holdsServiceStatusRight`): иначе дуга «Вернуть в «Новую»», которую коридор отдаёт ИТ-службе правом
-распределения, вернулась бы чёрным ходом. У «Ведения» права нет — у него `status`; сервисной
+(`holdsServiceStatusRight`): иначе дуга «Вернуть в «Новую»», которую коридор отдаёт держателю права
+распределения (у ИТ-службы его с ADR 0256 нет, но собранный руками набор с `assign` и `cancel`
+возможен — ADR 0106), вернулась бы чёрным ходом. У «Ведения» права нет — у него `status`; сервисной
 компании оно не выдаётся, и её сторона отвечает вместо остальных (отменять она не может ни при
 каких наборах). Право работает внутри области действий исполнителя (ADR 0179) — когда рубильник
-`service_request_executor_scope` включён: тогда ИТ-служба отменяет заявки, где она назначена или
-автор, а чужую сначала берёт назначением; при выключенном рубильнике (умолчание) область набора —
-весь модуль, и отменять она может любую заявку модуля.
+`service_request_executor_scope` включён (с 12.10.2026 ключ включён миграцией): тогда ИТ-служба видит
+и отменяет только заявки, где она назначена или автор (ADR 0256 убрал из области «снятых с заявки»),
+а чужую взять не может — назначает «Ведение» либо администратор; при выключенном рубильнике (аварийный
+откат) область набора — весь модуль, и отменять она может любую заявку модуля.
 
 Ответственный «на всю компанию» заводится набором объектов в учётке (ADR 0039), а не расширением
 надстройки. Список допустимых базовых ролей — `ROLE_ADDON_BASE_ROLES`; несовместимую пару не создаёт
@@ -152,7 +162,7 @@ client floor.
 | Набор                             | Код                            | Кому (роли)                                | Что даёт                                                                                                                                                                                             |
 | --------------------------------- | ------------------------------ | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Оператор (оргтехника)             | `office_equipment_operator`    | штаб, площадка, отдел, менеджер, диспетчер | ведение справочника и решения по заявке на обслуживание                                                                                                                                              |
-| Оргтехника: ИТ-служба             | `office_equipment_it_approver` | штаб, площадка, отдел                      | координация модуля (назначение, заморозка, отмена, деньги) плюс сквозная область оргтехники |
+| Оргтехника: ИТ-служба             | `office_equipment_it_approver` | штаб, площадка, отдел                      | заморозка, отмена, деньги, перемещение аппаратов (без назначения — ADR 0256) плюс сквозная область оргтехники при выключенном ключе области исполнителя |
 | Обмен справочниками               | `directory_exchange`           | диспетчер, менеджер                        | `directories.export` / `.import`                                                                                                                                                                     |
 | Архивариус                        | `archivist`                    | диспетчер, менеджер                        | `archive.read` / `.restore`                                                                                                                                                                          |
 | Аудитор                           | `auditor`                      | диспетчер, менеджер                        | `audit.read`                                                                                                                                                                                         |
@@ -764,6 +774,14 @@ second line only; the first is the module's door guard (§9.5).
 конкретного системного набора: `GRANT_MODULE_WIDE_SCOPE` типизирован системными кодами, и собрать
 «видеть чужой объект» в конструкторе нечем. Что набор не расширяет область там, где области нет
 вовсе, стережёт отдельный барьер выдачи (§7.1).
+
+**With the key `service_request_executor_scope` on, the map is not read at all** (ADR 0179), and a
+holder of the executor profile alone — the IT set, the executor set or both, without «Ведение» and
+not an administrator (`actsAsServiceExecutorOnly`) — sees **the requests assigned to them personally
+and the ones they authored**. Since ADR 0256 the removed-from trace (`service_request_past_executors`)
+no longer widens the scope: a person taken off a request stops seeing it; the table is still written
+and no longer read. «Ведение» works with its role's scope plus authorship, the administrator sees
+everything. Distribution is closed to this profile (it holds no `serviceRequests.assign`).
 
 `observer` в объектные роли **не входит намеренно**: роль заводится ради общей картины по
 компании. «Наблюдатель за одним объектом» — это другая роль (строка в матрице и в

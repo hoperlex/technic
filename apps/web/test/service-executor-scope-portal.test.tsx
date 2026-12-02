@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import type { AuthUser, ServiceRequestDto } from '@technic/contracts';
+import { MODULE_GRANTS, type AuthUser, type ServiceRequestDto } from '@technic/contracts';
 import { json, mockHttp, type HttpMock, type RouteMap } from './http';
 import { renderWithUser } from './render';
 import { emptyList, list } from './factories/common';
@@ -9,6 +9,14 @@ import { objectDto } from './factories/waste';
 import { RequestsTab } from '../src/pages/service/RequestsTab';
 
 /**
+ * ADR 0256: the removed-from trace no longer keeps a request in the executor's list, so a person
+ * taken off a request loses it on the next list load. These scenarios stay for the card that is
+ * already open in a tab at the moment of removal, and for the shared action predicate — the portal
+ * still must not offer what the server refuses. The IT set lost `serviceRequests.assign` in the
+ * same ADR, so the fixtures below carry it through a hand-built grant: without it the assignment
+ * buttons would be absent for want of the right, and the scenarios would no longer prove that the
+ * action scope is what removes them.
+ *
  * Портал не обещает того, чего сервер не даст: бывший исполнитель (план
  * `docs/office-equipment-free-estimate-and-executor-scope-plan.md`, Р7 и Р11; §7, Т23; ответ В11
  * заказчика от 09.09.2026 — «смотреть и писать в чат», остальное закрыто).
@@ -42,10 +50,21 @@ const SCOPE_FLAG = 'service_request_executor_scope';
  * Сисадмин с включённым рубильником — тот самый «исполнительский профиль» (Р3): ИТ-набор и набор
  * исполнителя, «Ведения» нет, роль не `admin`.
  */
-const FORMER: AuthUser = serviceInHouseExecutor({ features: [SCOPE_FLAG] });
+const FORMER: AuthUser = serviceInHouseExecutor({
+  features: [SCOPE_FLAG],
+  grantPermissions: [
+    ...MODULE_GRANTS.office_equipment_executor.permissions,
+    'serviceRequests.assign',
+  ],
+});
 
 /** Он же с выключенным рубильником: сегодняшнее поведение, к которому и приравнивается выпуск A. */
-const TODAY: AuthUser = serviceInHouseExecutor();
+const TODAY: AuthUser = serviceInHouseExecutor({
+  grantPermissions: [
+    ...MODULE_GRANTS.office_equipment_executor.permissions,
+    'serviceRequests.assign',
+  ],
+});
 
 const MESSAGES = 'GET /service-requests/:id/messages';
 const READ = 'POST /service-requests/:id/messages/read';

@@ -1242,7 +1242,7 @@ describe('заявки на обслуживание оргтехники (ADR 0
    * работу один назначенный человек, а не всякий, кто завёл заявку. Обратным поиском — так видно,
    * что второго держателя у этих прав нет.
    */
-  it('решения по заявке — у «Ведения» и администратора, назначение — ещё и у ИТ-службы', () => {
+  it('решения по заявке, включая назначение, — только у «Ведения» и администратора', () => {
     // Согласование сметы осталось только у «Ведения»: это подпись под деньгами.
     expect(rolesWith('serviceRequests.approveEstimate')).toEqual(['admin']);
     expect(addonProfilesWith('serviceRequests.approveEstimate').map(accessProfileLabel)).toEqual([
@@ -1253,9 +1253,10 @@ describe('заявки на обслуживание оргтехники (ADR 0
       'Диспетчер + Оргтехника: ведение',
     ]);
     /*
-     * Назначение исполнителей волной В5 получила и ИТ-служба (§6.1 плана переработки заявок): взять
-     * чужую заявку она может, только назначив на неё себя, — а без этого права строка матрицы «И\*»
-     * не работала бы вовсе.
+     * Distribution is «Ведение» and the administrator only (ADR 0256, owner decision of 02.12.2026):
+     * the IT service held `assign` from wave В5 of the request rework (§6.1) so that it could take
+     * a foreign request by assigning itself, and lost it when its scope narrowed to the requests
+     * assigned to it personally and the ones it authored.
      */
     expect(rolesWith('serviceRequests.assign')).toEqual(['admin']);
     expect(addonProfilesWith('serviceRequests.assign').map(accessProfileLabel)).toEqual([
@@ -1264,9 +1265,6 @@ describe('заявки на обслуживание оргтехники (ADR 0
       'Отдел + Оргтехника: ведение',
       'Менеджер + Оргтехника: ведение',
       'Диспетчер + Оргтехника: ведение',
-      'Штаб + Оргтехника: ИТ-служба',
-      'Площадка + Оргтехника: ИТ-служба',
-      'Отдел + Оргтехника: ИТ-служба',
     ]);
     // Смету оператор согласует, но не пишет: выданные одному субъекту, эти два права превратили бы
     // согласование в подпись под собственной работой (перебор коридоров — в service-corridors).

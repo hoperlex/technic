@@ -489,19 +489,19 @@ describe('виза ИТ упразднена: ни таблицы, ни ветк
   });
 
   /**
-   * У ИТ-службы дуги остались, но приходят они другими правами — распределением, заморозкой и, с
-   * волны 2 правок по прогону ролей (план `office-equipment-workflow-fixes-plan.md`, Р2), своим
-   * правом отмены. Право распределения даёт ей дугу `in_work → new`: само назначение статуса не
-   * двигает (ADR 0187), а ручку возврата (`PATCH /:id/status`) от неё закрывает коридор, в котором
-   * возврата у неё нет. Отмена ей открыта из трёх статусов, где она вообще бывает, — «Новая»,
-   * «В работе», «Отложена». Ходов «Ведения» у неё по-прежнему нет: ни приёмки, ни возврата на
-   * доработку, ни отмены принятой работы, ни «вернуть в работу» отменённую.
+   * The IT service keeps two groups of arcs: the hold and, since wave 2 of the role-walkthrough fixes
+   * (`office-equipment-workflow-fixes-plan.md`, Р2), its own cancel right — from the three statuses
+   * where a request can be cancelled at all, «Новая», «В работе», «Отложена». The return arc
+   * `in_work → new` went with `serviceRequests.assign` (ADR 0256): returning a request to the queue
+   * is distribution, which only «Ведение» and the administrator do. It still has none of the moves
+   * of «Ведение»: no acceptance, no return for rework, no cancel of accepted work, no «back to work»
+   * for a cancelled request.
    */
-  it('у ИТ-службы: возврат, заморозка и отмена — и ни приёмки, ни возврата на доработку', () => {
+  it('у ИТ-службы: заморозка и отмена — и ни возврата в очередь, ни приёмки, ни доработки', () => {
     for (const approver of IT_APPROVERS) {
       const who = accessProfileLabel(approver);
       expect(from('new', approver), who).toEqual(['cancelled', 'on_hold']);
-      expect(from('in_work', approver), who).toEqual(['cancelled', 'new', 'on_hold']);
+      expect(from('in_work', approver), who).toEqual(['cancelled', 'on_hold']);
       expect(from('on_hold', approver), who).toEqual(['cancelled']);
       // Приёмка и возврат на доработку — не её: «Решена» она может только придержать.
       expect(from('done', approver), who).toEqual(['on_hold']);
@@ -1449,8 +1449,9 @@ describe('кого ждёт заявка', () => {
   /**
    * Сторона согласования — СВОЯ (Р3), и это главное, что тут проверяется. Строкой в `operator` её
    * оставить было нельзя: `operator` определяется правом РАСПРЕДЕЛЕНИЯ, а согласует по ответу В2
-   * назначенный сотрудник, — и ИТ-служба, у которой `assign` есть, а `approveEstimate` нет, видела
-   * бы в «Ждут меня» чужие подписи.
+   * назначенный сотрудник, — и тот, у кого `assign` есть, а `approveEstimate` нет, видел бы в «Ждут
+   * меня» чужие подписи. Среди выданных профилей такого субъекта сегодня нет: ИТ-служба потеряла
+   * `assign` (ADR 0256), и границу держит собранный руками набор ниже.
    */
   it('сторона согласования отделена от стороны распределения', () => {
     for (const operator of OPERATORS) {
@@ -1459,11 +1460,19 @@ describe('кого ждёт заявка', () => {
     }
     for (const approver of IT_APPROVERS) {
       const who = accessProfileLabel(approver);
-      // Право распределения у неё есть — сторона `operator` отвечает по нему...
-      expect(isWaitingOn(approver, 'operator'), who).toBe(true);
-      // ...а подписи под объёмом работ у неё нет, и в очередь согласования она не встаёт.
+      // The IT service no longer distributes (ADR 0256), so the `operator` side is not its own...
+      expect(isWaitingOn(approver, 'operator'), who).toBe(false);
+      // ...and it has no signature under the estimate either, so it does not stand in the queue.
       expect(isWaitingOn(approver, 'approval'), who).toBe(false);
     }
+    // A hand-built set with the distribution right and without the signature is the case the
+    // separation is for: `operator` answers, `approval` does not.
+    const distributorOnly: AccessSubject = {
+      role: 'shtab',
+      grantPermissions: ['serviceRequests.assign'],
+    };
+    expect(isWaitingOn(distributorOnly, 'operator')).toBe(true);
+    expect(isWaitingOn(distributorOnly, 'approval')).toBe(false);
     // Оператор контрагента-сервиса исключён явно: объём работ предъявил он.
     expect(isWaitingOn(service, 'approval')).toBe(false);
   });
@@ -1731,7 +1740,7 @@ describe('действия, у которых больше нет дуги (Р11
     actionRow({ serviceCounterpartyId: COUNTERPARTY_ID, ...over });
 
   it('назначают из «Новой» и «В работе» — и только правом распределения', () => {
-    for (const subject of [...OPERATORS, ...IT_APPROVERS, admin]) {
+    for (const subject of [...OPERATORS, admin]) {
       const who = accessProfileLabel(subject);
       expect(canAssignServiceExecutors(actionRow({ status: 'new' }), subject), who).toBe(true);
       expect(canAssignServiceExecutors(actionRow({ status: 'in_work' }), subject), who).toBe(true);
@@ -1743,8 +1752,17 @@ describe('действия, у которых больше нет дуги (Р11
         );
       }
     }
-    // Без права распределения — никто: ни заказчик, ни исполнитель, ни наблюдатель.
-    for (const subject of [...CUSTOMERS, observer, service, namedExecutor, null, undefined]) {
+    // Without the distribution right — nobody: not a customer, an executor, an observer, and not the
+    // IT service (ADR 0256: it sees and works only its own requests).
+    for (const subject of [
+      ...IT_APPROVERS,
+      ...CUSTOMERS,
+      observer,
+      service,
+      namedExecutor,
+      null,
+      undefined,
+    ]) {
       expect(canAssignServiceExecutors(actionRow({ status: 'new' }), subject)).toBe(false);
     }
   });
@@ -2179,19 +2197,27 @@ describe('действия, у которых больше нет дуги (Р11
 /**
  * КОМУ ПОЛОЖЕНЫ ПОЯСНЕНИЯ (Р11 плана `office-equipment-card-and-list-cleanup-plan.md`). Заказчик
  * просил убрать предупреждения и информационные плашки всем, кроме тех, кто ведёт заявки, — и
- * граница у просьбы ровно одна: право распределения. Оно есть у «Ведения» и ИТ-службы и нет ни у
- * внутреннего исполнителя, ни у оператора подрядчика, ни у заявителя.
+ * граница у просьбы ровно одна: право распределения. Оно есть у «Ведения» и администратора и нет ни у
+ * ИТ-службы (ADR 0256), ни у внутреннего исполнителя, ни у оператора подрядчика, ни у заявителя.
  *
  * Правило проверяется отдельно от действий, потому что действием оно не является: функция решает
  * форму подачи текста, а не доступ. Случай нужен затем, чтобы граница не переехала молча вместе с
  * чьей-нибудь правкой набора: мест, спрашивающих её в портале, одиннадцать.
  */
 describe('кому положены пояснения в интерфейсе (Р11)', () => {
-  it('ведут заявки «Ведение» и ИТ-служба, и больше никто', () => {
-    for (const subject of [...OPERATORS, ...IT_APPROVERS, admin]) {
+  it('ведут заявки «Ведение» и администратор, и больше никто', () => {
+    for (const subject of [...OPERATORS, admin]) {
       expect(canCoordinateServiceRequests(subject), accessProfileLabel(subject)).toBe(true);
     }
-    for (const subject of [...CUSTOMERS, observer, service, namedExecutor, null, undefined]) {
+    for (const subject of [
+      ...IT_APPROVERS,
+      ...CUSTOMERS,
+      observer,
+      service,
+      namedExecutor,
+      null,
+      undefined,
+    ]) {
       expect(canCoordinateServiceRequests(subject)).toBe(false);
     }
     // Правило — ровно право распределения, а не список ролей: набор, которому его выдадут, получит

@@ -59,7 +59,6 @@ import type { Principal } from '../auth/principal';
 import {
   officeEquipmentCandidates,
   serviceRequestExecutors,
-  serviceRequestPastExecutors,
   serviceRequests,
   vehicleRequests,
   waybillRequests,
@@ -792,43 +791,6 @@ export function serviceRequestNamedExecutorWhere(
 }
 
 /**
- * **След снятия: субъект вёл эту заявку раньше** — третье слагаемое области чтения
- * исполнительского профиля (план свободного объёма работ, Р5; ответ В6 заказчика от 09.09.2026 —
- * «заявки, с которых его сняли»).
- *
- * ЗАЧЕМ ОТДЕЛЬНАЯ ТАБЛИЦА, А НЕ ФЛАГ В `service_request_executors`. Живое назначение читают 65 раз
- * в восьми файлах — письма, чат, аудитория, файлы, DTO, предикаты, очередь «Ждут меня», — и мягкое
- * снятие означало бы, что каждое из этих мест обязано помнить про `removed_at IS NULL`. Забытый
- * фильтр в любом из них — это снятый исполнитель, которому продолжают приходить задания.
- *
- * ЧИТАЕТСЯ ТОЛЬКО ОБЛАСТЬЮ ЧТЕНИЯ, и это половина решения Р7: бывший исполнитель заявку видит и
- * читает переписку, но не действует. В `assertServiceRequestActionable` следа нет и быть не должно
- * — приедь он туда, «смотреть» и «распоряжаться» снова слились бы в один вопрос.
- *
- * СЫРЫМ `sql` и с тем же обоснованием, что у соседа выше: клиент БД в этот модуль не тянут, а
- * внутрь `sql`-объекта переписывание списка столбцов у drizzle не заходит. Запрос закрывается
- * индексом `service_request_past_executors_user_idx` (`user_id, request_id`) без обращения к
- * таблице.
- *
- * ПРАВА ЗДЕСЬ НЕ СПРАШИВАЮТСЯ, в отличие от живого назначения. У живой строки гейт по
- * `serviceRequests.execute` держит инвариант И1: переведённый сисадмин не должен видеть заявку
- * тем же токеном. У следа этот довод не работает в обе стороны — держатель одного ИТ-набора
- * `execute` не имеет вовсе (Н2), а заявки, с которых его сняли, ответ В6 обещает ему прямо. Само
- * слагаемое при этом живёт ТОЛЬКО внутри развилки Р3, то есть спрашивается лишь у того, кто в
- * модуле исполнитель и никто больше.
- */
-export function serviceRequestPastExecutorWhere(
-  p: Principal,
-  idColumn: AnyColumn = serviceRequests.id,
-): SQL {
-  return sql`EXISTS (
-    SELECT 1 FROM ${serviceRequestPastExecutors}
-     WHERE ${serviceRequestPastExecutors.requestId} = ${idColumn}
-       AND ${serviceRequestPastExecutors.userId} = ${p.id}
-  )`;
-}
-
-/**
  * Колонки заявки, по которым считается видимость. Значение по умолчанию — сама таблица модуля:
  * все сегодняшние читатели спрашивают её напрямую, и заставлять каждого перечислять пять колонок
  * значило бы вернуть ровно тот способ, которым правило и размножилось (Н4) — с перепутанной
@@ -905,14 +867,20 @@ export function serviceRequestVisibilityWhere(
 
 /**
  * **Область при включённом рубильнике — развилка из четырёх веток** (план свободного объёма работ,
- * Р3, редакция 5).
+ * Р3, редакция 5; third branch narrowed by ADR 0256).
  *
  * ```
- * admin                      → всё
- * держатель «Ведения»        → прежняя область его роли, без executor/past-расширения
- * actsAsServiceExecutorOnly  → назначен ∨ автор ∨ след снятия
- * остальные                  → как сегодня
+ * admin                      → everything
+ * "Ведение" holder           → its role's former scope, no assignment widening
+ * actsAsServiceExecutorOnly  → assigned ∨ author
+ * everyone else              → as today
  * ```
+ *
+ * THE REMOVED-FROM TRACE IS NO LONGER A TERM OF THE THIRD BRANCH (ADR 0256, owner decision of
+ * 02.12.2026): an executor-only holder sees the requests assigned to them personally and the ones
+ * they authored — a person taken off a request loses it together with the assignment.
+ * `service_request_past_executors` is still written but no scope reads it; bringing the term back is
+ * one line here and one in `assertVisibleUnderExecutorScope`.
  *
  * КАРТА СКВОЗНОЙ ОБЛАСТИ (`hasModuleWideScope(…, 'serviceRequests')`) ЗДЕСЬ НЕ ЧИТАЕТСЯ ВОВСЕ, и
  * ради этого развилка написана целиком, а не как поправка к прежнему ответу. Свойство, которое она
@@ -979,14 +947,11 @@ function executorScopeVisibilityWhere(
     return byRole === undefined ? undefined : or(byRole, eq(cols.createdBy, p.id))!;
   }
 
-  // 3. Исполнительский профиль: назначен ∨ автор ∨ след снятия. Три слагаемых через `or`, потому
-  //    что каждое ДОБАВЛЯЕТ заявки, которых по остальным не видно, — и ни одно не сужает.
+  // 3. Executor profile: assigned ∨ author, nothing else (ADR 0256). Two terms joined by `or`
+  //    because each ADDS requests the other does not show and neither narrows. There is no
+  //    removed-from term on purpose: a person taken off a request no longer sees it.
   if (actsAsServiceExecutorOnly(p)) {
-    return or(
-      serviceRequestNamedExecutorWhere(p, cols.id),
-      eq(cols.createdBy, p.id),
-      serviceRequestPastExecutorWhere(p, cols.id),
-    )!;
+    return or(serviceRequestNamedExecutorWhere(p, cols.id), eq(cols.createdBy, p.id))!;
   }
 
   // 4. Остальные — сегодняшний ответ: две сужающие оси и расширение поимённым назначением. Пустое
@@ -1116,14 +1081,13 @@ export interface ServiceRequestVisibilityPlace extends ServiceRequestPlace {
 }
 
 /**
- * Факты назначения, которых по строке заявки не узнать: обе живут в отдельных таблицах, а этот
- * модуль в базу не ходит (его предикаты проверяются юнит-тестами без соединения).
+ * Assignment facts the request row does not tell: they live in a separate table, and this module
+ * does not go to the database (its predicates are unit-tested without a connection).
  *
- * ФУНКЦИЯМИ, А НЕ ЗНАЧЕНИЯМИ, — чтобы поход стоил только тем, кому он нужен: на выключенном
- * рубильнике до `wasNamedExecutor` не доходит никто вовсе, а `isNamedExecutor` спрашивают лишь
- * носители `serviceRequests.execute` да исполнительский профиль. Вызывающий обязан их
- * ЗАПОМИНАТЬ — область чтения и область действий спрашивают одно и то же назначение, и без памяти
- * общий вход изменяющих ручек сходил бы за строкой дважды.
+ * FUNCTIONS, NOT VALUES, so that the round trip costs only those who need it: `isNamedExecutor` is
+ * asked only of holders of `serviceRequests.execute` and of the executor profile. The caller must
+ * MEMOISE it — the read scope and the action scope ask about the same assignment, and without memory
+ * the shared entry of the mutating handlers would go to the table twice.
  */
 export interface ServiceRequestExecutorFacts {
   /**
@@ -1132,11 +1096,6 @@ export interface ServiceRequestExecutorFacts {
    * отвечать обоим — иначе «назначен» означало бы разное в двух соседних строках.
    */
   isNamedExecutor: () => Promise<boolean>;
-  /**
-   * Есть ли след снятия (`service_request_past_executors`). Спрашивается ТОЛЬКО областью чтения и
-   * только внутри развилки Р3 — область действий о следе не знает намеренно (Р7).
-   */
-  wasNamedExecutor: () => Promise<boolean>;
 }
 
 /**
@@ -1177,7 +1136,7 @@ export async function assertServiceRequestVisible(
   // ГЕЙТ ПО ПРАВУ ПЕРЕЕХАЛ СЮДА ИЗ ВЫЗЫВАЮЩЕГО и стал видимой половиной правила (И1): строка
   // назначения переживает отзыв набора, и «назначен» без действующего `serviceRequests.execute`
   // означал бы, что переведённый сисадмин продолжает видеть заявку тем же токеном. У развилки Р3
-  // гейта нет, и это не забывчивость — см. `serviceRequestPastExecutorWhere` и Н2 плана.
+  // гейта нет, и это не забывчивость — держатель одного ИТ-набора `execute` не имеет вовсе (Н2 плана).
   if (can(p, 'serviceRequests.execute') && (await facts.isNamedExecutor())) return;
   /*
    * Карта ЛЕНТЫ ЗАЯВОК спрашивается здесь прямо, а не через `assertServiceRequestScope` (находка Д1):
@@ -1210,16 +1169,15 @@ async function assertVisibleUnderExecutorScope(
   //    него все заявки портала.
   if (p.role === 'admin') return;
   const runsModule = hasGrantCode(p, OFFICE_EQUIPMENT_OPERATOR_GRANT);
-  // 3. Исполнительский профиль: назначен ∨ автор ∨ след снятия — и больше ничего. Ветка стоит до
-  //    сужающих осей по той же причине, по которой третья ось стояла первой в прежнем правиле: это
-  //    ЗАМЕНА области, и, спроси мы ось роли раньше, назначенный на соседний объект получил бы
-  //    отказ от неё, не дойдя до собственного назначения.
+  // 3. Executor profile: assigned ∨ author, nothing else (ADR 0256). The branch stands before the
+  //    narrowing axes for the reason the third axis stood first in the former rule: it REPLACES the
+  //    scope, and were the role axis asked earlier, a person assigned to a neighbouring object would
+  //    be refused by it without ever reaching their own assignment.
   if (actsAsServiceExecutorOnly(p)) {
     if (place.createdBy === p.id) return;
     if (await facts.isNamedExecutor()) return;
-    if (await facts.wasNamedExecutor()) return;
     throw serviceDenied.scope(
-      'Исполнитель работает со своими заявками: назначенными, заведёнными им самим и теми, с которых его сняли',
+      'Исполнитель работает со своими заявками: назначенными ему и заведёнными им самим',
       place.id,
     );
   }
@@ -1245,35 +1203,36 @@ async function assertVisibleUnderExecutorScope(
 }
 
 /**
- * **Область действий** — вторая из двух областей, разведённых решением Р7 (ответ В11 заказчика от
- * 09.09.2026: бывший исполнитель «смотрит и пишет в чат», и больше ничего).
+ * **Action scope** — the second guard next to the read scope (ADR 0179, Р7; made equal to the read
+ * scope for the executor profile by ADR 0256).
  *
- * ЗАЧЕМ ВТОРАЯ ОБЛАСТЬ. «Видимость — это чтение» в модуле неверно: `assertScope` стоит не только на
- * карточке, но и внутри `requireEditable` — общего входа ВСЕХ изменяющих ручек. Расширь мы одну
- * лишь видимость следом снятия, и бывший исполнитель вместе с чтением получил бы назначение,
- * заморозку, отмену, объём работ и подшивку документов: дальше по коду его спрашивают о праве и
- * статусе, но не об отношении к заявке.
+ * WHY IT STAYED NOW THAT READING IS JUST AS NARROW. Before ADR 0256 a former executor read the
+ * request (removed-from trace) but could not act on it, and this second scope held that difference.
+ * For the profile "assigned ∨ author" the two scopes now coincide and the read check already answers
+ * everything — but that is two branches agreeing, not one rule: should a reading term ever come back
+ * (the trace, an observer), a reader without this guard would get assignment, hold, cancel, estimate
+ * and document upload, because the code below asks about the right and the status, never about the
+ * relation to the request. The portal computes its buttons with the same predicate, so dropping the
+ * guard would also split the button from the handler.
  *
- * СЛЕДА СНЯТИЯ ЗДЕСЬ НЕТ, И ЭТО ГЛАВНОЕ ЕЁ СВОЙСТВО: он расширяет чтение и только чтение. Приедь
- * он сюда четвёртым фактом, две области снова слились бы в одну.
+ * IT NARROWS EXACTLY ONE CATEGORY — the executor profile (`actsAsServiceExecutorOnly` inside the
+ * predicate). The second branch of the predicate ("everyone else — `true`") is mandatory and early
+ * drafts of the plan lost it: the rule "assigned ∨ author" put on the shared entry without the fork
+ * would take editing away from an ordinary site-role colleague who edits a request of their own site
+ * without being its author — a rework of the whole action model disguised as narrowing one profile.
  *
- * СУЖАЕТ ОНА РОВНО ОДНУ КАТЕГОРИЮ — исполнительский профиль (`actsAsServiceExecutorOnly` внутри
- * предиката). Вторая ветка предиката («все остальные — `true`») обязательна, и первые редакции
- * плана её теряли: правило «назначен ∨ автор», поставленное на общий вход без развилки, отобрало бы
- * правку у обычного коллеги с ролью площадки, который правит заявку своей площадки, автором не
- * будучи. Это была бы переделка всей модели действий под видом сужения одного профиля.
+ * IT DOES NOT TOUCH THE ASSIGNED EXECUTOR — a coupling condition, not a consequence: document upload
+ * lives under `requireEditable`, and a sysadmin is routinely assigned to requests of other sites
+ * (the profile's second set exists for that). A live assignment opens the branch at once, and the
+ * act for a foreign site is filed exactly as today.
  *
- * НАЗНАЧЕННОГО ИСПОЛНИТЕЛЯ ОНА НЕ ТРОГАЕТ — и это условие связности, а не следствие: под
- * `requireEditable` живёт подшивка документов, а сисадмина штатно назначают на заявки чужих
- * площадок (ради этого у профиля второй набор). Действующее назначение открывает ветку сразу, и акт
- * по чужой площадке он подшивает ровно как сегодня.
+ * THE CONTRACT DECIDES (`canActOnServiceRequest`), THIS ONLY GATHERS FACTS: the portal counts its
+ * buttons with the same predicate, and a second server-side rule would split button and handler
+ * silently.
  *
- * РЕШАЕТ КОНТРАКТ (`canActOnServiceRequest`), А ЗДЕСЬ — ТОЛЬКО ПРИЗНАКИ: тем же предикатом портал
- * считает доступность своих кнопок, и второе правило на сервере развело бы кнопку и ручку молча.
- *
- * ОТКАЗ — `side`, А НЕ `scope`, и разница не косметическая: заявка субъекту ВИДНА и достигнута
- * законно — следом снятия либо авторством, — а вот действие в ней принадлежит тому, кто её ведёт
- * сейчас. Тем же кодом отвечают оба стража стороны заказчика рядом.
+ * THE REFUSAL IS `side`, NOT `scope`: only someone who can see the request gets here, and the
+ * action in it belongs to whoever runs it now. The two customer-side guards next to it answer with
+ * the same code.
  */
 export async function assertServiceRequestActionable(
   p: Principal,

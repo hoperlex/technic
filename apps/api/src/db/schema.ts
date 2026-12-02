@@ -4277,6 +4277,12 @@ export const serviceRequestExecutors = pgTable(
  * След снятого исполнителя (план `docs/office-equipment-free-estimate-and-executor-scope-plan.md`,
  * Р5, этап Э4; миграция 0299).
  *
+ * SINCE ADR 0256 NO SCOPE READS THIS TABLE. The owner's decision of 02.12.2026 narrowed the executor
+ * profile to "assigned ∨ authored", so a person taken off a request stops seeing it; the rows are
+ * still written on every removal path (a cheap record of who led the request, and the read term can
+ * return without a backfill, which is impossible). The paragraphs below describe why the table was
+ * made and how it is written; where they speak of the read scope using it, that was true until 0256.
+ *
  * ЗАЧЕМ ОНА ВООБЩЕ. Заказчик просит, чтобы сисадмин видел не только назначенные ему заявки, но и
  * те, **с которых его сняли** (развилка В6): человек вёл ремонт, писал в обсуждение, подшивал
  * бумаги — и после переназначения заявка исчезала у него из списка целиком, вместе с собственной

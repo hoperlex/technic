@@ -1055,9 +1055,10 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
    * не список держателей. Иначе перенос надстроек оставил бы набор ИТ-службы невыдаваемым вовсе — а
    * именно его и раздают людям.
    *
-   * Прибавка проверяется по `serviceRequests.assign`, а не по прежней визе: мёртвое
-   * `serviceRequests.approveIt` из состава убрано (план профилей оргтехники, Э9, миграция E).
-   * Назначение — то, ради чего набор и выдают, и роли `shtab` оно не положено.
+   * The addition is checked by `serviceRequests.hold`, not by the old visa and not by the
+   * assignment: the dead `serviceRequests.approveIt` left the composition (access-profiles plan, Э9,
+   * migration E) and `serviceRequests.assign` left it with ADR 0256. The hold is what the set is
+   * handed out for now, and the role `shtab` does not have it.
    */
   it('системный набор выдаётся и отзывается теми же ручками', async () => {
     const holder = await newHolder('shtab');
@@ -1073,7 +1074,8 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
 
     const assigned = await assignOk(holder.id, approver.id);
     expect(assigned.changed).toBe(true);
-    expect(assigned.delta.added).toContain('serviceRequests.assign');
+    expect(assigned.delta.added).toContain('serviceRequests.hold');
+    expect(assigned.delta.added).not.toContain('serviceRequests.assign');
 
     const revoked = await revoke(holder.id, approver.id);
     expect(revoked.statusCode, revoked.body).toBe(200);

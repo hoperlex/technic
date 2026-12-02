@@ -361,15 +361,11 @@ const SERVICE_REQUEST_CANCELLERS: ProfileKey[] = [
 ];
 
 /**
- * Назначение исполнителей — «Ведение» и ИТ-служба (§6.1 плана переработки): второй набор получил
- * `serviceRequests.assign` волной В5, чтобы взять чужую заявку, назначив себя.
+ * Assigning executors is «Ведение» alone (ADR 0256): the IT service held `serviceRequests.assign`
+ * from wave В5 (§6.1 of the request rework plan) to take a foreign request by assigning itself, and
+ * lost it with the narrowing of its scope to assigned ∨ authored requests.
  */
-const SERVICE_REQUEST_ASSIGNERS: ProfileKey[] = [
-  ...SERVICE_REQUEST_OPERATORS,
-  'shtab+office_equipment_it_approver',
-  'site+office_equipment_it_approver',
-  'department+office_equipment_it_approver',
-];
+const SERVICE_REQUEST_ASSIGNERS: ProfileKey[] = [...SERVICE_REQUEST_OPERATORS];
 
 /*
  * Заморозки в этом перечне нет намеренно: её ручки закрыты стражем `serviceRequests.read`, а
@@ -1031,9 +1027,8 @@ const CASES: Case[] = [
     // Ни штаб, ни отдел без надстройки исполнителей не назначают, иначе назначал бы всякий, кто
     // завёл заявку.
     //
-    // ИТ-службы в перечне нет и до волны В5 быть не может: право `serviceRequests.assign` приходит
-    // ей составом набора, а состав правится каталогом полномочий — маршрут появляется раньше, чем
-    // право на него.
+    // The IT service is not in the list since ADR 0256: the right `serviceRequests.assign` left its
+    // set, and only «Ведение» and the administrator distribute requests.
     title: 'заявки на обслуживание — назначение исполнителей',
     method: 'PUT',
     url: `/api/v1/service-requests/${RECORD_ID}/executors`,

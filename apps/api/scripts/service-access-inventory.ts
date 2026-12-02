@@ -138,17 +138,17 @@ const CHECKS = [
    * сквозной области, и снимок обязан показывать, на какую именно карту заведение опирается, — иначе
    * уборка строки выглядела бы в инвентаре как отсутствие изменений.
    *
-   * `markPastExecutors` и `markAllPastExecutors` — ЗАПИСЬ СЛЕДА СНЯТИЯ (Р5). Это не проверка, и
-   * называть их так нельзя; в перечне они по тому же основанию, что `lockRequest` и
-   * `executorAssignment`, которые проверками тоже не являются: столбец отвечает на вопрос «из чего
-   * сложена модель доступа этой ручки», а строка «бывший исполнитель» матрицы Р7 держится ровно на
-   * этой записи. Ручка, снимающая исполнителя без следа, — находка этапа, и увидеть её можно только
-   * здесь: четыре ветки `DELETE` живут в трёх разных обработчиках.
+   * `markPastExecutors` and `markAllPastExecutors` are the WRITE of the removed-from trace (Р5).
+   * They are not checks and must not be called that; they are listed on the same grounds as
+   * `lockRequest` and `executorAssignment`, which are not checks either: the column answers "what
+   * the access model of this handle is made of". Since ADR 0256 no read scope consumes the trace —
+   * it is only recorded, so that the record of who led a request survives the removal. A handle
+   * that removes an executor without the write is still a finding, and only this column shows it:
+   * the four `DELETE` branches live in three different handlers.
    *
-   * ЧЕГО СЮДА НЕ ДОБАВЛЕНО И ПОЧЕМУ. `executorFactsOf`, `namedExecutorRowExists` и
-   * `pastExecutorRowExists` — сбор признаков внутри `assertScope`: они приезжают в КАЖДУЮ строку,
-   * где есть область, и потому не различают ничего. Имя, стоящее у всех ручек сразу, из инвентаря
-   * не сообщает ничего, кроме собственной длины.
+   * WHAT IS NOT ADDED HERE AND WHY. `executorFactsOf` and `namedExecutorRowExists` collect the
+   * facts inside `assertScope`: they arrive in EVERY row that has a scope and therefore tell
+   * nothing apart. A name that stands at every handle reports nothing but its own length.
    */
   'assertServiceRequestActionable',
   'assertServiceRequestScope',

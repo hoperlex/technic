@@ -1623,8 +1623,14 @@ export const ROLE_ADDON_PERMISSIONS: Record<RoleAddon, readonly Permission[]> = 
     'serviceRequests.createWithoutEquipment',
   ],
   /**
-   * КООРДИНАЦИЯ модуля (Р51, Р54): сверх набора действий она расширяет и **область** — модуль
-   * виден ей целиком (`ADDON_MODULE_WIDE_SCOPE`), и это свойство кода набора, а не его состава.
+   * ADR 0256: the set no longer distributes requests (no `serviceRequests.assign`) and, with the
+   * executor-scope switch on, reads only assigned ∨ authored requests; the paragraph below describes
+   * the module-wide scope map, which the switch overrides.
+   *
+   * MODULE-WIDE SCOPE (Р51, Р54): on top of the action set the code of the set widens the **scope**
+   * — the module is visible to it as a whole (`ADDON_MODULE_WIDE_SCOPE`), a property of the set's
+   * code, not of its composition. It is no longer coordination: the distribution left with the right
+   * to assign.
    *
    * ВИЗЫ ЗДЕСЬ БОЛЬШЕ НЕТ (Э9 плана профилей, миграция E): `serviceRequests.approveIt` снято.
    * Виза упразднена ещё планом упрощения цикла (Р10) — ручки `PATCH /:id/it-approval` нет, коридора
@@ -1661,8 +1667,11 @@ export const ROLE_ADDON_PERMISSIONS: Record<RoleAddon, readonly Permission[]> = 
     'serviceRequests.read',
     'serviceRequests.create',
     /*
-     * Координация: `assign` — чтобы позвать исполнителя (в том числе назначив себя), `hold` —
-     * чтобы придержать заявку, пока ждут запчасть.
+     * Coordination: `hold` — to put a request on hold while a spare part is awaited. There is no
+     * `assign` any more (ADR 0256, owner decision of 02.12.2026): only «Ведение» and the
+     * administrator distribute requests, and the IT profile sees and works only the requests
+     * assigned to it personally and the ones it authored. The catalog migration
+     * `*_it_drop_assign.sql` takes the right off the set.
      *
      * РАБОТЫ ИСПОЛНИТЕЛЕМ ЗДЕСЬ БОЛЬШЕ НЕТ (план `docs/office-equipment-access-profiles-plan.md`,
      * Р4, этап Э6; план аудита исполнителей, Н1 и Э8): `serviceRequests.execute` и `.files` уехали
@@ -1678,7 +1687,6 @@ export const ROLE_ADDON_PERMISSIONS: Record<RoleAddon, readonly Permission[]> = 
      * «Ведением». Ходы исполнителя приходят парой «назначение + `execute`», и ручки для этого
      * закрыты стражем «одно из прав», а не `status`.
      */
-    'serviceRequests.assign',
     'serviceRequests.hold',
     /*
      * Cancel (workflow-fixes plan Р2) — a right of its own and not `status`: that one would open the
@@ -1707,11 +1715,12 @@ export const ROLE_ADDON_PERMISSIONS: Record<RoleAddon, readonly Permission[]> = 
      */
     'officeEquipment.telemetry',
     /*
-     * Деньги и объём работ (план `docs/office-equipment-requester-card-plan.md`, Р2): ИТ-служба
-     * решает «чинить или менять» и ведёт инхаус-ремонт — оба вопроса читаются по составу работ и
-     * цене. Правом, а не по назначению: назначение открыло бы ей суммы только тех заявок, где она
-     * значится исполнителем, а решать «чинить или менять» она обязана ДО того, как кого-то
-     * назначили.
+     * Money and scope of work (plan `docs/office-equipment-requester-card-plan.md`, Р2): the IT
+     * service decides «repair or replace» and runs in-house repair — both questions are read from the
+     * composition of the work and the price. A right, not a derivation from the assignment: the
+     * assignment would open the sums only of the requests where it is named as an executor, while a
+     * request it authored itself may stand in «Новая» with nobody named yet (distributing is not its
+     * step any more, ADR 0256) and still needs that decision.
      */
     'serviceRequests.finance',
     /*

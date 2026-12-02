@@ -1402,34 +1402,6 @@ async function namedExecutorRowExists(
 }
 
 /**
- * След снятия: субъекта с этой заявки когда-то сняли (`service_request_past_executors`, Р5).
- *
- * Спрашивается ТОЛЬКО областью чтения и только у исполнительского профиля при включённом рубильнике
- * — то есть в одной ветке одной развилки. Область действий о следе не знает намеренно: бывший
- * исполнитель смотрит и пишет в чат, но не действует (В11).
- *
- * Запрос закрывается индексом `service_request_past_executors_user_idx` (`user_id, request_id`) без
- * обращения к таблице; `tx` передаётся по той же причине, что и соседу выше.
- */
-async function pastExecutorRowExists(
-  p: Principal,
-  requestId: string,
-  exec: typeof db | Tx = db,
-): Promise<boolean> {
-  const [past] = await exec
-    .select({ userId: serviceRequestPastExecutors.userId })
-    .from(serviceRequestPastExecutors)
-    .where(
-      and(
-        eq(serviceRequestPastExecutors.requestId, requestId),
-        eq(serviceRequestPastExecutors.userId, p.id),
-      ),
-    )
-    .limit(1);
-  return !!past;
-}
-
-/**
  * Субъект значится поимённым исполнителем этой заявки — половина признака `isNamedExecutor` в
  * `executorAssignment` ниже: один вопрос, один запрос, одно место.
  *
@@ -1464,10 +1436,8 @@ function executorFactsOf(
   exec: typeof db | Tx = db,
 ): ServiceRequestExecutorFacts {
   let named: Promise<boolean> | null = null;
-  let past: Promise<boolean> | null = null;
   return {
     isNamedExecutor: () => (named ??= namedExecutorRowExists(p, requestId, exec)),
-    wasNamedExecutor: () => (past ??= pastExecutorRowExists(p, requestId, exec)),
   };
 }
 
@@ -1476,6 +1446,10 @@ function executorFactsOf(
 /**
  * Записать след снятия — **единственное место, где строка `service_request_past_executors`
  * появляется**, и зовут его все четыре ветки удаления назначения.
+ *
+ * SINCE ADR 0256 NO SCOPE READS THE TRACE: a person taken off a request no longer sees it. The
+ * write stays — one cheap row per removal keeps the record of who led the request (the audit holds
+ * names, not ids) and lets the read term come back without a backfill, which is impossible.
  *
  * ЗАЧЕМ СЛЕД. Снятие исполнителя удаляет строку назначения физически, и вместе с ней исчезала бы
  * заявка из области того, кто её вёл: переписка, документы и предыстория ремонта закрывались бы в
@@ -1610,11 +1584,12 @@ async function requireEditable(p: Principal, id: string): Promise<RequestRow> {
    * снятие документов, назначение, заморозка, отмена, объём работ и расходники — расставленное по
    * ручкам правило приезжало бы в следующую только вместе с тем, кто про него вспомнит.
    *
-   * СУЖАЕТ ОНА ОДНУ КАТЕГОРИЮ — исполнительский профиль при включённом рубильнике: бывший
-   * исполнитель заявку ЧИТАЕТ (след снятия расширил область чтения) и пишет в чат, а действовать по
-   * ней больше не может. Всем остальным — обычному коллеге с ролью площадки, «Ведению»,
-   * администратору, подрядчику — она отвечает «да» без единого условия, и общий вход у них ничего
-   * не отбирает.
+   * IT NARROWS ONE CATEGORY — the executor profile with the switch on: acting needs assignment or
+   * authorship. Since ADR 0256 reading needs exactly the same, so this question is a second line
+   * behind the read scope and answers differently only if a reading term is ever added back (the
+   * removed-from trace is the one that used to). To everyone else — an ordinary site-role
+   * colleague, «Ведение», the administrator, a contractor — it answers "yes" with no condition, and
+   * the shared entry takes nothing from them.
    *
    * ДЕЙСТВУЮЩЕГО НАЗНАЧЕННОГО ОНА ПРОПУСКАЕТ, и это условие связности с подшивкой: сисадмина штатно
    * назначают на заявки чужих площадок (ради этого у профиля второй набор), и акт по такой заявке он
@@ -9743,13 +9718,14 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
          * зовут. Поэтому обе области выписаны здесь явно и подряд, в том же порядке, что и на общем
          * входе: сперва чтение, потом действия.
          *
-         * ЧТО ЭТО ЗАКРЫВАЕТ. До волны ручка была безобидна: архивную заявку бывший исполнитель не
-         * видел вовсе, и `assertScope` отбивал его первым же вопросом. След снятия (Р5) расширил
-         * ЧТЕНИЕ — и вместе с ним открыл бы эту дверь, потому что других вопросов у неё не было.
-         * Восстановление же не чтение: оно возвращает заявку в работу, и отменить его снятый
-         * исполнитель уже не сможет. Право `archive.restore` приезжает отдельным набором
-         * («Удалённые записи и возврат их из архива»), то есть сочетание «исполнительский профиль +
-         * архивный набор» администратор соберёт законно — на нём дыра и открывалась.
+         * WHAT THIS CLOSES. Before the removed-from trace (Р5) a former executor never saw the
+         * archived request and `assertScope` refused them first. The trace widened READING and would
+         * have opened this door with it, because the door asked nothing else; ADR 0256 took the
+         * trace out of the read scope again, so today `assertScope` alone would suffice. The check
+         * stays on purpose: restoring is not reading — it puts the request back to work — and the
+         * right `archive.restore` comes as a separate set, so "executor profile + archive set" is a
+         * combination an administrator may legitimately build; any future reading term would open
+         * the hole there first.
          *
          * ПРОЧИХ ПРАВКА НЕ КАСАЕТСЯ: вне исполнительского профиля предикат отвечает «да» без единого
          * условия, и держатель архивного набора с обычной ролью возвращает заявки ровно как вчера.

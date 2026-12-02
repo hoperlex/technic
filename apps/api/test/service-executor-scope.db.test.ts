@@ -32,10 +32,11 @@ import { officeEquipmentModelId } from './office-equipment-model';
  *      дополняет её: соединённая через `and`, она отобрала бы у сисадмина заявки соседних площадок,
  *      ради которых его и назначают, а через `or` — вернула бы ему всю свою площадку, которой
  *      ответ В3 ему не обещает. Ни то, ни другое не видно на предикате глазами: видно на выдаче.
- *   2. ДВЕ ОБЛАСТИ, А НЕ ОДНА (Т9, Т22). Бывший исполнитель заявку ЧИТАЕТ (след снятия расширил
- *      чтение) и в обсуждении участвует, а действовать по ней больше не может. Расширь волна одну
- *      лишь видимость — вместе с чтением он получил бы назначение, заморозку, отмену, объём работ и
- *      подшивку: дальше по коду его спрашивают о праве и статусе, но не об отношении к заявке.
+ *   2. A PERSON TAKEN OFF A REQUEST LOSES IT (Т9, Т16; ADR 0256 narrowed the original two-scope
+ *      model of ADR 0179, where the removed-from trace let a former executor read but not act).
+ *      Reading and acting coincide for the profile now, so every door answers the same refusal as
+ *      the read scope. Т22 keeps the other half: an assigned executor of a foreign site acts but
+ *      does not manage.
  *   3. РУБИЛЬНИК — ЭТО ОТКАТ (Т19). Выключенный ключ обязан отвечать СЕГОДНЯШНИМ поведением до
  *      единого ответа, включая сквозную видимость ИТ-набора: откат волны — это `UPDATE` одной
  *      строки, а не обратный выкат. Отсутствие строки ключа — то же самое (fail-closed).
@@ -146,13 +147,16 @@ interface Fixtures {
   assigned: string;
   /** Площадка A, заведена САМИМ сисадмином — второе слагаемое (В6, «свои заведённые»). */
   authored: string;
-  /** Площадка A, сисадмина назначили и сняли — третье слагаемое (В6, след снятия Р5). */
+  /**
+   * Site A, the sysadmin was assigned and then taken off. Since ADR 0256 the removed-from trace is
+   * written but no scope reads it, so this request must stay invisible to the former executor.
+   */
   past: string;
   /** Площадка A, к сисадмину отношения не имеет: ведёт её второй сисадмин. */
   foreign: string;
   /** Площадка B, назначена подрядчику A — предмет Т12. */
   contractor: string;
-  /** Площадка A, снят держатель ОДНОГО исполнительского набора — предмет Т16 (Н15). */
+  /** Site A, a holder of ONE executor set was taken off — the second profile half of Т16. */
   pastExecOnly: string;
 }
 
@@ -312,7 +316,7 @@ async function assign(
   expect(res.statusCode, res.body).toBe(200);
 }
 
-/** Строки следа снятия по заявке — то, чем область чтения узнаёт бывшего исполнителя (Р5). */
+/** Removed-from trace rows of a request: written on every removal path, read by no scope (ADR 0256). */
 async function pastExecutorIds(requestId: string): Promise<string[]> {
   const res = await ctx.db.execute<{ user_id: string }>(sql`
     SELECT user_id FROM service_request_past_executors WHERE request_id = ${requestId}::uuid`);
@@ -512,9 +516,7 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
     /*
      * ФИКСТУРЫ ЗАВОДЯТСЯ ПРИ ВЫКЛЮЧЕННОМ КЛЮЧЕ — так же, как заведены заявки на проде до выката, и
      * это половина смысла Т19: сужение обязано работать по УЖЕ СУЩЕСТВУЮЩИМ заявкам, а не только
-     * по заведённым после включения. Backfill следа снятия при этом невозможен (Н13), и заявки,
-     * переданные до выката, бывшему исполнителю не видны — здесь снятие происходит уже на живом
-     * коде, поэтому след пишется.
+     * по заведённым после включения. Снятие здесь происходит на живом коде, поэтому след пишется.
      */
     const assigned = await createRequest(ctx.customerA.auth, objectAId, 'Назначена сисадмину');
     await assign(assigned.id, { userIds: [ctx.sysadmin.id] });
@@ -602,9 +604,10 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
   describe('след снятого исполнителя пишется всеми путями снятия', () => {
     it('переназначение оставляет строку следа, а живое назначение остаётся одно', async () => {
       /*
-       * ЭТО НЕ ПОВТОР Т8, А ЕГО ОСНОВАНИЕ. Т8 спрашивает выдачу списка; здесь спрашивается сама
-       * строка, потому что без неё третье слагаемое области было бы неотличимо от «сисадмин видит
-       * всё подряд»: пустой след в паре с ошибкой в предикате дал бы тот же зелёный список.
+       * Since ADR 0256 no scope reads the trace, so this block pins the WRITE alone: one row per
+       * removal on every path, kept as the record of who led the request and so that the read term
+       * can come back without a backfill (impossible — old assignment rows are deleted physically).
+       * Т8 and Т9 assert the visible side of the same fact: the removed person does not see it.
        */
       expect(await pastExecutorIds(fx.past)).toEqual([ctx.sysadmin.id]);
       expect(await pastExecutorIds(fx.pastExecOnly)).toEqual([ctx.execOnly.id]);
@@ -733,38 +736,41 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
 
   // ── Т8. Область чтения исполнительского профиля ──
 
-  describe('Т8. сисадмин видит назначенную, свою заведённую и снятую с него', () => {
+  describe('Т8. сисадмин видит назначенную и свою заведённую, снятую с него — нет', () => {
     beforeAll(async () => {
       await setExecutorScope(true);
     });
 
-    it('список — ровно три слагаемых, и ни одной чужой', async () => {
+    it('список — ровно два слагаемых, и ни одной чужой или снятой', async () => {
       const ids = await listIds(ctx.sysadmin.auth);
       /*
-       * СРАВНЕНИЕ МНОЖЕСТВАМИ, А НЕ ВКЛЮЧЕНИЯМИ. `toContain` на трёх строках прошёл бы и у
+       * СРАВНЕНИЕ МНОЖЕСТВАМИ, А НЕ ВКЛЮЧЕНИЯМИ. `toContain` на двух строках прошёл бы и у
        * предиката, отдающего всё подряд, — а именно это и есть самая дорогая из возможных ошибок
-       * развилки (`or` с осью роли вернул бы сисадмину всю его площадку).
+       * развилки (`or` с осью роли вернул бы сисадмину всю его площадку). Снятая с него заявка
+       * (`fx.past`) сюда не входит: след снятия область больше не читает (ADR 0256).
        */
-      expect([...ids].sort()).toEqual([fx.assigned, fx.authored, fx.past].sort());
+      expect([...ids].sort()).toEqual([fx.assigned, fx.authored].sort());
     });
 
-    it('карточка каждой из трёх открывается, чужая — 403 по области', async () => {
-      for (const id of [fx.assigned, fx.authored, fx.past]) {
+    it('карточка каждой из двух открывается, чужая и снятая — 403 по области', async () => {
+      for (const id of [fx.assigned, fx.authored]) {
         const res = await card(id, ctx.sysadmin.auth);
         expect(res.statusCode, `${id}: ${res.body}`).toBe(200);
       }
-      const denied = await card(fx.foreign, ctx.sysadmin.auth);
-      expect(denied.statusCode, denied.body).toBe(403);
-      // Отказ называет ПРАВИЛО, а не «заявка недоступна»: человеку надо понять, что заявки
-      // соседей он теперь не видит по решению, а не по ошибке выдачи.
-      expect(messageOf(denied)).toContain('назначенными, заведёнными им самим');
+      for (const id of [fx.foreign, fx.past]) {
+        const denied = await card(id, ctx.sysadmin.auth);
+        expect(denied.statusCode, `${id}: ${denied.body}`).toBe(403);
+        // Отказ называет ПРАВИЛО, а не «заявка недоступна»: человеку надо понять, что заявки
+        // соседей и переданные другому он больше не видит по решению, а не по ошибке выдачи.
+        expect(messageOf(denied)).toContain('назначенными ему и заведёнными им самим');
+      }
     });
 
     it('история и лента обсуждения сужены той же областью, что и карточка', async () => {
       // Витрины ⊆ карточка: разойдись они, чужая заявка утекала бы через соседнюю ручку.
       expect(
         (await inject('GET', `${REQUESTS}/${fx.past}/history`, ctx.sysadmin.auth)).statusCode,
-      ).toBe(200);
+      ).toBe(403);
       expect(
         (await inject('GET', `${REQUESTS}/${fx.foreign}/history`, ctx.sysadmin.auth)).statusCode,
       ).toBe(403);
@@ -820,8 +826,10 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
        * как пара кодов профиля.
        */
       const ids = await listIds(ctx.execOnly.auth);
-      expect([...ids].sort()).toEqual([fx.past, fx.pastExecOnly].sort());
+      // `fx.past` — живое назначение; `fx.pastExecOnly` — с него сняли, и она ушла из выдачи.
+      expect([...ids]).toEqual([fx.past]);
       expect((await card(fx.foreign, ctx.execOnly.auth)).statusCode).toBe(403);
+      expect((await card(fx.pastExecOnly, ctx.execOnly.auth)).statusCode).toBe(403);
     });
   });
 
@@ -965,60 +973,40 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
     });
   });
 
-  // ── Т16. Обсуждение бывшего исполнителя ──
+  // ── Т16. Обсуждение снятого с заявки ──
 
-  describe('Т16. чат бывшего исполнителя по строкам таблицы Р3 (Н15)', () => {
+  describe('Т16. обсуждение закрыто снятому вместе с карточкой (ADR 0256)', () => {
     beforeAll(async () => {
       await setExecutorScope(true);
     });
 
-    it('с ИТ-набором: читает и ПИШЕТ по заявке, с которой его сняли', async () => {
+    it('с ИТ-набором: ни ленты, ни отправки — заявка ему больше не видна', async () => {
       /*
-       * УЧАСТИЕ СНЯТОГО ДЕРЖИТСЯ НА СТОРОНЕ `it`, то есть на КОДЕ НАБОРА, а не на факте назначения:
-       * сторона `service` требует ДЕЙСТВУЮЩЕЙ строки, которой у него больше нет. Ответ В11
-       * («смотреть и писать в чат») выполняется поэтому именно у сисадмина — у того, ради кого
-       * просьба и высказана.
+       * ДО ADR 0256 ЗДЕСЬ БЫЛО ОБРАТНОЕ: снятый сисадмин читал и писал, потому что сторона `it`
+       * держится на КОДЕ набора, а не на назначении (ответ В11 — «смотреть и писать в чат»). Теперь
+       * область чтения заявки не отдаёт вовсе, и обсуждение закрыто тем же отказом, что карточка:
+       * сторона `it` у него осталась, но дойти до неё он не может. Приедь след снятия в область
+       * снова, этот случай первым покажет, что чат приехал вместе с ним.
        */
       const page = await inject('GET', `${REQUESTS}/${fx.past}/messages`, ctx.sysadmin.auth);
-      expect(page.statusCode, page.body).toBe(200);
-
-      // Признак «пишу» портал читает из сводки обсуждения в карточке — её и спрашиваем: ответь она
-      // иначе, чем ручка отправки, кнопка и дверь разошлись бы молча.
-      const dto = await card(fx.past, ctx.sysadmin.auth);
-      expect(dto.statusCode, dto.body).toBe(200);
-      const chat = (dto.json() as ServiceRequestDto).chat;
-      expect(chat?.canWrite).toBe(true);
-      expect(chat?.participantSides).toContain('it');
+      expect(page.statusCode, page.body).toBe(403);
+      expect((await card(fx.past, ctx.sysadmin.auth)).statusCode).toBe(403);
 
       const sent = await sendMessage(fx.past, ctx.sysadmin.auth, 'Передал заявку, вот что успел');
-      expect(sent.statusCode, sent.body).toBe(200);
+      expect(sent.statusCode, sent.body).toBe(403);
     });
 
-    it('с одним исполнительским набором: читает, но не пишет — 403 (Н15)', async () => {
-      /*
-       * ЭТО НЕ ДЫРА И НЕ НЕДОДЕЛКА, А НАЗВАННАЯ ГРАНИЦА ВОЛНЫ. Заводить в модели чата факт «был
-       * назначен» план не брался: у такого факта последствия в адресации, непрочитанном и почтовой
-       * аудитории. Значит В11 у половины профиля не выполняется, и записано это строкой в таблице
-       * Р3 — а держит запись этот случай.
-       */
+    it('с одним исполнительским набором: то же — 403 на ленту, карточку и отправку', async () => {
       const page = await inject(
         'GET',
         `${REQUESTS}/${fx.pastExecOnly}/messages`,
         ctx.execOnly.auth,
       );
-      expect(page.statusCode, page.body).toBe(200);
-
-      const dto = await card(fx.pastExecOnly, ctx.execOnly.auth);
-      expect(dto.statusCode, dto.body).toBe(200);
-      const chat = (dto.json() as ServiceRequestDto).chat;
-      expect(chat?.canWrite).toBe(false);
-      // Сторон у него не осталось ни одной: `service` требует ДЕЙСТВУЮЩЕЙ строки назначения, а
-      // кода ИТ-набора, которым держится сторона `it`, у него нет.
-      expect(chat?.participantSides).toEqual([]);
+      expect(page.statusCode, page.body).toBe(403);
+      expect((await card(fx.pastExecOnly, ctx.execOnly.auth)).statusCode).toBe(403);
 
       const sent = await sendMessage(fx.pastExecOnly, ctx.execOnly.auth, 'А я ещё поработаю');
       expect(sent.statusCode, sent.body).toBe(403);
-      expect(messageOf(sent)).toContain('пишут её стороны и автор');
     });
 
     it('по закрытой заявке не пишет никто — ни стороны, ни автор', async () => {
@@ -1039,75 +1027,80 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
     });
   });
 
-  // ── Т9. Область действий бывшего исполнителя ──
+  // ── Т9. Снятый с заявки не действует по ней ──
 
-  describe('Т9. бывший исполнитель: читает и пишет в чат — и больше ничего', () => {
+  describe('Т9. бывший исполнитель: заявка закрыта целиком — ни чтения, ни одной двери', () => {
     beforeAll(async () => {
       await setExecutorScope(true);
     });
 
     /**
-     * ВСЕ ДВЕРИ РАЗОМ, ОДНИМ ПЕРЕБОРОМ. Правило Р7 стоит на ОБЩЕМ входе изменяющих ручек, и его
-     * ценность именно в том, что оно не расставлено по ручкам поимённо: расставленное, оно
-     * приезжало бы в следующую только вместе с тем, кто про него вспомнит. Перебор дверей — это
-     * проверка общего входа, а не восьми отдельных проверок.
+     * ALL DOORS AT ONCE, ONE SWEEP. The rule stands on the SHARED entry of the mutating handlers
+     * and its value is that it is not listed per handler: a listed rule would reach the next
+     * handler only together with whoever remembers it. The sweep checks the shared entry, not eight
+     * separate checks.
      *
-     * ЧТО ОТБИВАЕТ КАЖДУЮ, СКАЗАНО В ТАБЛИЦЕ. У семи дверей право у субъекта ЕСТЬ (правку и
-     * удаление даёт роль штаба, подшивку — набор исполнителя, назначение и заморозку — набор ИТ,
-     * объём работ и ходы — набор исполнителя), и отбивает их именно область действий. Восьмая —
-     * отмена — отбивается раньше, стражем маршрута: `serviceRequests.status` исполнительскому
-     * профилю не выдаётся вовсе. Она в списке ради полноты Т9, и это отмечено прямо в таблице,
-     * чтобы следующий читатель не принял её за доказательство области.
+     * BEFORE ADR 0256 this block proved the second scope: a former executor read the request through
+     * the removed-from trace and every door answered `side`. Reading is now as narrow as acting, so
+     * the doors are refused one step earlier, by the read scope (`scope`). The `side` refusal is
+     * unreachable for this profile from data alone and is held by the contract predicate's unit
+     * tests (`canActOnServiceRequest`) and the portal tests.
+     *
+     * WHAT REFUSES EACH DOOR IS STATED IN THE TABLE. The assignment door is refused earlier still,
+     * by the route guard: the IT set no longer holds `serviceRequests.assign` (ADR 0256). So is the
+     * cancel door, which needs `serviceRequests.status`, never issued to the executor profile.
+     * Both are listed for completeness of the sweep and marked, so that the next reader does not
+     * take them for proof of the scope.
      */
     const doors: {
       what: string;
       method: Method;
       path: (id: string) => string;
       payload: (version: number) => unknown;
-      /** Кто отбивает: область действий (`side`) либо страж маршрута (`route`). */
-      by: 'side' | 'route';
+      /** What refuses it: the read scope (`scope`) or the route's permission guard (`route`). */
+      by: 'scope' | 'route';
     }[] = [
       {
         what: 'правка заявки',
         method: 'PATCH',
         path: (id) => `${REQUESTS}/${id}`,
         payload: (version) => ({ description: 'Правка бывшим исполнителем', version }),
-        by: 'side',
+        by: 'scope',
       },
       {
         what: 'удаление заявки',
         method: 'DELETE',
         path: (id) => `${REQUESTS}/${id}`,
         payload: (version) => ({ version }),
-        by: 'side',
+        by: 'scope',
       },
       {
         what: 'подшивка документа',
         method: 'POST',
         path: (id) => `${REQUESTS}/${id}/files`,
         payload: () => ({ fileIds: [randomUUID()], kind: 'act' }),
-        by: 'side',
+        by: 'scope',
       },
       {
         what: 'назначение исполнителей',
         method: 'PUT',
         path: (id) => `${REQUESTS}/${id}/executors`,
         payload: (version) => ({ userIds: [], serviceCounterpartyId: null, version }),
-        by: 'side',
+        by: 'route',
       },
       {
         what: 'заморозка',
         method: 'PATCH',
         path: (id) => `${REQUESTS}/${id}/hold`,
         payload: (version) => ({ reason: 'подожду', version }),
-        by: 'side',
+        by: 'scope',
       },
       {
         what: 'возобновление',
         method: 'PATCH',
         path: (id) => `${REQUESTS}/${id}/resume`,
         payload: (version) => ({ comment: '', version }),
-        by: 'side',
+        by: 'scope',
       },
       {
         what: 'объём работ',
@@ -1117,14 +1110,14 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
           items: [{ kind: 'service', name: 'Своя строка', quantity: 1, unitPrice: 100 }],
           version,
         }),
-        by: 'side',
+        by: 'scope',
       },
       {
         what: 'ход исполнителя (взять в работу)',
         method: 'PATCH',
         path: (id) => `${REQUESTS}/${id}/start`,
         payload: (version) => ({ version }),
-        by: 'side',
+        by: 'scope',
       },
       {
         what: 'отмена заявки',
@@ -1135,7 +1128,7 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
       },
     ];
 
-    it('все девять дверей отвечают 403, а карточка и лента остаются открытыми', async () => {
+    it('все девять дверей отвечают 403, а чтение закрыто тем же отказом', async () => {
       const version = await versionOf(fx.past);
       const answers: Record<string, number> = {};
       for (const door of doors) {
@@ -1146,22 +1139,21 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
           door.payload(version),
         );
         answers[door.what] = res.statusCode;
-        if (door.by === 'side') {
-          // Текст отказа — половина доказательства: он называет ПРИЧИНУ (заявка видна, а действует
-          // тот, кто её ведёт), и по нему видно, что запрос дошёл до области действий, а не упёрся
-          // в страж маршрута или в статус.
+        if (door.by === 'scope') {
+          // The text is half the proof: it names the RULE of the read scope, so the request got
+          // past the route guard and was stopped by the scope, not by a status or a missing right.
           expect(messageOf(res), `${door.what}: ${res.body}`).toContain(
-            'действует по ней тот, кто её ведёт сейчас',
+            'Исполнитель работает со своими заявками',
           );
         }
       }
       expect(answers).toEqual(Object.fromEntries(doors.map((door) => [door.what, 403])));
 
-      // Чтение осталось: ровно ради этого след снятия и заведён (В6).
-      expect((await card(fx.past, ctx.sysadmin.auth)).statusCode).toBe(200);
+      // Reading is closed as well — the trace that used to keep it open is no longer read (ADR 0256).
+      expect((await card(fx.past, ctx.sysadmin.auth)).statusCode).toBe(403);
       expect(
         (await inject('GET', `${REQUESTS}/${fx.past}/messages`, ctx.sysadmin.auth)).statusCode,
-      ).toBe(200);
+      ).toBe(403);
     });
 
     it('заявка не изменилась ни одной из девяти попыток', async () => {
@@ -1171,6 +1163,97 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
       expect(dto.status).toBe('new');
       expect(dto.executors.map((e) => e.userId)).toEqual([ctx.execOnly.id]);
       expect(dto.items).toEqual([]);
+    });
+  });
+
+  // ── Т24. ИТ-профиль не распределяет заявки (ADR 0256) ──
+
+  describe('Т24. сисадмин не распределяет: ни назначения, ни кандидатов, ни пачки — «Ведение» и админ да', () => {
+    beforeAll(async () => {
+      await setExecutorScope(true);
+    });
+
+    it('назначение, переназначение и кандидаты — 403 стража маршрута, а не 500', async () => {
+      // On his OWN assigned request: the scope would let him in, so the refusal is the right's.
+      const own = fx.assigned;
+      const version = await versionOf(own);
+      const reassign = await inject('PUT', `${REQUESTS}/${own}/executors`, ctx.sysadmin.auth, {
+        userIds: [ctx.sysadmin.id],
+        serviceCounterpartyId: null,
+        version,
+      });
+      expect(reassign.statusCode, reassign.body).toBe(403);
+      expect(messageOf(reassign)).toContain('Назначает сервис оператор оргтехники');
+
+      const candidates = await inject(
+        'GET',
+        `${REQUESTS}/executor-candidates?requestId=${own}`,
+        ctx.sysadmin.auth,
+      );
+      expect(candidates.statusCode, candidates.body).toBe(403);
+
+      // Nothing moved: the request keeps its executor and its version.
+      const row = (await card(own, ctx.admin.auth)).json() as ServiceRequestDto;
+      expect(row.version).toBe(version);
+      expect(row.executors.map((e) => e.userId)).toEqual([ctx.sysadmin.id]);
+    });
+
+    it('пачка «назначить» закрыта, а пачка «отложить» остаётся его', async () => {
+      const key = randomUUID();
+      const assignBatch = await inject(
+        'POST',
+        `${REQUESTS}/bulk`,
+        ctx.sysadmin.auth,
+        {
+          operation: 'assign',
+          rows: [{ id: fx.assigned, version: await versionOf(fx.assigned) }],
+          userIds: [ctx.sysadmin.id],
+          serviceCounterpartyId: null,
+          reason: 'беру на себя',
+          comment: '',
+        },
+        { 'idempotency-key': key },
+      );
+      expect(assignBatch.statusCode, assignBatch.body).toBe(403);
+      expect(messageOf(assignBatch)).toContain('Массовый режим этой операции вам не открыт');
+
+      // The hold stays: the admission to the bulk mode does not hang on `assign`. A request of its
+      // own, so that the fixtures other cases count are not put on hold.
+      const forHold = (await createRequest(ctx.sysadmin.auth, ctx.objectAId, 'Для пачки отложить'))
+        .id;
+      const holdBatch = await inject(
+        'POST',
+        `${REQUESTS}/bulk`,
+        ctx.sysadmin.auth,
+        {
+          operation: 'hold',
+          rows: [{ id: forHold, version: await versionOf(forHold) }],
+          reason: 'ждём запчасть',
+        },
+        { 'idempotency-key': randomUUID() },
+      );
+      expect(holdBatch.statusCode, holdBatch.body).toBe(200);
+    });
+
+    it('«Ведение» и администратор распределяют по-прежнему: кандидаты и назначение — 200', async () => {
+      const id = (await createRequest(ctx.customerA.auth, ctx.objectAId, 'Распределяет Ведение'))
+        .id;
+      const candidates = await inject(
+        'GET',
+        `${REQUESTS}/executor-candidates?requestId=${id}`,
+        ctx.operator.auth,
+      );
+      expect(candidates.statusCode, candidates.body).toBe(200);
+
+      const byOperator = await inject('PUT', `${REQUESTS}/${id}/executors`, ctx.operator.auth, {
+        userIds: [ctx.sysadminB.id],
+        serviceCounterpartyId: null,
+        version: await versionOf(id),
+      });
+      expect(byOperator.statusCode, byOperator.body).toBe(200);
+      // And the administrator takes it over: the helper the whole file uses answers 200.
+      await assign(id, { userIds: [ctx.sysadmin.id] });
+      expect(await listIds(ctx.sysadmin.auth)).toContain(id);
     });
   });
 
@@ -1695,7 +1778,7 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
       const tab = await openSession(ctx.sysadmin);
       // Before the switch the system administrator sees the company, foreign requests included.
       expect(await listIds(tab.auth)).toEqual(
-        expect.arrayContaining([fx.foreign, fx.contractor, fx.pastExecOnly]),
+        expect.arrayContaining([fx.foreign, fx.contractor, fx.pastExecOnly, fx.past]),
       );
       const before = await authVersions();
 
@@ -1725,19 +1808,18 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
       const session = refreshed.json() as { accessToken: string; user: AuthUser };
       expect(session.user.features).toContain(EXECUTOR_SCOPE);
 
-      // Smoke: the refreshed session sees exactly its scope — assigned, authored, taken off.
+      // Smoke: the refreshed session sees exactly its scope — assigned and authored; the request
+      // it was taken off (the removed-from trace is written but not read) is gone from the list.
       const visible = await listIds({ authorization: `Bearer ${session.accessToken}` });
-      expect(visible).toEqual(expect.arrayContaining([fx.assigned, fx.authored, fx.past]));
-      for (const other of [fx.foreign, fx.contractor, fx.pastExecOnly]) {
+      expect(visible).toEqual(expect.arrayContaining([fx.assigned, fx.authored]));
+      for (const other of [fx.foreign, fx.contractor, fx.pastExecOnly, fx.past]) {
         expect(visible).not.toContain(other);
       }
       const own = await ctx.db.execute<{ id: string }>(sql`
         SELECT r.id FROM service_requests r
          WHERE r.created_by = ${ctx.sysadmin.id}::uuid
             OR EXISTS (SELECT 1 FROM service_request_executors e
-                        WHERE e.request_id = r.id AND e.user_id = ${ctx.sysadmin.id}::uuid)
-            OR EXISTS (SELECT 1 FROM service_request_past_executors p
-                        WHERE p.request_id = r.id AND p.user_id = ${ctx.sysadmin.id}::uuid)`);
+                        WHERE e.request_id = r.id AND e.user_id = ${ctx.sysadmin.id}::uuid)`);
       const ownIds = new Set(own.rows.map((row) => row.id));
       for (const id of visible) expect(ownIds.has(id), id).toBe(true);
 
