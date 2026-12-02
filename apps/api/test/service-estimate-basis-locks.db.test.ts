@@ -42,9 +42,13 @@ import { officeEquipmentModelId } from './office-equipment-model';
  * идут ручками портала: замок обязан держать под той же блокировкой, которой идёт удаление, и
  * отвечать обеим сторонам — автору и распорядителю чужими файлами.
  *
- * СВОЯ БАЗА, А НЕ ОБЩАЯ `technic_archive_test`: файл переключает ГЛОБАЛЬНЫЙ рубильник документной
- * подачи, а в общей базе рядом работают соседи — переключённый ключ менял бы поведение их ручек
- * посреди прогона. Механизм тот же, что у `service-estimate-document-submit`.
+ * ПОСЛЕ ADR 0257 (section 2) ПРЕДЪЯВЛЕНИЯ СЧЁТОМ БОЛЬШЕ НЕТ: ручка отвечает 422, подрядчик не загружает
+ * файлы и не снимает их. Замки при этом нужны — ревизии и страницы-основания остались в базе заявок
+ * прежних выпусков, и снять их может только держатель `files.manageAny`, — поэтому состояние
+ * записывается прямым SQL так, как его оставляла ручка, а проверяются те же замки и ограничения.
+ *
+ * СВОЯ БАЗА, А НЕ ОБЩАЯ `technic_archive_test`: файл пишет строки ревизий и страниц напрямую, и
+ * общая база с соседями их бы встретила.
  *
  * Запуск (из `apps/api`; базу тест заводит и сносит сам, из адреса берётся только кластер):
  *
@@ -226,23 +230,36 @@ async function uploadedFile(userId: string, filename: string): Promise<string> {
   return res.rows[0]!.id;
 }
 
-/** Предъявление объёма работ счётом от лица подрядчика. */
+/**
+ * Предъявление объёма работ счётом — прямым SQL, так, как его записывала прежняя ручка (ADR 0257,
+ * section 2: она отвечает 422, а строки ревизий и страницы-основания остались в базе заявок
+ * прежних выпусков, и замки на них — предмет этого файла). Ревизия поднимается на единицу, прежняя
+ * действующая помечается недействующей, страницы получают роль основания и порядковый номер листа.
+ */
 async function submitDocument(id: string, fileIds: string[]): Promise<void> {
-  const res = await inject('PATCH', `${REQUESTS}/${id}/estimate/submit`, ctx.service.auth, {
-    mode: 'document',
-    fileIds,
-    version: await versionOf(id),
-  });
-  expect(res.statusCode, res.body).toBe(200);
-}
-
-/** Возврат объёма работ в правку: ключ от замков висящего предъявления (Р9). */
-async function reopen(id: string, reason: string): Promise<void> {
-  const res = await inject('PATCH', `${REQUESTS}/${id}/estimate/reopen`, ctx.service.auth, {
-    reason,
-    version: await versionOf(id),
-  });
-  expect(res.statusCode, res.body).toBe(200);
+  const last = await ctx.db.execute<{ revision: number | null }>(sql`
+    SELECT max(revision) AS revision FROM service_request_estimate_revisions
+     WHERE request_id = ${id}`);
+  const revision = (last.rows[0]!.revision ?? 0) + 1;
+  await ctx.db.execute(sql`
+    UPDATE service_request_estimate_revisions SET state = 'superseded'
+     WHERE request_id = ${id} AND state = 'active'`);
+  await ctx.db.execute(sql`
+    INSERT INTO service_request_estimate_revisions (request_id, revision, format, state,
+                                                    submitted_by)
+    VALUES (${id}, ${revision}, 'document', 'active', ${ctx.service.id})`);
+  let page = 0;
+  for (const fileId of fileIds) {
+    page += 1;
+    await ctx.db.execute(sql`
+      INSERT INTO service_request_files (request_id, file_id, kind, purpose, estimate_revision,
+                                        page_no, attached_by)
+      VALUES (${id}, ${fileId}, 'invoice', 'estimate_basis', ${revision}, ${page},
+              ${ctx.service.id})`);
+  }
+  await ctx.db.execute(sql`
+    UPDATE service_requests SET estimate_revision = ${revision}, version = version + 1
+     WHERE id = ${id}`);
 }
 
 interface LinkRow {
@@ -404,18 +421,6 @@ describe.skipIf(!DB_URL)('замки основания объёма работ 
       typeId,
     };
 
-    /*
-     * Рубильник документной подачи включается один раз на файл: выключенным он гасит ВХОД ручки
-     * (422), и ни одной страницы-основания в базе не завелось бы вовсе. Сам рубильник — предмет
-     * соседнего файла (`service-estimate-document-submit`), здесь он условие задачи.
-     */
-    const flag = await db.execute(
-      sql`UPDATE feature_flags SET is_enabled = true WHERE key = 'service_estimate_document_mode'`,
-    );
-    expect(flag.rowCount, 'рубильник документной подачи не найден: миграция 0307 не накатана').toBe(
-      1,
-    );
-
     const id = await requestInWork('Объём работ предъявлен счётом в два листа');
     const pages = [
       await uploadedFile(ctx.service.id, `schet-list-1-${RUN}.pdf`),
@@ -441,33 +446,38 @@ describe.skipIf(!DB_URL)('замки основания объёма работ 
   // ── З1. Основание не снимается ни автором, ни распорядителем чужими файлами ──
 
   describe('З1. страница счёта не снимается никем', () => {
-    it('автору отказ 422, и отказ называет оба выхода', async () => {
+    it('подрядчику отказ 403: загрузки и снятия у него больше нет (ADR 0257)', async () => {
+      // Раньше автор счёта получал здесь 422 о замке основания. Теперь права `serviceRequests.files`
+      // у подрядчика нет вовсе, и дверь отвечает ему раньше замка. Замок при этом ничего не
+      // потерял: его держат те, у кого право есть, — они в следующих случаях.
       const res = await inject(
         'DELETE',
         `${REQUESTS}/${locked.id}/files/${locked.pages[0]}`,
         ctx.service.auth,
       );
-      expect(res.statusCode, res.body).toBe(422);
-      const message = messageOf(res);
-      expect(message).toContain('основание денежного решения');
-      /*
-       * ТЕКСТ ПРОВЕРЯЕТСЯ НЕ ИЗ ВЕЖЛИВОСТИ. Запрет без выхода читается как поломка: подавший не тот
-       * счёт пойдёт искать обход — распорядителя чужими файлами, потом доступ к базе, — и снимет
-       * связь руками, обойдя и внешний ключ. Поэтому в отказе обязаны стоять оба пути Р6: новое
-       * предъявление (прежняя ревизия становится недействующей) и закрытие доступа по обращению.
-       */
-      expect(message).toContain('предъявите объём работ заново');
-      expect(message).toContain('закрывают');
+      expect(res.statusCode, res.body).toBe(403);
+      expect(await linksOf(locked.id)).toHaveLength(2);
     });
 
-    it('держателю files.manageAny — тот же отказ: замок абсолютный, а не про автора', async () => {
+    it('держателю files.manageAny — отказ 422: замок абсолютный, и он называет выход', async () => {
       const res = await inject(
         'DELETE',
         `${REQUESTS}/${locked.id}/files/${locked.pages[1]}`,
         ctx.admin.auth,
       );
       expect(res.statusCode, res.body).toBe(422);
-      expect(messageOf(res)).toContain('основание денежного решения');
+      const message = messageOf(res);
+      expect(message).toContain('основание денежного решения');
+      /*
+       * ТЕКСТ ПРОВЕРЯЕТСЯ НЕ ИЗ ВЕЖЛИВОСТИ. Запрет без выхода читается как поломка: подавший не тот
+       * счёт пойдёт искать обход — доступ к базе, — и снимет связь руками, обойдя и внешний ключ.
+       * Прежних выходов было два; новое предъявление (прежняя ревизия становится недействующей)
+       * ушло вместе с объёмом работ (ADR 0257), остался второй — закрытие доступа по обращению, —
+       * и отказ обязан его назвать, а о предъявлении молчать: он отправил бы человека к двери,
+       * которая отвечает 422.
+       */
+      expect(message).toContain('закрывают');
+      expect(message).not.toContain('предъявите объём работ заново');
     });
 
     it('оба листа на месте, и роль у них та, которую назначил сервер', async () => {
@@ -485,12 +495,12 @@ describe.skipIf(!DB_URL)('замки основания объёма работ 
   // ── З2. Замок не про висящее предъявление ──
 
   describe('З2. отозванная ревизия остаётся доказательством', () => {
-    it('после возврата в правку и двух новых предъявлений первый счёт по-прежнему не снимается', async () => {
+    it('после двух новых предъявлений первый счёт по-прежнему не снимается', async () => {
       // Два новых предъявления, каждое со своим счётом: прежний замок держался условием
-      // «предъявление висит», и после `reopen` он открывался — вместе с доказательством того, на
-      // чём денежное решение стояло.
+      // «предъявление висит», и после возврата в правку он открывался — вместе с доказательством
+      // того, на чём денежное решение стояло. Возврата в правку больше нет, а ревизии такого вида
+      // в базе остались, и замок обязан держать их по-прежнему.
       for (const listNo of [2, 3]) {
-        await reopen(locked.id, `Счёт ${listNo - 1} оказался не тот`);
         await submitDocument(locked.id, [
           await uploadedFile(ctx.service.id, `schet-rev${listNo}-${RUN}.pdf`),
         ]);
@@ -502,15 +512,14 @@ describe.skipIf(!DB_URL)('замки основания объёма работ 
         { revision: 3, state: 'active' },
       ]);
 
-      for (const auth of [ctx.service.auth, ctx.admin.auth]) {
-        const res = await inject(
-          'DELETE',
-          `${REQUESTS}/${locked.id}/files/${locked.pages[0]}`,
-          auth,
-        );
-        expect(res.statusCode, res.body).toBe(422);
-        expect(messageOf(res)).toContain('основание денежного решения');
-      }
+      // Снимает администратор: у подрядчика права на снятие больше нет (случай выше).
+      const res = await inject(
+        'DELETE',
+        `${REQUESTS}/${locked.id}/files/${locked.pages[0]}`,
+        ctx.admin.auth,
+      );
+      expect(res.statusCode, res.body).toBe(422);
+      expect(messageOf(res)).toContain('основание денежного решения');
       // Четыре страницы: два листа первой ревизии и по одному у второй и третьей.
       expect((await linksOf(locked.id)).map((r) => r.estimate_revision)).toEqual([1, 1, 2, 3]);
     });

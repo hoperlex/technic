@@ -4,10 +4,10 @@ import {
   isServiceRequestClosed,
   isWaitingOn,
   type ServiceRequestDto,
+  serviceHasExecutors,
   serviceStepLabelFor,
   serviceWaitingOnLabels,
 } from '@technic/contracts';
-import { isAwaitingDocuments } from './documents';
 
 /**
  * Возраст ожидания и подпись состояния — то, чем список заявок на обслуживание отличается от
@@ -73,27 +73,7 @@ export interface ServiceStatusLine {
  * `null` — в столбце прочерк: у принятой и отменённой заявки хода нет и ждать в них нечего.
  */
 export function serviceStatusLine(
-  request: Pick<
-    ServiceRequestDto,
-    // `audience` — не украшение подписи, а вход в `isAwaitingDocuments`: у заявителя тот отвечает
-    // «нет» всегда (ADR 0160, Р12), и строка «Ждёт документов» у него не появляется вовсе. Считать
-    // её по урезанному списку файлов значило бы обещать бумагу, которая давно подшита.
-    //
-    // `estimateFormat` — ПО ТОЙ ЖЕ ПРИЧИНЕ, ЧТО И ОСТАЛЬНЫЕ ПОЛЯ ОЧЕРЕДИ, и перечислен он здесь
-    // ради компилятора, а не ради чтения: поле карточки необязательное, поэтому объект без него
-    // подходит под `Pick` молча — и подпись состояния считалась бы по планке наследия («счёт
-    // закрывает») у заявки, где очередь списка и кнопка «Закрыть работы» отвечают иначе. Сегодня
-    // все зовущие передают карточку целиком и расхождения нет; появилось бы оно в день, когда
-    // подпись позовут сокращённым объектом, — то есть без единой ошибки сборки.
-    | 'status'
-    | 'waitingOn'
-    | 'holdReason'
-    | 'files'
-    | 'kind'
-    | 'service'
-    | 'audience'
-    | 'estimateFormat'
-  >,
+  request: Pick<ServiceRequestDto, 'status' | 'waitingOn' | 'holdReason' | 'service' | 'executors'>,
   subject: AccessSubject | null | undefined,
   can: (permission: Permission) => boolean,
 ): ServiceStatusLine | null {
@@ -111,38 +91,37 @@ export function serviceStatusLine(
   const mine = isWaitingOn(subject, request.waitingOn, can);
 
   /*
-   * Предъявленная работа без единой закрывающей бумаги — это и есть очередь «Ожидаются документы»,
-   * видимая прямо в столбце (Р112, Р114).
-   *
-   * Спрашивается **тот же предикат**, что у вкладки документов и у сервера (`isAwaitingDocuments`
-   * → `serviceRequestNeedsClosingDocument`), а не один статус: после Н8 бумага обязательна только
-   * сервисному ремонту, и «Ждёт документов» у заявки на картриджи или у инхаус-ремонта — подпись
-   * про обязанность, которой нет. Столбец и вкладка обязаны отвечать одно и то же.
+   * «Ждёт документов» здесь больше нет (ADR 0257, section 2): закрывающий документ никому не
+   * обязателен, и столбец не обещает бумагу, которую никто не должен приносить. Решённая заявка
+   * подписывается как любая другая — по стороне ожидания.
    */
-  if (isAwaitingDocuments(request)) {
-    return mine
-      ? { text: 'Вам: нужен закрывающий документ', mine: true }
-      : { text: 'Ждёт документов', mine: false };
-  }
 
   /*
-   * Подпись «Вам: …» берётся по паре «статус + кого ждут», а не по одному статусу (волна В6), и
-   * после слияния (Р2) без пары не обойтись вовсе: статусов стало меньше, а состояний столько же.
-   * «Новая» ждёт то распределения (`operator`), то что за неё возьмутся (`service`); «В работе» —
-   * то подписи под предъявленным объёмом работ (`approval`, Р3), то самих работ. Подпись по одному
-   * статусу звала бы «выполнить и закрыть работы» того, от кого ждут подписи.
+   * «Вам: …» is read by the pair «status + whom the queue waits for» plus one fact the pair cannot
+   * say — whether the request has executors (the same reading as the status tag:
+   * `service` + `executors`, the contractor company has no named rows). «Новая» waits for the
+   * operator both when nobody is assigned («назначить исполнителей») and when a contractor is
+   * («принять в работу»: the contractor does not take a request into work in the portal), and
+   * «В работе» waits for the own executor or, for a contractor, for the operator («решить заявку»).
    *
-   * Признаки Р2 (`hasExecutors`, `estimatePendingRevision`) сюда не передаются намеренно: сторону
-   * по ним уже посчитал сервер (`serviceRequestWaitingOn`), и второй разбор тех же колонок на
-   * портале разошёлся бы с очередью МОЛЧА — подпись звала бы к одному шагу, а бейдж «ждут меня»
-   * отбирал бы заявки по другому правилу. Поэтому `serviceStepLabelFor` принимает готовый ответ
-   * очереди вторым аргументом.
+   * The SIDE is not recomputed on the portal: the server counted it (`serviceRequestWaitingOn`), and
+   * a second reading of those columns would drift from the queue silently — the label would call
+   * for one step while the «waiting for me» badge selected requests by another rule.
    *
-   * Чужой ход подписан стороной (`serviceWaitingOnLabels`) — там шаг называть незачем: смотрящему
-   * важно, кого ждут, а не что именно тот сделает. Новая сторона `approval` в словаре заведена
-   * («Ждёт согласования»), и своего перечня сторон портал не держит: разъехаться им негде.
+   * Somebody else's move is labelled by the side (`serviceWaitingOnLabels`): there the viewer needs
+   * to know whom the request waits for, not what exactly that person will do.
    */
   return mine
-    ? { text: `Вам: ${serviceStepLabelFor(request.status, request.waitingOn)}`, mine: true }
+    ? {
+        text: `Вам: ${serviceStepLabelFor(
+          request.status,
+          request.waitingOn,
+          serviceHasExecutors({
+            serviceCounterpartyId: request.service?.id ?? null,
+            executorCount: request.executors.length,
+          }),
+        )}`,
+        mine: true,
+      }
     : { text: serviceWaitingOnLabels[request.waitingOn], mine: false };
 }

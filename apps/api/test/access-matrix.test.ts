@@ -386,15 +386,13 @@ const SERVICE_REQUEST_READERS: ProfileKey[] = [
 ];
 
 /**
- * Кто подшивает и снимает документы: заказчик (фото поломки — половина заявки) и исполнитель (акт,
- * счёт, гарантийный талон). Оператор оргтехники попадает сюда своей базовой ролью, поэтому его
- * ключей в перечне нет — иначе они нарушили бы правило «свои маршруты надстройки перечисляются там,
- * где базовой роли отказано».
+ * Who attaches and removes documents: the requester side (the photo of the breakage is half of the
+ * request). The contractor (`operator/service`) is NOT here since ADR 0257: it writes by email and
+ * has no upload right, so both doors answer it 403. The operator of office equipment gets in by its
+ * base role, so its keys are not listed — otherwise they would break the rule «the add-on's own
+ * routes are listed where the base role is refused».
  */
-const SERVICE_REQUEST_FILE_KEEPERS: ProfileKey[] = [
-  ...SERVICE_REQUEST_CUSTOMERS,
-  'operator/service',
-];
+const SERVICE_REQUEST_FILE_KEEPERS: ProfileKey[] = [...SERVICE_REQUEST_CUSTOMERS];
 
 const CASES: Case[] = [
   // ── Водители (ADR 0037): своё право, а не `directories.*` — в карточке персональные данные ──

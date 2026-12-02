@@ -127,8 +127,12 @@ describe('кому дано заявить освобождение и что и
    * себе двери не открывает — иначе освобождение получил бы любой свой сотрудник, который объём
    * работ и так не составляет.
    */
-  it('только оператор НАЗНАЧЕННОГО контрагента-сервиса', () => {
-    expect(canDeclareExemption(IN_WORK, SERVICE_OPERATOR, ASSIGNED)).toBe(true);
+  it('никто — заявление об освобождении ушло вместе с объёмом работ', () => {
+    // ADR 0257, section 2: the exemption declaration travels with the estimate submission, and the
+    // submission is retired. The side question below is kept as written, so the day the door is
+    // reopened the same three refusals are already pinned — but the first line, which used to be
+    // the only «да», is now «нет».
+    expect(canDeclareExemption(IN_WORK, SERVICE_OPERATOR, ASSIGNED)).toBe(false);
     // Тот же оператор, но заявка назначена не ему.
     expect(canDeclareExemption(IN_WORK, SERVICE_OPERATOR, NOT_ASSIGNED)).toBe(false);
     // Свой сотрудник с правом на объём работ — не та сторона.

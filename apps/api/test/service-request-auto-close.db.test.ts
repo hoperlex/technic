@@ -61,9 +61,6 @@ interface Ctx {
 
 let ctx: Ctx;
 
-/** Что сценарий передаёт между шагами: наследная заявка живёт в двух `it` подряд. */
-const state: { legacy: string } = { legacy: '' };
-
 function prepareEnv(databaseUrl: string): void {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   process.env.DATABASE_URL = databaseUrl;
@@ -175,7 +172,7 @@ interface MakeRequest {
    * entry moment, the common case.
    */
   statusTouchedAgo?: string;
-  /** Исполнитель — сервисная компания: только такой заявке закрывающий документ обязателен (Н8). */
+  /** Исполнитель — сервисная компания, а не поимённый сотрудник: с ADR 0257 на срок это не влияет. */
   service?: boolean;
   kind?: 'repair' | 'consumable';
   /** Отложенная: статус `on_hold`, а вернуться ей есть куда — в «Решена». */
@@ -247,13 +244,6 @@ async function setDoneAgo(requestId: string, ago: string): Promise<void> {
     UPDATE service_requests
        SET done_at = now() - ${ago}::interval, status_changed_at = now() - ${ago}::interval
      WHERE id = ${requestId}`);
-}
-
-/** Состарить бумагу: подшивка «сутки назад» вместо «только что». */
-async function setAttachedAgo(requestId: string, ago: string): Promise<void> {
-  await ctx.db.execute(sql`
-    UPDATE service_request_files SET attached_at = now() - ${ago}::interval
-     WHERE request_id = ${requestId}`);
 }
 
 describe.skipIf(!DB_URL)('автозакрытие заявок оргтехники (живая схема)', () => {
@@ -506,92 +496,84 @@ describe.skipIf(!DB_URL)('автозакрытие заявок оргтехни
   });
 
   /**
-   * Наследие выпуска 0: до него планка закрывающего документа стояла только на приёмке, и внешний
-   * ремонт мог уехать в «Решена» без бумаги. Такая заявка обязана отсекаться **условием отбора**, а
-   * не проверкой после выборки: она старше всех и, попав в пачку, вытесняла бы законные заявки
-   * каждый прогон.
+   * Планки закрывающего документа больше нет (ADR 0257, section 2). Заявка подрядчика в «Решена» без
+   * единой бумаги — наследие, которое прежний отбор не брал вовсе, — теперь созрела как любая
+   * другая: сутки от входа в «Решена» (`done_at`). Третья законная заявка в пачке ниже —
+   * контроль порядка: пачка берёт самые старые первыми, и наследная, как самая старая, идёт первой.
    */
-  it('заявка сервиса без документа не попадает в пачку и не вытесняет законные', async () => {
+  it('заявка подрядчика без документа закрывается как любая другая, самой старой — первой', async () => {
     const legacy = await makeRequest('legacy', { completedAgo: '200 days', service: true });
-    const legit = [
+    const others = [
       await makeRequest('queue1', { completedAgo: '30 days' }),
       await makeRequest('queue2', { completedAgo: '29 days' }),
       await makeRequest('queue3', { completedAgo: '28 days' }),
     ];
 
     const stats = await autoClose();
-    // Пачка на три места и три законные заявки: наследная в отбор не вошла вовсе.
+    // Пачка на три места: самые старые — наследная и две следующие.
     expect(stats.taken).toBe(BATCH);
     expect(stats.closed).toBe(BATCH);
-    for (const id of legit) expect(await statusOf(id)).toBe('accepted');
-    expect(await statusOf(legacy)).toBe('done');
-
-    // Дальше эта же заявка продолжает историю: ей подшивают акт.
-    state.legacy = legacy;
+    expect(await statusOf(legacy)).toBe('accepted');
+    expect(await statusOf(others[0]!)).toBe('accepted');
+    expect(await statusOf(others[1]!)).toBe('accepted');
+    // Третья не влезла в пачку и досталась следующему прогону, а не потерялась.
+    expect(await statusOf(others[2]!)).toBe('done');
+    await autoClose();
+    expect(await statusOf(others[2]!)).toBe('accepted');
   });
 
-  it('подшитый акт закрывает наследие через сутки от подшивки, а не в ту же секунду', async () => {
-    const id = state.legacy;
-    await attachDocument(id, 'act', '1 minute');
+  it('подшитый акт срок не двигает: окно идёт от «Решена», а не от бумаги', async () => {
+    // Прежде окно считалось от ПЕРВОЙ закрывающей бумаги: подшитый только что акт держал заявку ещё
+    // сутки. Теперь бумага ни при чём — ни задерживает, ни приближает.
+    const fresh = await makeRequest('doc-fresh', { completedAgo: '25 hours', service: true });
+    await attachDocument(fresh, 'act', '1 minute');
     await autoClose();
-    // Сутки на возражение отсчитываются от бумаги: раньше её заказчик и не видел, что предъявили.
-    expect(await statusOf(id)).toBe('done');
+    expect(await statusOf(fresh)).toBe('accepted');
 
-    await setAttachedAgo(id, '25 hours');
+    // И обратное: давний акт не делает заявку созревшей раньше суток от «Решена».
+    const young = await makeRequest('doc-old', { completedAgo: '23 hours', service: true });
+    await attachDocument(young, 'act', '200 days');
     await autoClose();
-    expect(await statusOf(id)).toBe('accepted');
+    expect(await statusOf(young)).toBe('done');
   });
 
-  it('второй документ срок не двигает — отсчёт остаётся на первом', async () => {
-    const id = await makeRequest('second-doc', { completedAgo: '200 days', service: true });
-    await attachDocument(id, 'act', '25 hours');
-    // Доплатный счёт пришёл только что. Считай портал по последнему документу — заявка ждала бы
-    // ещё сутки, и так после каждой досланной бумаги.
-    await attachDocument(id, 'invoice', '0 minutes');
-
-    await autoClose();
-    expect(await statusOf(id)).toBe('accepted');
-  });
-
-  it('заявке без обязательного документа приложенный счёт закрытие не отодвигает', async () => {
-    // Инхаус-ремонт и расходники: бумага им не требуется вовсе, но подшить её никто не мешает.
+  it('приложенный счёт закрытие не отодвигает ни у кого', async () => {
+    // Подрядчик, инхаус-ремонт и расходники: бумага не нужна никому, и подшить её никто не мешает.
+    const contractor = await makeRequest('c-invoice', { completedAgo: '25 hours', service: true });
     const inhouse = await makeRequest('inhouse', { completedAgo: '25 hours' });
     const consumable = await makeRequest('consumable', {
       completedAgo: '25 hours',
       kind: 'consumable',
     });
-    await attachDocument(inhouse, 'invoice', '0 minutes');
-    await attachDocument(consumable, 'invoice', '0 minutes');
+    for (const id of [contractor, inhouse, consumable]) {
+      await attachDocument(id, 'invoice', '0 minutes');
+    }
 
     await autoClose();
+    expect(await statusOf(contractor)).toBe('accepted');
     expect(await statusOf(inhouse)).toBe('accepted');
     expect(await statusOf(consumable)).toBe('accepted');
   });
 
   /**
-   * Тест 2а плана: **гарантийный талон как единственный документ**. Планка Н8 требует у сервисного
-   * ремонта «закрывающий документ», и талон — один из трёх, которые ею считаются (акт, счёт,
-   * талон). Случай нужен отдельно от двух соседних именно потому, что талон — самый неочевидный из
-   * трёх: гарантийный ремонт денег не стоит, счёта и акта по нему может не быть вовсе, и заявка,
-   * закрытая по гарантии, оставалась бы висеть в «Решена» вечно, если бы отбор считал закрывающими
-   * только бумаги с суммой.
-   *
-   * Проверяется вся цепочка разом: талон подшит, отбор заявку ВИДИТ (в пачку она попала), сутки от
-   * предъявления работ прошли — заявка закрыта автоматически.
+   * Гарантийный талон как единственный документ в этом файле означал «хоть что-то закрывающее» (Н8);
+   * теперь заявке с ним и без него одинаково не нужен документ вовсе, и случай остаётся контролем
+   * того, что вид бумаги в отбор не входит: заявка закрывается так же и с талоном, и без него.
    */
-  it('гарантийный талон закрывающим считается: заявка по гарантии закрывается сама', async () => {
-    const id = await makeRequest('warranty', { completedAgo: '25 hours', service: true });
-    await attachDocument(id, 'warranty_card', '25 hours');
+  it('вид приложенной бумаги на закрытие не влияет: талон и его отсутствие — одно и то же', async () => {
+    const withCard = await makeRequest('w-card', { completedAgo: '25 hours', service: true });
+    await attachDocument(withCard, 'warranty_card', '25 hours');
+    const without = await makeRequest('w-none', { completedAgo: '25 hours', service: true });
 
-    // Контроль: до подшивки такая же заявка сервиса в пачку не попадала бы вовсе — это соседний
-    // случай файла. Здесь важно обратное: с талоном она в пачке есть.
     const stats = await autoClose();
-    expect(stats.closed).toBeGreaterThan(0);
-    expect(await statusOf(id)).toBe('accepted');
-    // Закрыла система, а не человек: у строки истории нет автора, источник приёмки — `auto`.
-    const row = await rowOf(id);
-    expect(row.acceptance_source).toBe('auto');
-    expect(row.accepted_by).toBeNull();
+    expect(stats.closed).toBeGreaterThanOrEqual(2);
+    for (const id of [withCard, without]) {
+      expect(await statusOf(id)).toBe('accepted');
+      // Закрыла система, а не человек: у строки истории нет автора, источник приёмки — `auto`.
+      const row = await rowOf(id);
+      expect(row.acceptance_source).toBe('auto');
+      expect(row.accepted_by).toBeNull();
+    }
   });
 
   it('отложенная заявка не закрывается', async () => {
@@ -618,16 +600,16 @@ describe.skipIf(!DB_URL)('автозакрытие заявок оргтехни
    * порог означает сегодняшнее поведение.
    */
   /**
-   * ВТОРАЯ ПОЛОВИНА ЗАМКА Н14 — подпись под действующей ревизией. Найдено судьёй волны Э4 прямым
-   * опытом: человеческая приёмка отвечала 409, а воркер ту же заявку закрывал сам, то есть платёж
-   * уходил по объёму работ, подпись под которым отозвана, без участия человека. Состояние «подпись
-   * снята после закрытия работ» создаёт исход спора «нужна подпись», поэтому здесь оно собирается
-   * прямым UPDATE — как и прочие состояния этого файла, которых ручкой не достичь.
+   * ПОДПИСЬ ПОД ОБЪЁМОМ РАБОТ ЗАМКОМ БОЛЬШЕ НЕ ЯВЛЯЕТСЯ (ADR 0257, section 2). Прежде здесь стояла
+   * «вторая половина замка Н14»: заявку со снятой или устаревшей подписью автозакрытие пропускало,
+   * потому что человеческая приёмка отвечала ей 409. Объём работ в портале больше не составляют,
+   * подписать его некому, и приёмка сняла ту же проверку — автозакрытие обязано отвечать так же, иначе
+   * заявка, решённая вручную с неподписанной ревизией, не закрылась бы никогда. Три состояния,
+   * которые раньше различались, теперь закрываются одинаково.
    */
-  it('заявка со снятой подписью не закрывается сама, а с согласованной — закрывается', async () => {
+  it('подпись под объёмом работ закрытию не мешает: снятая, устаревшая и действующая — одно и то же', async () => {
     const unsigned = await makeRequest('unsigned', { completedAgo: '200 days', service: true });
-    await attachDocument(unsigned, 'act', '200 days');
-    // Ревизия предъявлена, подписи под ней нет: ровно то, что оставляет после себя спор.
+    // Ревизия предъявлена, подписи под ней нет: ровно то, что оставлял после себя спор.
     await ctx.db.execute(sql`
       UPDATE service_requests
          SET estimate_revision = 3, approved_estimate_revision = NULL,
@@ -635,7 +617,6 @@ describe.skipIf(!DB_URL)('автозакрытие заявок оргтехни
        WHERE id = ${unsigned}`);
 
     const stale = await makeRequest('stale-sign', { completedAgo: '200 days', service: true });
-    await attachDocument(stale, 'act', '200 days');
     // Подпись есть, но под ПРОШЛОЙ ревизией — содержимое с тех пор переиздали.
     await ctx.db.execute(sql`
       UPDATE service_requests
@@ -645,7 +626,6 @@ describe.skipIf(!DB_URL)('автозакрытие заявок оргтехни
        WHERE id = ${stale}`);
 
     const signed = await makeRequest('signed', { completedAgo: '200 days', service: true });
-    await attachDocument(signed, 'act', '200 days');
     await ctx.db.execute(sql`
       UPDATE service_requests
          SET estimate_revision = 2, approved_estimate_revision = 2,
@@ -653,24 +633,20 @@ describe.skipIf(!DB_URL)('автозакрытие заявок оргтехни
              estimate_approval_source = 'human'
        WHERE id = ${signed}`);
 
+    // Пачка на три места — как раз под три заявки.
     await autoClose();
 
-    expect(await statusOf(unsigned)).toBe('done');
-    expect(await statusOf(stale)).toBe('done');
-    // Согласованная ревизия закрытию не мешает — иначе замок запер бы законные заявки.
-    expect(await statusOf(signed)).toBe('accepted');
+    for (const id of [unsigned, stale, signed]) expect(await statusOf(id)).toBe('accepted');
   });
 
   it('порог окна приёмки держит заявку до своего срока, а пустой ничего не меняет', async () => {
     const ready = await makeRequest('thr-past', { completedAgo: '200 days', service: true });
-    await attachDocument(ready, 'act', '200 days');
     // Порог уже миновал: заявка созрела и по нему, и по суткам молчания.
     await ctx.db.execute(sql`
       UPDATE service_requests SET auto_close_not_before = now() - '25 hours'::interval
        WHERE id = ${ready}`);
 
     const waiting = await makeRequest('thr-future', { completedAgo: '200 days', service: true });
-    await attachDocument(waiting, 'act', '200 days');
     // Порог поставлен два часа назад: сутки от него ещё не прошли — значит заявка стоит, хотя по
     // дате закрытия работ созрела давно.
     await ctx.db.execute(sql`
@@ -678,7 +654,6 @@ describe.skipIf(!DB_URL)('автозакрытие заявок оргтехни
        WHERE id = ${waiting}`);
 
     const plain = await makeRequest('thr-null', { completedAgo: '200 days', service: true });
-    await attachDocument(plain, 'act', '200 days');
 
     await autoClose();
 

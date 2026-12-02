@@ -1253,25 +1253,24 @@ describe('сброс при возвратах и откатах', () => {
 });
 
 /**
- * Кого ждут (Р2, Р3). Сторона считается по СТРОКЕ заявки, а не по одному статусу, и осей у неё две —
- * состав исполнителей и непогашенное предъявление: «Новая» без исполнителей ждёт распределения, с
- * ними — что за неё возьмутся; «В работе» с висящим предъявлением ждёт подписи под объёмом работ,
- * без него — самих работ. Третья ось, виза ИТ, ушла вместе с визой (Р10).
+ * Кого ждут (Р2, ADR 0257). Сторона считается по СТРОКЕ заявки, а не по одному статусу, и осей у неё
+ * две — состав исполнителей и подрядчик на заявке: «Новая» без исполнителей ждёт распределения, со
+ * своими — что за неё возьмутся, с подрядчиком — решения оператора; «В работе» у своего исполнителя
+ * ждёт самих работ, у подрядчика — оператора (подрядчик в портале не работает). Ось подписи под
+ * объёмом работ ушла вместе с объёмом работ, ось визы ИТ — вместе с визой (Р10).
  *
- * Ось предъявления приходит ДЕЙСТВУЮЩЕЙ (Р7, Н16): булево, посчитанное вызывающим, а не колонка.
- * Третьей оси очередь получить не может — маски выводятся сплошным перебором сочетаний, — и
- * различие «предъявление сохранилось» против «подписи по этой заявке бывают» обязано быть сведено
- * к тому же булеву до входа сюда.
+ * Третьей оси очередь получить не может — маски выводятся сплошным перебором сочетаний, — поэтому
+ * признак подрядчика приходит булевым, посчитанным вызывающим.
  *
  * Сама сторона определяется правами и типом контрагента, а не именем роли: у «Ведения» роль «Штаб»
  * или «Отдел», у подрядчика роль «Оператор (внешний исполнитель)».
  */
 describe('кого ждёт заявка', () => {
-  /** Нетронутая заявка: исполнителей нет, предъявления нет — так выглядит всё до распределения. */
+  /** Нетронутая заявка: исполнителей нет, подрядчика нет — так выглядит всё до распределения. */
   const row = (status: ServiceRequestStatus): ServiceWaitingRequest => ({
     status,
     hasExecutors: false,
-    estimatePending: false,
+    byContractor: false,
   });
 
   it('сторона следует из статуса, а два рабочих статуса — из признаков строки', () => {
@@ -1341,34 +1340,32 @@ describe('кого ждёт заявка', () => {
   });
 
   /**
-   * «В работе» отвечает ПРЕДЪЯВЛЕНИЕМ — своей колонкой (Р2), а не снимком даты: `NULL` значит
-   * «ответ получен» (согласовали, отклонили либо исполнитель отозвал предъявление), число — «висит
-   * предъявление этой ревизии».
+   * «Новая» и «В работе» отвечают тем, КТО ведёт заявку (ADR 0257): свой исполнитель работает в
+   * портале — ждут его; подрядчик пишет по почте, и статусы двигает «Ведение» вручную — ждут
+   * оператора. Состав исполнителей на «В работе» не влияет: спрашивают не «есть ли кому делать», а
+   * «кто делает».
    */
-  it('«В работе» с висящим предъявлением ждёт согласования, без него — исполнителя', () => {
-    expect(
-      serviceRequestWaitingOn({
-        status: 'in_work',
-        hasExecutors: true,
-        estimatePending: false,
-      }),
-    ).toBe('service');
-    expect(
-      serviceRequestWaitingOn({
-        status: 'in_work',
-        hasExecutors: true,
-        estimatePending: true,
-      }),
-    ).toBe('approval');
-    // Состав исполнителей на этот ответ не влияет: в «В работе» спрашивают не «есть ли кому
-    // делать», а «ответили ли на предъявленный счёт».
-    expect(
-      serviceRequestWaitingOn({
-        status: 'in_work',
-        hasExecutors: false,
-        estimatePending: true,
-      }),
-    ).toBe('approval');
+  it('заявку подрядчика ждёт оператор, заявку своего исполнителя — исполнитель', () => {
+    const own = { hasExecutors: true, byContractor: false } as const;
+    const contractor = { hasExecutors: true, byContractor: true } as const;
+    expect(serviceRequestWaitingOn({ status: 'new', ...own })).toBe('service');
+    expect(serviceRequestWaitingOn({ status: 'new', ...contractor })).toBe('operator');
+    expect(serviceRequestWaitingOn({ status: 'in_work', ...own })).toBe('service');
+    expect(serviceRequestWaitingOn({ status: 'in_work', ...contractor })).toBe('operator');
+    // Ось подрядчика не оживляет остальные статусы: приёмка ждёт «Ведение» при любом составе.
+    expect(serviceRequestWaitingOn({ status: 'done', ...contractor })).toBe('operator');
+    // Стороны согласования у живого статуса больше нет: она осталась лишь у мёртвого
+    // `estimate_review`, на строках истории.
+    for (const status of ['new', 'in_work'] as const) {
+      for (const hasExecutors of [false, true]) {
+        for (const byContractor of [false, true]) {
+          expect(
+            serviceRequestWaitingOn({ status, hasExecutors, byContractor }),
+            `${status} ${hasExecutors} ${byContractor}`,
+          ).not.toBe('approval');
+        }
+      }
+    }
     // Ноль — такая же ревизия, как любая другая: сырой признак читает `NULL`, а не истинность
     // числа.
     expect(serviceEstimatePending({ estimatePendingRevision: null })).toBe(false);
@@ -1377,42 +1374,30 @@ describe('кого ждёт заявка', () => {
   });
 
   /**
-   * ЧЕМ ОСЬ ЗАПОЛНЯЕТСЯ (Р7, Н11) — главное отличие от прежней колонки. У внутренней ремонтной
-   * заявки предъявление могло сохраниться с тех пор, когда объём работ был обязателен любому
-   * ремонту, а ответить на него после Р5 некому: подписи по такой заявке не бывает вовсе. Считай
-   * очередь сырую колонку — заявка вечно стояла бы в «Ждёт согласования» и не попадала бы туда,
-   * где её ждут на самом деле, к исполнителю.
-   *
-   * Проверяется именно связка «признак → ось», а не одна функция: расходятся такие вещи не внутри
-   * предиката, а на стыке — там, где строку заявки переводят в строку очереди.
+   * Сырая колонка предъявления очередь больше не читает вовсе (ADR 0257): объём работ не
+   * составляется, подписи не ждёт никто. Заявка, ждавшая подписи в момент выката, поэтому ничем не
+   * отличается от любой другой — ни «ждёт согласования», ни замка переназначения, и данных для
+   * этого переписывать не надо. Проверяется связка «строка заявки → ожидание → очередь».
    */
-  it('историческое предъявление внутренней заявки ждёт исполнителя, а не согласования', () => {
-    const historic = {
-      kind: 'repair',
-      serviceCounterpartyId: null,
-      estimatePendingRevision: 2,
-    } as const;
-    // Сырая колонка непуста — история этого не отрицает...
-    expect(serviceEstimatePending(historic)).toBe(true);
-    // ...но действующим ожиданием она не является: объём работ по такой заявке не составляют.
-    expect(serviceRequestHasEffectivePendingEstimate(historic)).toBe(false);
-    expect(
-      serviceRequestWaitingOn({
-        status: 'in_work',
-        hasExecutors: true,
-        estimatePending: serviceRequestHasEffectivePendingEstimate(historic),
-      }),
-    ).toBe('service');
-    // У подрядчика та же колонка — рабочее ожидание, и очередь отвечает по-прежнему.
-    const byService = { ...historic, serviceCounterpartyId: COUNTERPARTY_ID };
-    expect(serviceRequestHasEffectivePendingEstimate(byService)).toBe(true);
-    expect(
-      serviceRequestWaitingOn({
-        status: 'in_work',
-        hasExecutors: true,
-        estimatePending: serviceRequestHasEffectivePendingEstimate(byService),
-      }),
-    ).toBe('approval');
+  it('предъявление, сохранившееся в колонке, ничьим ожиданием не является', () => {
+    for (const serviceCounterpartyId of [null, COUNTERPARTY_ID]) {
+      const historic = {
+        kind: 'repair',
+        serviceCounterpartyId,
+        estimatePendingRevision: 2,
+      } as const;
+      // Сырая колонка непуста — история этого не отрицает...
+      expect(serviceEstimatePending(historic)).toBe(true);
+      // ...но действующим ожиданием она не является ни у кого.
+      expect(serviceRequestHasEffectivePendingEstimate(historic)).toBe(false);
+      expect(
+        serviceRequestWaitingOn({
+          status: 'in_work',
+          hasExecutors: true,
+          byContractor: serviceCounterpartyId !== null,
+        }),
+      ).toBe(serviceCounterpartyId === null ? 'service' : 'operator');
+    }
   });
 
   /**
@@ -1423,7 +1408,7 @@ describe('кого ждёт заявка', () => {
   it('в заморозке, приёмке и закрытых статусах признаки не спрашиваются', () => {
     for (const status of ['on_hold', 'done', 'accepted', 'cancelled'] as const) {
       expect(
-        serviceRequestWaitingOn({ status, hasExecutors: true, estimatePending: true }),
+        serviceRequestWaitingOn({ status, hasExecutors: true, byContractor: true }),
         status,
       ).toBe(serviceRequestWaitingOn(row(status)));
     }
@@ -1497,8 +1482,8 @@ describe('кого ждёт заявка', () => {
     const answers = new Set<ServiceWaitingOn>(
       SERVICE_REQUEST_STATUSES.flatMap((status) =>
         [false, true].flatMap((hasExecutors) =>
-          [false, true].map((estimatePending) =>
-            serviceRequestWaitingOn({ status, hasExecutors, estimatePending }),
+          [false, true].map((byContractor) =>
+            serviceRequestWaitingOn({ status, hasExecutors, byContractor }),
           ),
         ),
       ),
@@ -1565,52 +1550,39 @@ describe('кого ждёт заявка', () => {
     }[] = [
       {
         label: '«Новая» без исполнителей — распределить',
-        row: { status: 'new', hasExecutors: false, estimatePending: false },
+        row: { status: 'new', hasExecutors: false, byContractor: false },
         waiting: 'operator',
-        step: (subject) =>
-          canAssignServiceExecutors(
-            {
-              kind: 'repair',
-              status: 'new',
-              serviceCounterpartyId: null,
-              estimatePendingRevision: null,
-            },
-            subject,
-          ),
+        step: (subject) => canAssignServiceExecutors({ status: 'new' }, subject),
       },
       {
-        label: '«Новая» с исполнителями — принять в работу',
-        row: { status: 'new', hasExecutors: true, estimatePending: false },
+        label: '«Новая» со своим исполнителем — принять в работу',
+        row: { status: 'new', hasExecutors: true, byContractor: false },
         waiting: 'service',
         step: (subject) => canTransitionServiceStatus('new', 'in_work', subject, BY_COUNTERPARTY),
       },
       {
-        label: '«В работе» без предъявления — выполнить и закрыть',
-        row: { status: 'in_work', hasExecutors: true, estimatePending: false },
+        label: '«В работе» у своего исполнителя — выполнить и закрыть',
+        row: { status: 'in_work', hasExecutors: true, byContractor: false },
         waiting: 'service',
         step: (subject) => canTransitionServiceStatus('in_work', 'done', subject, BY_COUNTERPARTY),
       },
       {
-        // Заявку ведёт подрядчик, и это не подробность фикстуры: подписи бывают только у него
-        // (Р4), и у внутренней заявки эта строка не сошлась бы ни очередью, ни действием.
-        label: '«В работе» с предъявлением — согласовать объём работ',
-        row: { status: 'in_work', hasExecutors: true, estimatePending: true },
-        waiting: 'approval',
+        // Подрядчик в портале не работает (ADR 0257): заявку, которую он ведёт по почте, ждёт
+        // оператор, и его шаг — «Решена» вручную. Шаг спрашивается предикатом `canResolveServiceRequest`,
+        // а не коридором: `in_work → done` оператору не открыт.
+        label: '«В работе» у подрядчика — решить заявку',
+        row: { status: 'in_work', hasExecutors: true, byContractor: true },
+        waiting: 'operator',
         step: (subject) =>
-          canApproveServiceEstimate(
-            {
-              kind: 'repair',
-              status: 'in_work',
-              serviceCounterpartyId: COUNTERPARTY_ID,
-              estimatePendingRevision: 2,
-            },
-            subject,
-            NOT_ASSIGNED,
-          ),
+          canResolveServiceRequest(subject, {
+            status: 'in_work',
+            heldFromStatus: null,
+            deletedAt: null,
+          }),
       },
       {
         label: '«Решена» — принять работу',
-        row: { status: 'done', hasExecutors: true, estimatePending: false },
+        row: { status: 'done', hasExecutors: true, byContractor: false },
         waiting: 'operator',
         step: (subject) => canTransitionServiceStatus('done', 'accepted', subject),
       },
@@ -1632,8 +1604,9 @@ describe('кого ждёт заявка', () => {
  * эту строку как призыв к действию.
  *
  * После слияния статусов (Р2) словарь отвечает не на всё, и это осознанная граница: в «Новой» ждут
- * то распределения, то «примите в работу», а в «В работе» — то подписи под объёмом работ, то самих
- * работ. Развилку держит `serviceStepLabelFor` стороной ожидания, и она проверяется тут же.
+ * то распределения, то «примите в работу», а в «В работе» — то решения оператора у подрядчика, то
+ * самих работ. Развилку держит `serviceStepLabelFor` стороной ожидания и фактом исполнителей, и она
+ * проверяется тут же.
  */
 describe('подпись шага у статуса', () => {
   /** Статусы без хода: у отложенной шага нет (Р110), у закрытой и отменённой — цикл окончен. */
@@ -1661,28 +1634,63 @@ describe('подпись шага у статуса', () => {
   it('мёртвые статусы зовут к шагу состояния, которым они стали', () => {
     expect(serviceStepLabels.it_approved).toBe(serviceStepLabels.new);
     expect(serviceStepLabels.diagnostics).toBe(serviceStepLabels.in_work);
-    expect(serviceStepLabels.assigned).toBe(serviceStepLabelFor('new', 'service'));
-    expect(serviceStepLabels.estimate_review).toBe(serviceStepLabelFor('in_work', 'approval'));
+    expect(serviceStepLabels.assigned).toBe(serviceStepLabelFor('new', 'service', true));
+    // `estimate_review` keeps the wording of the step it meant: the status is dead and only history
+    // rows show it, while the live «В работе» no longer has an approval side to ask for.
+    expect(serviceStepLabels.estimate_review).toBe('согласовать объём работ');
+    expect(serviceStepLabelFor('in_work', 'approval', true)).toBe(serviceStepLabels.in_work);
   });
 
   /**
-   * Подпись «что делать МНЕ» различает два состояния каждого рабочего статуса — теми же двумя
-   * осями, какими их различает очередь (Р2). Второй разбор признаков здесь разошёлся бы с очередью
-   * молча, поэтому сторона приходит уже посчитанной, и проверяется именно эта пара.
+   * The label «what do I do» tells the working statuses' states apart by the same two axes the queue
+   * does (Р2) and by one fact the pair «status + side» cannot say: whether the request has
+   * executors. The side arrives already counted, and exactly this triple is checked.
    */
-  it('у рабочих статусов подпись зависит от стороны, у остальных — нет', () => {
-    expect(serviceStepLabelFor('new', 'operator')).toBe('назначить исполнителей');
-    expect(serviceStepLabelFor('new', 'service')).toBe('принять в работу');
-    expect(serviceStepLabelFor('in_work', 'service')).toBe('выполнить и закрыть работы');
-    expect(serviceStepLabelFor('in_work', 'approval')).toBe('согласовать объём работ');
+  it('у рабочих статусов подпись зависит от стороны и от исполнителей, у остальных — нет', () => {
+    // Nobody assigned: «Ведение» distributes.
+    expect(serviceStepLabelFor('new', 'operator', false)).toBe('назначить исполнителей');
+    // Somebody answers for the request: the own executor takes it into work.
+    expect(serviceStepLabelFor('new', 'service', true)).toBe('принять в работу');
+    expect(serviceStepLabelFor('in_work', 'service', true)).toBe('выполнить и закрыть работы');
+    // «В работе» у подрядчика ждёт оператора: его шаг — решить заявку, а не «выполнить и закрыть
+    // работы», как у своего исполнителя (ADR 0257).
+    expect(serviceStepLabelFor('in_work', 'operator', true)).toBe('решить заявку');
     // Остальным статусам сторона не добавляет ничего: ответ у них один на всех.
     for (const status of SERVICE_REQUEST_STATUSES.filter((s) => s !== 'new' && s !== 'in_work')) {
       for (const waiting of SERVICE_WAITING_ON) {
-        expect(serviceStepLabelFor(status, waiting), `${status}/${waiting}`).toBe(
-          serviceStepLabels[status],
-        );
+        for (const hasExecutors of [false, true]) {
+          expect(
+            serviceStepLabelFor(status, waiting, hasExecutors),
+            `${status}/${waiting}/${hasExecutors}`,
+          ).toBe(serviceStepLabels[status]);
+        }
       }
     }
+  });
+
+  /**
+   * THE DEFECT OF THE REVIEW: a `new` request with a CONTRACTOR is waited for by the operator (the
+   * contractor does not take it into work in the portal), and «Ведение» read «Вам: назначить
+   * исполнителей» on a request that was already assigned. The label must follow the executors fact,
+   * not the side alone — and agree with the table of the waiting side for the same request.
+   */
+  it('«Новая» с подрядчиком ждёт оператора, и шаг оператора — принять в работу, а не назначать', () => {
+    const contractorNew = {
+      status: 'new' as const,
+      hasExecutors: true,
+      byContractor: true,
+    };
+    const waiting = serviceRequestWaitingOn(contractorNew);
+    expect(waiting).toBe('operator');
+    expect(serviceStepLabelFor('new', waiting, contractorNew.hasExecutors)).toBe(
+      'принять в работу',
+    );
+    // The same side with nobody assigned still distributes.
+    const unassigned = { status: 'new' as const, hasExecutors: false, byContractor: false };
+    expect(serviceRequestWaitingOn(unassigned)).toBe('operator');
+    expect(serviceStepLabelFor('new', serviceRequestWaitingOn(unassigned), false)).toBe(
+      'назначить исполнителей',
+    );
   });
 
   it('словарь отвечает на каждый статус: новый статус обязан получить свою строку', () => {
@@ -1742,14 +1750,13 @@ describe('действия, у которых больше нет дуги (Р11
   });
 
   /**
-   * Запрет переназначения под висящим предъявлением — то же СЕГОДНЯШНЕЕ правило, а не новое: из
-   * «Сметы на согласовании» переназначить было нельзя (`SERVICE_ASSIGNER_TRANSITIONS` там пуст),
-   * потому что цифры предъявленного объёма принадлежат прежнему исполнителю и переданная заявка
-   * оставила бы новому чужой счёт. После слияния это же состояние зовётся «В работе» +
-   * `serviceEstimatePending`, и не войди условие в сам предикат — запрет исчез бы вместе со
-   * статусом МОЛЧА: перечня статусов для него мало.
+   * Замка «переназначение заперто висящим предъявлением» больше нет (ADR 0257, section 2): объём
+   * работ не составляется, висящее предъявление не открывается и ответа не ждёт. Заявка, которая
+   * ждала подписи в момент выката, переназначается как любая другая — иначе её не разблокировал бы
+   * никто: подписать нечем, а «Ведение» только распределяет. Проверяется на подрядческой заявке,
+   * где замок прежде и бывал.
    */
-  it('переназначение заперто висящим предъявлением и отпирается ответом на него', () => {
+  it('переназначение висящим предъявлением не заперто', () => {
     for (const operator of OPERATORS) {
       const who = accessProfileLabel(operator);
       expect(
@@ -1758,9 +1765,7 @@ describe('действия, у которых больше нет дуги (Р11
           operator,
         ),
         who,
-      ).toBe(false);
-      // Сперва решают по объёму работ: погашенное предъявление переназначение снова открывает —
-      // ровно как сегодня из «В работе» без сметы на подписи.
+      ).toBe(true);
       expect(
         canAssignServiceExecutors(
           serviceRow({
@@ -1776,11 +1781,9 @@ describe('действия, у которых больше нет дуги (Р11
   });
 
   /**
-   * ЗАПИРАЕТ ДЕЙСТВУЮЩЕЕ ожидание, а не сохранённая колонка (Н11). У внутренней заявки предъявление
-   * могло остаться с тех пор, когда объём работ был обязателен любому ремонту; согласовать его
-   * после Р5 некому — а значит, спроси предикат сырую колонку, такая заявка навсегда осталась бы у
-   * прежнего исполнителя. Выходом был бы ручной возврат сметы в правку, которого волна не заводит
-   * намеренно: историческое предъявление гасит закрытие (Р6), а не человек.
+   * ТОТ ЖЕ ОТВЕТ У ЗАЯВКИ СВОЕГО ИСПОЛНИТЕЛЯ И У РАСХОДНИКОВ: сохранённая колонка предъявления не
+   * запирает ничего (Н11) — раньше ответ зависел от того, «действует» ли ожидание, а теперь оно не
+   * действует нигде.
    */
   it('историческое предъявление внутренней заявки переназначению не мешает', () => {
     const historic = actionRow({ status: 'in_work', estimatePendingRevision: 2 });
@@ -1988,14 +1991,26 @@ describe('действия, у которых больше нет дуги (Р11
    * мы позволили бы исполнителю поднять ревизию и подменить снимок суммы под уже открытым окном
    * согласования.
    */
-  it('предъявляет объём работ исполнитель: по ремонту, из работы и не поверх висящего', () => {
-    expect(canSubmitServiceEstimate(serviceRow(), service, BY_COUNTERPARTY)).toBe(true);
-    // The own employee named on a contractor's request does not submit the contractor's offer
-    // (workflow-fixes plan Р6): the estimate is its author's, not every assigned person's.
-    expect(canSubmitServiceEstimate(serviceRow(), namedExecutor, BY_NAME)).toBe(false);
-    expect(canSubmitServiceEstimate(serviceRow(), namedExecutor, NOT_ASSIGNED)).toBe(false);
-    // The administrator finishes a stuck request for anyone — by the estimate permission.
-    expect(canSubmitServiceEstimate(serviceRow(), admin, NOT_ASSIGNED)).toBe(true);
+  it('объём работ не предъявляет никто: ни подрядчик, ни администратор, ни свой исполнитель', () => {
+    // ADR 0257, section 2: the estimate is retired. Every subject that used to submit — the
+    // contractor, the administrator by the estimate permission — now gets «нельзя», in every
+    // status and for every kind: the answer comes from `serviceRequestNeedsEstimate`, one switch.
+    for (const [subject, assignment] of [
+      [service, BY_COUNTERPARTY],
+      [namedExecutor, BY_NAME],
+      [namedExecutor, NOT_ASSIGNED],
+      [admin, NOT_ASSIGNED],
+    ] as const) {
+      for (const status of SERVICE_REQUEST_STATUSES) {
+        for (const kind of ['repair', 'consumable'] as const) {
+          expect(
+            canSubmitServiceEstimate(serviceRow({ status, kind }), subject, assignment),
+            `${accessProfileLabel(subject)}: ${status}/${kind}`,
+          ).toBe(false);
+        }
+      }
+    }
+    // A pending revision does not bring the door back either.
     expect(
       canSubmitServiceEstimate(
         serviceRow({ estimatePendingRevision: 1 }),
@@ -2003,16 +2018,6 @@ describe('действия, у которых больше нет дуги (Р11
         BY_COUNTERPARTY,
       ),
     ).toBe(false);
-    // У расходников объёма работ нет вовсе: предмет такой заявки — номенклатура (Р15).
-    expect(
-      canSubmitServiceEstimate(serviceRow({ kind: 'consumable' }), service, BY_COUNTERPARTY),
-    ).toBe(false);
-    for (const status of SERVICE_REQUEST_STATUSES.filter((s) => s !== 'in_work')) {
-      expect(
-        canSubmitServiceEstimate(serviceRow({ status }), service, BY_COUNTERPARTY),
-        status,
-      ).toBe(false);
-    }
   });
 
   /**
@@ -2045,20 +2050,27 @@ describe('действия, у которых больше нет дуги (Р11
    * — свой сисадмин плюс подрядчик — обычный случай, и работа подрядчика оплачивается независимо от
    * того, помогал ли ему свой сотрудник. Поэтому рядом стоит случай смешанного состава.
    */
-  it('у внутреннего ремонта объёма работ нет: ни предъявить, ни согласовать, ни вернуть', () => {
+  it('объёма работ нет ни у кого: ни предъявить, ни согласовать, ни вернуть', () => {
+    // Before ADR 0257 only an internal repair answered «нет» here; the contractor's repair, and a
+    // mixed assignment (a contractor plus an own helper, Р8), still had the estimate. Now the
+    // switch is off for the whole pair, and the test pins that all three doors are shut together —
+    // open any one of them and the step returns to the cycle whole.
     const internal = actionRow({ executorCount: 1 });
-    expect(serviceRequestNeedsEstimate(internal)).toBe(false);
+    const contractor = serviceRow();
+    const mixed = serviceRow({ executorCount: 1 });
+    for (const row of [internal, contractor, mixed]) {
+      expect(serviceRequestNeedsEstimate(row)).toBe(false);
+    }
     expect(canSubmitServiceEstimate(internal, namedExecutor, BY_NAME)).toBe(false);
-    // Согласовывать нечего и «Ведению», даже когда предъявление в колонке сохранилось.
-    expect(
-      canApproveServiceEstimate(
-        actionRow({ executorCount: 1, estimatePendingRevision: 2 }),
-        shtabOperator,
-        NOT_ASSIGNED,
-      ),
-    ).toBe(false);
-    // Возврат в правку заперт обеими отметками сразу — и предъявлением, и подписью: по внутренней
-    // заявке правят не смету, а факт выполнения.
+    expect(canSubmitServiceEstimate(mixed, service, BY_COUNTERPARTY)).toBe(false);
+    // Nothing to approve for «Ведение», even when the pending revision survives in the column.
+    for (const withPending of [
+      actionRow({ executorCount: 1, estimatePendingRevision: 2 }),
+      serviceRow({ executorCount: 1, estimatePendingRevision: 2 }),
+    ]) {
+      expect(canApproveServiceEstimate(withPending, shtabOperator, NOT_ASSIGNED)).toBe(false);
+    }
+    // The way back to edit is shut by both marks at once — the pending wait and the signature.
     expect(
       canReopenServiceEstimate(
         actionRow({ executorCount: 1, estimatePendingRevision: 2, approvedEstimateRevision: 2 }),
@@ -2066,18 +2078,14 @@ describe('действия, у которых больше нет дуги (Р11
         BY_NAME,
       ),
     ).toBe(false);
-    // Смешанный состав — подрядчик плюс свой помощник (Р8): объём работ нужен, всё как прежде.
-    const mixed = serviceRow({ executorCount: 1 });
-    expect(serviceRequestNeedsEstimate(mixed)).toBe(true);
-    expect(canSubmitServiceEstimate(mixed, service, BY_COUNTERPARTY)).toBe(true);
     expect(
-      canApproveServiceEstimate(
-        serviceRow({ executorCount: 1, estimatePendingRevision: 2 }),
-        shtabOperator,
-        NOT_ASSIGNED,
+      canReopenServiceEstimate(
+        serviceRow({ estimatePendingRevision: 2, approvedEstimateRevision: 2 }),
+        service,
+        BY_COUNTERPARTY,
       ),
-    ).toBe(true);
-    // Расходники отвечают «нельзя» при любом исполнителе — как и до волны.
+    ).toBe(false);
+    // Consumables answer «нельзя» for any executor — as before the wave.
     for (const row of [actionRow({ kind: 'consumable' }), serviceRow({ kind: 'consumable' })]) {
       expect(serviceRequestNeedsEstimate(row)).toBe(false);
       expect(canSubmitServiceEstimate(row, service, BY_COUNTERPARTY)).toBe(false);
@@ -2106,23 +2114,21 @@ describe('действия, у которых больше нет дуги (Р11
     expect(isWaitingOn(serviceWithApproval, 'approval')).toBe(false);
   });
 
-  it('согласует «Ведение» и назначенный поимённо — по висящему предъявлению из работы', () => {
+  it('объём работ не согласует никто — ни «Ведение», ни назначенный поимённо', () => {
+    // A request that waited for a signature at the release (ADR 0257) must not be waiting for a
+    // person who no longer has a button: the predicate answers «нет» to everyone, and the requests
+    // are unblocked by the acceptance, the auto-close and the manual «Решена», not by a signature.
     const pending = serviceRow({ estimatePendingRevision: 2 });
     for (const operator of OPERATORS) {
       expect(
         canApproveServiceEstimate(pending, operator, NOT_ASSIGNED),
         accessProfileLabel(operator),
-      ).toBe(true);
+      ).toBe(false);
     }
-    // Назначенный сотрудник (ответ В2): по субъекту он не виден — «я в списке назначенных» это
-    // свойство заявки, — и добирается он признаками назначения, а не правом согласования.
-    expect(canApproveServiceEstimate(pending, namedExecutor, BY_NAME)).toBe(true);
+    expect(canApproveServiceEstimate(pending, namedExecutor, BY_NAME)).toBe(false);
     expect(canApproveServiceEstimate(pending, namedExecutor, NOT_ASSIGNED)).toBe(false);
-    // Без висящего предъявления согласовывать нечего.
-    expect(canApproveServiceEstimate(serviceRow(), shtabOperator, NOT_ASSIGNED)).toBe(false);
-    // Перечень статусов держит признак: он переживает и «Отменена», и заморозку, — и без перечня
-    // объём работ согласовывали бы по отменённой заявке.
-    for (const status of SERVICE_REQUEST_STATUSES.filter((s) => s !== 'in_work')) {
+    expect(canApproveServiceEstimate(pending, admin, NOT_ASSIGNED)).toBe(false);
+    for (const status of SERVICE_REQUEST_STATUSES) {
       expect(
         canApproveServiceEstimate(
           serviceRow({ status, estimatePendingRevision: 2 }),
@@ -2140,36 +2146,24 @@ describe('действия, у которых больше нет дуги (Р11
    * прежнего «согласование есть» после Р9 мало, иначе отозвать собственное предъявление было бы
    * нечем.
    */
-  it('возврат в правку отпирают обе отметки: предъявление либо подпись', () => {
-    expect(
-      canReopenServiceEstimate(
-        serviceRow({ estimatePendingRevision: 2 }),
-        service,
-        BY_COUNTERPARTY,
-      ),
-    ).toBe(true);
-    expect(
-      canReopenServiceEstimate(
-        serviceRow({ approvedEstimateRevision: 2 }),
-        service,
-        BY_COUNTERPARTY,
-      ),
-    ).toBe(true);
-    // Снимать нечего — ни предъявления, ни подписи.
-    expect(canReopenServiceEstimate(serviceRow(), service, BY_COUNTERPARTY)).toBe(false);
-    // Сторона та же, что у предъявления: возвращает в правку тот, кто предъявлял.
-    expect(
-      canReopenServiceEstimate(
-        serviceRow({ estimatePendingRevision: 2 }),
-        namedExecutor,
-        NOT_ASSIGNED,
-      ),
-    ).toBe(false);
-    // Named on the contractor's request, he still is not the estimate's author (Р6).
-    expect(
-      canReopenServiceEstimate(serviceRow({ estimatePendingRevision: 2 }), namedExecutor, BY_NAME),
-    ).toBe(false);
-    for (const status of SERVICE_REQUEST_STATUSES.filter((s) => s !== 'in_work')) {
+  it('возврат в правку закрыт и при предъявлении, и при подписи', () => {
+    // Before ADR 0257 either mark — the pending wait or the signature — opened the door for the
+    // estimate's author. Both are now history, and the door answers «нет» for every pair.
+    for (const row of [
+      serviceRow({ estimatePendingRevision: 2 }),
+      serviceRow({ approvedEstimateRevision: 2 }),
+      serviceRow({ estimatePendingRevision: 2, approvedEstimateRevision: 2 }),
+    ]) {
+      for (const [subject, assignment] of [
+        [service, BY_COUNTERPARTY],
+        [namedExecutor, BY_NAME],
+        [namedExecutor, NOT_ASSIGNED],
+        [admin, NOT_ASSIGNED],
+      ] as const) {
+        expect(canReopenServiceEstimate(row, subject, assignment)).toBe(false);
+      }
+    }
+    for (const status of SERVICE_REQUEST_STATUSES) {
       expect(
         canReopenServiceEstimate(
           serviceRow({ status, estimatePendingRevision: 2, approvedEstimateRevision: 2 }),

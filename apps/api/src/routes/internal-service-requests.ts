@@ -7,10 +7,6 @@ import { writeAudit } from '../lib/audit';
 import { err } from '../lib/errors';
 import { logger } from '../logger';
 import { queueRequesterMail } from '../services/service-request-requester-mail';
-import {
-  serviceClosingFileMatchSql,
-  serviceHasClosingDocumentSql,
-} from '../services/service-estimate-revision';
 
 /**
  * Внутренние маршруты заявок оргтехники: ими worker будит автозакрытие «Решена» → «Закрыта»
@@ -63,50 +59,7 @@ function assertInternalToken(req: FastifyRequest): void {
 // спрашивают их дважды: в отборе пачки и в перепроверке под блокировкой. Разъедься эти две
 // редакции — заявка либо закрывалась бы вопреки условию, либо не закрывалась бы никогда.
 
-/** Строка заявки в запросах ниже называется `r`. */
-const NEEDS_DOCUMENT = sql`(r.kind = 'repair' AND r.service_counterparty_id IS NOT NULL)`;
-
-/**
- * «У заявки есть закрывающий документ» — правилом из помощника `serviceClosingFileMatchSql` /
- * `serviceHasClosingDocumentSql`, а не перечнем видов на месте. Перечень уже разъезжался по тексту
- * трижды (Н8), а с Э3 у правила появился второй признак: закрывает та бумага, чей вид допустим
- * ФОРМАТУ действующей ревизии заявки, и у документной ревизии это один акт.
- *
- * ВТОРАЯ И ПОСЛЕДНЯЯ КОПИЯ ПРАВИЛА НА SQL (первая — очередь «Ожидаются документы» в
- * `service-requests.ts`) собирается тем же помощником, что и она. Прочие читатели спрашивают
- * `closingKindsForFormat` по строке, а отбор пачки спросить его не может: формат у каждой строки
- * свой, и одним перечнем видов на всю выборку правило Р5 не выражается. Согласие SQL-редакции с
- * TS-предикатом держит матричный тест эквивалентности (§6 плана).
- *
- * ПОЧЕМУ ФОРМАТ ЗДЕСЬ КРИТИЧЕН — И КРИТИЧНЕЕ, ЧЕМ В ЛЮБОМ ДРУГОМ ЧИТАТЕЛЕ. Остальные шесть мест
- * только отказывают человеку, а это закрывает заявку САМО, без человека вообще. Считай отбор счёт
- * закрывающим у документной заявки — и счёт-основание, подшитый предъявлением ДО работ, делал бы её
- * созревшей дважды: `HAS_DOCUMENT` становилось бы истинным без акта, а срок считался бы от времени
- * ДО выполнения, то есть к переходу в «Решена» сутки были бы уже прожиты. Заявка закрывалась бы на
- * первом же прогоне и без акта, который единственный и подтверждает работу. Поэтому формат читают
- * ОБА куска — и наличие документа, и срок (находки Н8 и Н9 плана: читателей правила семь, а срок
- * идёт от ПЕРВОЙ закрывающей бумаги, то есть от счёта он и пошёл бы).
- *
- * Сегодня это ничего не меняет: документную подачу ручка предъявления не принимает вовсе (затвор
- * снимает Э4), формат бывает только построчный либо гарантийный, а им перечень отвечает прежний.
- */
-const HAS_DOCUMENT = serviceHasClosingDocumentSql(sql`r.id`);
-
-/**
- * Подшивка **первого** закрывающего документа, а не последнего (§7.3). Доплатный счёт, присланный
- * через неделю после акта, сдвигал бы `max` и отодвигал закрытие заново — заявка, по которой всё
- * привезли и приняли, висела бы открытой из-за бумажного хвоста.
- *
- * Множество строк здесь ОБЯЗАНО совпадать с тем, по которому считается `HAS_DOCUMENT`, — затем
- * условие на одну связь и вынесено в помощнике отдельно от `EXISTS`. Разойдись они на формате,
- * заявка созревала бы от счёта, которым документная заявка не закрывается.
- */
-const FIRST_DOCUMENT_AT = sql`(SELECT min(f.attached_at) FROM service_request_files f
-                                WHERE f.request_id = r.id
-                                  AND ${serviceClosingFileMatchSql(
-                                    { kind: sql`f.kind`, purpose: sql`f.purpose` },
-                                    sql`r.id`,
-                                  )})`;
+// Строка заявки в запросах ниже называется `r`.
 
 /**
  * The moment the request entered «Решена» — the anchor of the objection window (workflow-fixes plan
@@ -114,6 +67,12 @@ const FIRST_DOCUMENT_AT = sql`(SELECT min(f.attached_at) FROM service_request_fi
  * closed with yesterday's date was mature the second it entered the status — the window never
  * opened. The date of the work may be moved afterwards (and later waves will do it on purpose), so
  * the window must not hang on it at all.
+ *
+ * THE WHOLE ANCHOR SINCE ADR 0257 (section 2). It used to be paired with the moment of the first
+ * closing document for a contractor repair (`GREATEST(done_at, first document)`): the paper was the
+ * proof of work and the window ran from it. Documents are no longer required, so the request waits
+ * for nothing but the clock — the window opens at the entry into «Решена» for every request, and a
+ * paper attached afterwards neither delays nor speeds the closing.
  *
  * `COALESCE` with `status_changed_at`, not a bare `done_at`, and forever: in the deploy window the
  * previous server moves a request into «Решена» without writing `done_at`, and a comparison with
@@ -132,72 +91,35 @@ const FIRST_DOCUMENT_AT = sql`(SELECT min(f.attached_at) FROM service_request_fi
 const DONE_AT = sql`COALESCE(r.done_at, r.status_changed_at)`;
 
 /**
- * Когда заявка созревает для закрытия по выполнению и бумаге — первое из двух слагаемых срока
- * (второе, порог автоприёмки, ниже).
+ * When the request matures: the anchor and the acceptance-window threshold `auto_close_not_before`,
+ * whichever is LATER. The same twenty-four hours are counted from it.
  *
- * `GREATEST` **только там, где документ обязателен** (правка после ревью плана). Безусловный
- * `GREATEST` был бы ошибкой: к инхаус-ремонту и к заявке на расходники документ не требуется, но
- * подшить его никто не мешает — и приложенный после «Решена» счёт отодвинул бы закрытие заявки,
- * которой бумага вообще не нужна. Сдвиг уместен ровно там, где документ и держал переход.
+ * `auto_close_not_before` is a moment «from which the window starts anew», and it has two sources:
  *
- * У **новых** заявок второе слагаемое не срабатывает никогда: у сервисного ремонта документ обязан
- * лежать до «Решена» (Н8), и позднейшим всегда оказывается сам переход. Живёт правило ради
- * наследия — заявки, уехавшей в «Решена» без бумаги до выпуска 1: подшитый по ней акт делает её
- * закрываемой, и закрыть её той же секундой значило бы отдать сутки на возражение, которых никто
- * не видел.
+ *  - the circle of the estimate retired by ADR 0257 — the resolution of a dispute about the
+ *    exemption with the outcome «keep», and the signature that follows a dispute. Both doors answer
+ *    422 now, but the values stay on old rows and keep working: the objection window after the
+ *    unblocked request starts anew rather than firing on the first run;
+ *  - the migration of ADR 0257 (`*_service_request_done_without_executor.sql`), which stamps the
+ *    release day on every request that is already in «Решена». Those requests used to wait for a
+ *    closing document that contractor repairs never had; with the demand gone their anchor is long
+ *    past, and the first run after the deploy would have closed all of them in one batch with no day
+ *    to object (the owner's decision of 02.12.2026). The release day lives in this column and not
+ *    in a comparison with the journal of migrations here: the runtime user of the API is DML-only
+ *    and may have no right to read `_migrations`, and a selection that failed on every run would
+ *    stop the auto-close altogether. A request that enters «Решена» after the release has an anchor
+ *    later than the stamp, so the stamp changes nothing for it.
+ *
+ * An empty value must pass through, and it does by itself: `GREATEST` in PostgreSQL skips `NULL`
+ * among its arguments (it does not answer `NULL` as arithmetic does), so every ordinary request keeps
+ * exactly the due moment it had. There is no `coalesce` branch here on purpose — it would suggest
+ * that an empty threshold means some date, when it means «no threshold».
  *
  * The anchor is rewritten on EVERY entry into «Решена» (`DONE_AT`), so a return for rework and a
  * second closing count the day anew: the objection window opens after the last presentation of the
  * work, not after the first.
  */
-const COMPLETION_DUE_AT = sql`(CASE WHEN ${NEEDS_DOCUMENT}
-                                    THEN GREATEST(${DONE_AT}, ${FIRST_DOCUMENT_AT})
-                                    ELSE ${DONE_AT} END)`;
-
-/**
- * То же с учётом ПОРОГА АВТОПРИЁМКИ `auto_close_not_before`: позже порога, но считая от него те же
- * сутки, — окно на возражение после снятого блокера идёт заново, а не срабатывает на первом прогоне
- * (Р9 плана освобождения от согласования).
- *
- * ПОЛЕ ПИШЕТ РАЗРЕШЕНИЕ СПОРА (Э5), по исходу: «оставить освобождение» ставит момент разрешения, а
- * «нужна подпись» — не ставит ничего, порог приходит вместе с самой подписью (ручка согласования в
- * `service-requests.ts`). Отсчёт от разрешения был бы неверен именно во втором случае: подпись
- * ставят через два дня, и заявка закрылась бы автоматически в ту же минуту.
- *
- * Пустое значение ОБЯЗАНО проходить насквозь, и проходит оно само: `GREATEST` в PostgreSQL
- * пропускает `NULL` среди аргументов (а не отвечает им, как арифметика), поэтому у всех сегодняшних
- * заявок срок остался ровно прежним. Отдельной ветки `coalesce` здесь нет намеренно — она
- * подсказывала бы, что пустой порог значит какую-то дату, тогда как он значит «порога нет».
- *
- * Порог учитывается и там, где документ не требуется, — в отличие от `FIRST_DOCUMENT_AT`, сдвиг
- * которого ограничен сервисным ремонтом. Причина разная: документ к заявке может приложить кто
- * угодно и без повода, а порог ставит только разрешение спора — случайным он не бывает, и если он
- * стоит, то окно обязано идти от него у любой заявки.
- */
-const DUE_AT = sql`GREATEST(${COMPLETION_DUE_AT}, r.auto_close_not_before)`;
-
-/**
- * ПОДПИСЬ ПОД ОБЪЁМОМ РАБОТ — ВТОРАЯ ПОЛОВИНА ЗАМКА Н14, и без неё первая бесполезна.
- *
- * Человеческая приёмка с этой волны спрашивает, согласована ли действующая ревизия
- * (`acceptStep` в `routes/service-requests.ts`): подпись стало можно СНЯТЬ после закрытия работ —
- * исход спора «нужна подпись» (Р9) делает это прямо в «Решена». Отбор пачки про подпись не спрашивал
- * вовсе, и выходило несимметрично: `PATCH /:id/accept` отвечал 409, а воркер ту же заявку закрывал
- * сам — то есть платёж уходил по объёму работ, подпись под которым отозвана, без участия человека.
- * Найдено судьёй волны Э4 прямым опытом, а не рассуждением.
- *
- * УСЛОВИЕМ ОТБОРА, А НЕ ПРОВЕРКОЙ ПОСЛЕ ВЫБОРКИ: незрелые строки иначе занимали бы пачку и
- * вытесняли законные заявки каждый прогон — тот же довод, по которому здесь же отсекаются заявки
- * без обязательного документа.
- *
- * НУЛЕВАЯ РЕВИЗИЯ ИСКЛЮЧЕНА — та же ловушка, о которой предупреждает приёмка: `NULL <> 0` истинно, и
- * условие без этого слагаемого заперло бы автозакрытие заявке, по которой объём работ не
- * предъявлялся вовсе (наследие и административный перевод статуса). У предъявленной ревизии номер
- * всегда больше нуля, поэтому дыры это не открывает.
- */
-const ESTIMATE_SIGNED = sql`(NOT ${NEEDS_DOCUMENT}
-  OR r.estimate_revision = 0
-  OR r.approved_estimate_revision = r.estimate_revision)`;
+const DUE_AT = sql`GREATEST(${DONE_AT}, r.auto_close_not_before)`;
 
 /**
  * ОТКРЫТЫЙ СПОР ОБ ОСВОБОЖДЕНИИ ЗАПИРАЕТ АВТОЗАКРЫТИЕ — УСЛОВИЕМ ОТБОРА, А НЕ НАДЕЖДОЙ НА СТАТУС
@@ -208,55 +130,31 @@ const ESTIMATE_SIGNED = sql`(NOT ${NEEDS_DOCUMENT}
  * выводит не только разрешение: рядом живут одиночный и массовый возврат, административная правка
  * статуса и наследие, а запреты в ручках держатся проверками, которые можно обойти или потерять при
  * следующей переделке цикла. Любая такая дорога вернула бы заявку в «Решена» со спором на руках — и
- * портал закрыл бы её сам, то есть подтвердил бы платёж по объёму работ, с которым «Ведение» как
- * раз и не согласилось. Проверка ровно там, где живёт запрет, стоит один индексный поиск:
- * частичный уникальный индекс `service_request_estimate_disputes_open_unique` покрывает этот
- * `EXISTS` целиком.
+ * портал закрыл бы её сам, то есть подтвердил бы решение, с которым «Ведение» как раз и не
+ * согласилось. Проверка ровно там, где живёт запрет, стоит один индексный поиск: частичный
+ * уникальный индекс `service_request_estimate_disputes_open_unique` покрывает этот `EXISTS` целиком.
+ *
+ * Условие осталось после ADR 0257 нарочно: спор открывался и разбирался ВНУТРИ того круга, который
+ * выведен из работы, но строки открытых споров в базе остались, и «Ведение» разбирает их кнопкой
+ * «Решена» (исход `keep`) либо отменой. Пока строка открыта, молчаливое закрытие её заявки было бы
+ * тем же решением за людей.
+ *
+ * ГДЕ БЫЛИ ДВЕ ДРУГИХ ПОЛОВИНЫ ЗАМКА, ИХ БОЛЬШЕ НЕТ: «подпись под объёмом работ согласована» и «нет
+ * ожидания подписи после спора» ушли вместе с объёмом работ (ADR 0257). Приёмка человеком сняла ту же
+ * проверку (`acceptStep`), и автозакрытие обязано отвечать так же, иначе одну заявку человек принимал
+ * бы, а портал оставлял висеть: заявка, решённая вручную с неподписанной ревизией, никогда бы не
+ * закрылась.
  */
 const NO_OPEN_DISPUTE = sql`NOT EXISTS (SELECT 1 FROM service_request_estimate_disputes d
                                          WHERE d.request_id = r.id AND d.state = 'open')`;
 
 /**
- * A WAIT FOR THE SIGNATURE AFTER A DISPUTE NEVER MATURES, however much time passes (Р9, Н9).
+ * Созревшая заявка целиком: решена, не удалена, дата работ проставлена, спора нет и срок вышел.
  *
- * The dispute outcome «signature required» removes the automatic signature and opens the wait right
- * in «Решена»: the status is the same, the anchor `done_at` is the moment of the resolution (the
- * return from the hold is a real re-entry), and the acceptance-window threshold is not there yet —
- * the signature itself sets it, and a human signs days later. Without this term such a request
- * would mature a day after the resolution, the signature still not given, and the dispute would end
- * exactly in what it was opened against.
- *
- * A BAN BY STATE, NOT A SHIFTED DUE DATE: "waiting for a signature" is not "too early". Expressing it
- * as a date would name a moment nobody knows — whether they sign in an hour or in a week is a
- * person's decision.
- *
- * THE WAIT IS THE REVISION, THE ORIGIN ONLY DESCRIBES IT — the rule the whole module reads the wait
- * by (`serviceEstimatePending`). Plain `<>` is safe because a wait and its origin are one pair
- * (`service_requests_estimate_pending_source_check`, release B of ADR 0183): under a pending
- * revision the origin is never `NULL`, so the comparison never answers `NULL`. Before release B an
- * empty origin was legal and read as `submit`, and `<>` would have silently dropped every request
- * with an ordinary pending submission from the selection.
- *
- * The neighbouring `ESTIMATE_SIGNED` does not cover the case: it asks only where a document is
- * required, while an estimate is submitted for requests that need no paper too — so a removed
- * signature can be disputed there as well.
- */
-const NO_DISPUTE_SIGNATURE_PENDING = sql`(r.estimate_pending_revision IS NULL
-  OR r.estimate_pending_source <> 'dispute')`;
-
-/**
- * Созревшая заявка целиком.
- *
- * ЗАЯВКИ БЕЗ ОБЯЗАТЕЛЬНОГО ДОКУМЕНТА ОТСЕКАЮТСЯ ЗДЕСЬ, А НЕ ПРОВЕРКОЙ ПОСЛЕ ВЫБОРКИ (правка после
- * ревью плана). Такие строки существуют: до выпуска 1 планка стояла только на приёмке, и внешний
- * ремонт мог уехать в «Решена» без бумаги. Возьми их отбор в пачку и отсей потом — они займут её
- * целиком и будут вытеснять законные заявки каждый прогон, а закрытия не случится ни у кого.
- * Условие повторяет `serviceRequestNeedsClosingDocument` на SQL: «либо документ не требуется, либо
- * он есть».
- *
- * The condition holds a second thing: without it `GREATEST(<anchor>, NULL)` in PostgreSQL equals
- * the anchor — a service request without a single paper would close exactly like one with it, and
- * the Н8 bar would be bypassed by silence.
+ * Закрывающего документа здесь больше нет (ADR 0257): заявку не держит ни его отсутствие, ни
+ * подпись под объёмом работ. Условие `completed_at IS NOT NULL` осталось — его пишет каждый вход в
+ * «Решена» (закрытие работ, «Решена» вручную), и пустое значение означало бы строку-наследие, для
+ * которой срок считать не от чего.
  *
  * Отложенная заявка (`on_hold`) сюда не попадает по статусу: её `status` не `done`, а
  * `held_from_status` условие не читает — отложенная заявка стоит, и срок ей не идёт. На спор,
@@ -266,10 +164,7 @@ const NO_DISPUTE_SIGNATURE_PENDING = sql`(r.estimate_pending_revision IS NULL
 const MATURE = sql`r.status = 'done'
   AND r.deleted_at IS NULL
   AND r.completed_at IS NOT NULL
-  AND (NOT ${NEEDS_DOCUMENT} OR ${HAS_DOCUMENT})
-  AND ${ESTIMATE_SIGNED}
   AND ${NO_OPEN_DISPUTE}
-  AND ${NO_DISPUTE_SIGNATURE_PENDING}
   AND ${DUE_AT} <= now() - (interval '1 hour' * ${sql.param(SERVICE_AUTO_CLOSE_AFTER_HOURS)})`;
 
 interface AutoCloseStats {
@@ -290,9 +185,10 @@ interface AutoCloseStats {
  * без `SKIP LOCKED` отбор встал бы за его транзакцией, потянув за собой весь пакет. Пропущенная
  * строка никуда не денется — следующий прогон возьмёт её через несколько минут.
  *
- * РАЗМЕР ПАЧКИ — НАСТРОЙКА, и на первом прогоне в проде она важнее всего: отбор увидит все заявки,
- * стоявшие в «Решена» до выката, и закроет их разом. Уменьшенный размер разбирает очередь за
- * несколько проходов вместо одного.
+ * THE SIZE OF THE BATCH IS A SETTING, and it matters most a day after the release of ADR 0257: the
+ * objection window of the requests that stood in «Решена» before it runs from the release day (the
+ * migration stamps `auto_close_not_before`, see `DUE_AT`), and they all mature at one moment. A
+ * smaller batch takes the queue in several passes instead of one.
  */
 async function runAutoClose(limit: number): Promise<{ stats: AutoCloseStats; closed: string[] }> {
   const closed: string[] = [];
@@ -327,7 +223,7 @@ async function runAutoClose(limit: number): Promise<{ stats: AutoCloseStats; clo
           /**
            * Перепроверка условий на момент вызова. Строка уже под блокировкой, но снимок
            * подзапросов у `FOR UPDATE` может быть старше её: между отбором и блокировкой заявку
-           * успевают вернуть на доработку, отложить или снять с неё документ. Не сошлось хоть одно
+           * успевают вернуть на доработку или отложить. Не сошлось хоть одно
            * условие — тихо пропускаем, следующий прогон посмотрит заново.
            */
           const fresh = await one.execute<{ estimate_revision: number }>(sql`

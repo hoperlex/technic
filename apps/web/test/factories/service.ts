@@ -8,7 +8,6 @@ import {
   type ServiceRequestDto,
   type ServiceRequestFileDto,
   serviceHasExecutors,
-  serviceRequestHasEffectivePendingEstimate,
   serviceRequestWaitingOn,
 } from '@technic/contracts';
 import { authUser } from './auth';
@@ -176,17 +175,9 @@ export function serviceRequest(overrides: Partial<ServiceRequestDto> = {}): Serv
           serviceCounterpartyId: request.service?.id ?? null,
           executorCount: request.executors.length,
         }),
-        /*
-         * Ожидание подписи — ДЕЙСТВУЮЩЕЕ, а не сырая колонка (Р4, Р7): у внутреннего ремонта
-         * согласования не бывает, и историческое `estimatePendingRevision` не делает такую заявку
-         * ждущей согласующего. Считается тем же предикатом контрактов, каким его считает сервер, —
-         * своя формула в фикстуре описывала бы очередь, которой в портале не бывает.
-         */
-        estimatePending: serviceRequestHasEffectivePendingEstimate({
-          kind: request.kind,
-          serviceCounterpartyId: request.service?.id ?? null,
-          estimatePendingRevision: request.estimatePendingRevision,
-        }),
+        // A contractor on the request means the operator is waited for, as the server counts it
+        // (ADR 0257, `byContractor` of `ServiceWaitingRequest`).
+        byContractor: request.service !== null,
       }),
   };
 }

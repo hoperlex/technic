@@ -1348,7 +1348,10 @@ describe('заявки на обслуживание оргтехники (ADR 0
   it('сервисная компания ведёт смету и свою часть цикла, но заявок не заводит', () => {
     // `finance` — деньги его собственной сметы и его счёта (план
     // `docs/office-equipment-requester-card-plan.md`, Р2): подрядчик видит то, что сам и выставил.
-    expect(moduleOf(serviceCompany)).toEqual(['estimate', 'files', 'finance', 'read', 'status']);
+    // `files` нет с ADR 0257 (section 2): подрядчик пишет по почте и в заявку не загружает —
+    // документы кладёт «Ведение».
+    expect(moduleOf(serviceCompany)).toEqual(['estimate', 'finance', 'read', 'status']);
+    expect(can(serviceCompany, 'serviceRequests.files')).toBe(false);
     expect(moduleOf(wasteOperator)).toEqual([]);
     expect(moduleOf(vehicleLessor)).toEqual([]);
     // Право сметы — стороны исполнителя: вне контрагента `service` оно есть только у

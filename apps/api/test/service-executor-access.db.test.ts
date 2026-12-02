@@ -1136,34 +1136,26 @@ describe.skipIf(!DB_URL)('заявки на обслуживание: облас
       expect(await listIds(ctx.serviceB.auth)).not.toContain(request.id);
     });
 
-    it('§6.9 объём работ согласуют две стороны, и подрядчик в них не входит', async () => {
+    it('§6.9 объём работ не согласует никто: дверь закрыта, а чужой подрядчик остаётся мимо области', async () => {
       /*
-       * Единственная дверь модуля с двумя сторонами сразу (комментарий манифеста к
-       * `PATCH /:id/estimate/approval`): «Ведение» правом `approveEstimate` ЛИБО поимённый
-       * исполнитель (ответ В2, ADR 0145). Манифест называет одну сторону и требует от Э2 проверить
-       * обе — иначе строка доказывала бы половину правила.
+       * Прежде это была единственная дверь модуля с двумя сторонами сразу: «Ведение» правом
+       * `approveEstimate` либо поимённый исполнитель (ответ В2, ADR 0145), — и случай проверял обе.
+       * С ADR 0257 (section 2) объём работ не составляется, и дверь отвечает 422 про предмет
+       * ВСЕМ, кто заявку читает: сторона не спрашивается, потому что отвечать «не ваш ход» там, где
+       * хода нет ни у кого, отправило бы человека за ролью, которой не бывает. Область при этом
+       * держит прежнее: заявку чужого подрядчика не читает никто мимо назначения, и отказ по
+       * области приходит РАНЬШЕ отказа по предмету — иначе по ответу можно было бы узнать, что
+       * заявка чужая и что в ней стоит.
        */
-      const dto = await createRequest(ctx.customer.auth, ctx.objectAId, 'Две двери согласования');
-      /*
-       * СОСТАВ СМЕШАННЫЙ — свой сотрудник ПЛЮС подрядчик (Р8 плана
-       * `docs/office-equipment-card-and-list-cleanup-plan.md`), и подрядчик здесь не декорация.
-       * После Р5 объём работ бывает только у заявки с назначенным контрагентом: у чисто
-       * внутренней все четыре двери сметного круга отвечают 422, и случай доказывал бы отказ по
-       * предмету вместо двух дверей согласования. Ход при этом остаётся ходом ПОИМЁННОГО
-       * исполнителя — он и предъявляет, и подписывает второй дверью, — а работа подрядчика
-       * оплачивается независимо от того, помогал ли ему свой сисадмин.
-       */
+      const dto = await createRequest(
+        ctx.customer.auth,
+        ctx.objectAId,
+        'Двери согласования закрыты',
+      );
       await assign(dto.id, {
         userIds: [ctx.executor.id],
         serviceCounterpartyId: ctx.counterpartyAId,
       });
-      /*
-       * ВЕРСИЯ ПЕРЕЧИТЫВАЕТСЯ ПЕРЕД КАЖДЫМ ХОДОМ. Ревизию заявки поднимает не только сам ход:
-       * назначение состава — тоже запись, и версия, взятая из ответа на заведение, устаревает уже
-       * на нём. Сверка `version` отвечает на это 409, и случай доказывал бы оптимистичную
-       * блокировку вместо двух дверей согласования — причём доказывал бы её зелёным первым
-       * запросом и красным вторым, то есть в самом неудобном для чтения виде.
-       */
       const started = await inject(
         'PATCH',
         `/api/v1/service-requests/${dto.id}/start`,
@@ -1171,27 +1163,8 @@ describe.skipIf(!DB_URL)('заявки на обслуживание: облас
         { version: await versionOf(dto.id) },
       );
       expect(started.statusCode, started.body).toBe(200);
-      /*
-       * The estimate is written and submitted by its author, the assigned contractor
-       * (workflow-fixes plan Р6): the named own employee works on the request but does not write
-       * the contractor's offer. Approval is untouched by Р6 — the second door below is still his.
-       */
-      const put = await inject(
-        'PUT',
-        `/api/v1/service-requests/${dto.id}/estimate`,
-        ctx.serviceA.auth,
-        { items: ESTIMATE_ITEMS, version: await versionOf(dto.id) },
-      );
-      expect(put.statusCode, put.body).toBe(200);
-      const submitted = await inject(
-        'PATCH',
-        `/api/v1/service-requests/${dto.id}/estimate/submit`,
-        ctx.serviceA.auth,
-        { version: await versionOf(dto.id) },
-      );
-      expect(submitted.statusCode, submitted.body).toBe(200);
 
-      // Оператор чужого подрядчика — мимо области.
+      // Оператор чужого подрядчика — мимо области, и отказ по области первый.
       const foreignService = await inject(
         'PATCH',
         `/api/v1/service-requests/${dto.id}/estimate/approval`,
@@ -1200,37 +1173,30 @@ describe.skipIf(!DB_URL)('заявки на обслуживание: облас
       );
       expect(foreignService.statusCode, foreignService.body).toBe(403);
 
-      // Дверь первая: «Ведение» своим правом.
-      const byOperator = await inject(
-        'PATCH',
-        `/api/v1/service-requests/${dto.id}/estimate/approval`,
-        ctx.operator.auth,
-        { approved: true, version: await versionOf(dto.id) },
-      );
-      expect(byOperator.statusCode, byOperator.body).toBe(200);
+      // Обе прежние стороны согласования получают один и тот же 422 про предмет.
+      for (const [who, user] of [
+        ['«Ведение»', ctx.operator],
+        ['поимённый исполнитель', ctx.executor],
+      ] as const) {
+        const res = await inject(
+          'PATCH',
+          `/api/v1/service-requests/${dto.id}/estimate/approval`,
+          user.auth,
+          { approved: true, version: await versionOf(dto.id) },
+        );
+        expect(res.statusCode, `${who}: ${res.body}`).toBe(422);
+        expect(messageOf(res), who).toContain('больше не составляют');
+      }
 
-      // Дверь вторая: поимённый исполнитель без `approveEstimate` — на новой ревизии.
-      const reopened = await inject(
-        'PATCH',
-        `/api/v1/service-requests/${dto.id}/estimate/reopen`,
-        ctx.serviceA.auth,
-        { reason: 'пересчитываем состав', version: await versionOf(dto.id) },
-      );
-      expect(reopened.statusCode, reopened.body).toBe(200);
-      const resubmitted = await inject(
-        'PATCH',
-        `/api/v1/service-requests/${dto.id}/estimate/submit`,
-        ctx.serviceA.auth,
-        { version: await versionOf(dto.id) },
-      );
-      expect(resubmitted.statusCode, resubmitted.body).toBe(200);
-      const byExecutor = await inject(
+      // Назначенный подрядчик согласования не держит и раньше: страж ручки отвечает ему 403 до
+      // всякого чтения заявки, и это та же граница, что была, а не новая.
+      const byService = await inject(
         'PATCH',
         `/api/v1/service-requests/${dto.id}/estimate/approval`,
-        ctx.executor.auth,
+        ctx.serviceA.auth,
         { approved: true, version: await versionOf(dto.id) },
       );
-      expect(byExecutor.statusCode, byExecutor.body).toBe(200);
+      expect(byService.statusCode, byService.body).toBe(403);
     });
 
     it('§6.10 снятие компании с заявки закрывает и чтение, и документы, и рассылку', async () => {

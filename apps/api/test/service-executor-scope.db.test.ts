@@ -884,12 +884,13 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
           .statusCode,
       ).toBe(403);
 
-      // Файл подшивает подрядчик A, а подрядчик B получает на прямую ссылку 404: 403 подтвердил бы
-      // ему, что файл с таким id существует.
+      // Файл подшивает администратор (подрядчик в заявку не загружает — ADR 0257, section 2), а
+      // подрядчик B получает на прямую ссылку 404: 403 подтвердил бы ему, что файл с таким id
+      // существует.
       const fileRow = await ctx.db.execute<{ id: string }>(sql`
         INSERT INTO files (bucket, object_key, filename, content_type, size, status, uploaded_by)
         VALUES ('test', ${`ses/${RUN}/${randomUUID()}`}, 'akt.pdf', 'application/pdf', 2048,
-                'pending', ${ctx.serviceA.id})
+                'pending', ${ctx.admin.id})
         RETURNING id`);
       const fileId = fileRow.rows[0]!.id;
       // Акт не прикладывают к «Новой» — заявку сперва берут в работу. Ход делает сам подрядчик:
@@ -904,15 +905,10 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
         },
       );
       expect(started.statusCode, started.body).toBe(200);
-      const attached = await inject(
-        'POST',
-        `${REQUESTS}/${fx.contractor}/files`,
-        ctx.serviceA.auth,
-        {
-          fileIds: [fileId],
-          kind: 'act',
-        },
-      );
+      const attached = await inject('POST', `${REQUESTS}/${fx.contractor}/files`, ctx.admin.auth, {
+        fileIds: [fileId],
+        kind: 'act',
+      });
       expect(attached.statusCode, attached.body).toBe(200);
 
       const denied = await inject('GET', `/api/v1/files/${fileId}/download`, ctx.serviceB.auth);

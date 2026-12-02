@@ -37,6 +37,7 @@ import {
   isServiceFileKindVisible,
   serviceRequestChangeLabels,
   type ServiceRequestFileDto,
+  serviceEstimatePending,
   serviceRequestHasEffectivePendingEstimate,
   serviceRequestKindLabels,
   serviceRequestListQuerySchema,
@@ -964,32 +965,25 @@ describe('документы заявки', () => {
   });
 
   /**
-   * Кому документ обязателен (Н8, В7): планка стоит **только внешнему сервису** — за его работу
-   * платят, и бумага основание платежа. Свой сисадмин и замена картриджа закрываются без неё.
-   *
-   * Вид в условии не лишний, хотя заявка на расходники сервису сегодня не назначается: правило,
-   * опирающееся на одного исполнителя, начнёт требовать акт в тот день, когда картриджи повезёт
-   * подрядчик. Проверяются поэтому все четыре сочетания, а не одно рабочее.
+   * Закрывающий документ не обязателен никому (ADR 0257, section 2). До этой волны планка стояла
+   * внешнему сервису (Н8, В7): за его работу платят, и бумага — основание платежа. Подрядчик больше
+   * не работает в портале, и планка снята целиком — для всех четырёх сочетаний вида и исполнителя,
+   * а не для одного, чтобы ни один из них не вернул обязательство молча.
    */
-  it('документ обязателен сервисному ремонту — и больше никому', () => {
-    const repairByService = { kind: 'repair', serviceCounterpartyId: UUID } as const;
-    expect(serviceRequestNeedsClosingDocument(repairByService)).toBe(true);
-    // Инхаус-ремонт: исполнитель свой, платить по акту некому.
-    expect(
-      serviceRequestNeedsClosingDocument({ kind: 'repair', serviceCounterpartyId: null }),
-    ).toBe(false);
-    // Расходники: ни у своего, ни у подрядчика бумаги не требуют — везли картридж, а не ремонт.
-    expect(
-      serviceRequestNeedsClosingDocument({ kind: 'consumable', serviceCounterpartyId: UUID }),
-    ).toBe(false);
-    expect(
-      serviceRequestNeedsClosingDocument({ kind: 'consumable', serviceCounterpartyId: null }),
-    ).toBe(false);
+  it('закрывающий документ не обязателен никому', () => {
+    for (const kind of ['repair', 'consumable'] as const) {
+      for (const serviceCounterpartyId of [UUID, null]) {
+        expect(
+          serviceRequestNeedsClosingDocument({ kind, serviceCounterpartyId }),
+          `${kind}/${serviceCounterpartyId ?? 'свой'}`,
+        ).toBe(false);
+      }
+    }
     // Два вида и обе подписи — на случай, если словарь видов начнёт расти молча.
     expect(Object.keys(serviceRequestKindLabels).sort()).toEqual(['consumable', 'repair']);
   });
 
-  it('the document override belongs to the office-equipment operator, not the contractor or requester', () => {
+  it('the compatibility override of old tabs belongs to the office-equipment operator, not the contractor or requester', () => {
     const repair = { kind: 'repair', serviceCounterpartyId: UUID } as const;
     const status = () => true;
     expect(canForceCompleteServiceWithoutDocument(repair, { role: 'admin' }, status)).toBe(true);
@@ -1014,34 +1008,24 @@ describe('документы заявки', () => {
   });
 
   /**
-   * КОМУ НУЖЕН ОБЪЁМ РАБОТ (Р4 плана `office-equipment-card-and-list-cleanup-plan.md`) — та же пара
-   * признаков, что у закрывающего документа, и это не совпадение: обе бумаги про деньги, а за
-   * работу своего сотрудника не платят (просьба заказчика 08.09.2026, п. 2).
+   * ОБЪЁМ РАБОТ НЕ НУЖЕН НИКОМУ (ADR 0257, section 2): функция — один выключатель всего сметного
+   * круга и всегда отвечает «нет». Проверяются все четыре сочетания вида и исполнителя, а не одно
+   * рабочее: подрядчик с объёмом работ был единственным «да», и ровно оно ушло.
    *
-   * Проверяются все четыре сочетания, а не одно рабочее, — и рядом с ответами закрывающего
-   * документа: пара обязана совпадать, и разойдись она, у заявки появился бы этап, по которому нет
-   * бумаги, либо бумага, под которой нет этапа.
+   * Рядом — парная планка закрывающего документа: обе бумаги были про деньги подрядчика и ушли
+   * вместе, поэтому ответы обязаны совпадать и дальше. Разойдись они, у заявки появился бы этап, по
+   * которому нет бумаги, либо бумага, под которой нет этапа.
    */
-  it('объём работ нужен только ремонту подрядчика — как и закрывающий документ', () => {
-    expect(serviceRequestNeedsEstimate({ kind: 'repair', serviceCounterpartyId: UUID })).toBe(true);
-    // Внутренний ремонт: исполнитель свой, стоимость не фиксируется вовсе.
-    expect(serviceRequestNeedsEstimate({ kind: 'repair', serviceCounterpartyId: null })).toBe(
-      false,
-    );
-    // Расходники: предмет заявки — номенклатура, объёма работ у них не бывает ни у кого.
-    expect(serviceRequestNeedsEstimate({ kind: 'consumable', serviceCounterpartyId: UUID })).toBe(
-      false,
-    );
-    expect(serviceRequestNeedsEstimate({ kind: 'consumable', serviceCounterpartyId: null })).toBe(
-      false,
-    );
-    // Ответы совпадают с планкой закрывающего документа во всех четырёх случаях.
+  it('объём работ не нужен никому — как и закрывающий документ', () => {
     for (const kind of ['repair', 'consumable'] as const) {
       for (const serviceCounterpartyId of [UUID, null]) {
         expect(
           serviceRequestNeedsEstimate({ kind, serviceCounterpartyId }),
           `${kind}/${serviceCounterpartyId ?? 'свой'}`,
-        ).toBe(serviceRequestNeedsClosingDocument({ kind, serviceCounterpartyId }));
+        ).toBe(false);
+        expect(serviceRequestNeedsEstimate({ kind, serviceCounterpartyId })).toBe(
+          serviceRequestNeedsClosingDocument({ kind, serviceCounterpartyId }),
+        );
       }
     }
   });
@@ -1055,14 +1039,15 @@ describe('документы заявки', () => {
    * Сырой `serviceEstimatePending` при этом остаётся собой: историю мы не переписываем, а лишь
    * перестаём считать её рабочим ожиданием.
    */
-  it('историческое предъявление внутренней заявки действующим ожиданием не является', () => {
-    const historic = { kind: 'repair', serviceCounterpartyId: null, estimatePendingRevision: 2 };
-    expect(serviceRequestHasEffectivePendingEstimate(historic)).toBe(false);
-    // У подрядчика та же колонка означает ровно то, что означала.
+  it('сохранённое предъявление действующим ожиданием не является ни у кого', () => {
+    // С ADR 0257 «действующего» ожидания не бывает вовсе: заявка, ждавшая подписи в момент выката,
+    // разблокируется без миграции данных, а сырая колонка остаётся историей.
+    const stored = { kind: 'repair', serviceCounterpartyId: null, estimatePendingRevision: 2 };
+    expect(serviceEstimatePending(stored)).toBe(true);
+    expect(serviceRequestHasEffectivePendingEstimate(stored)).toBe(false);
     expect(
-      serviceRequestHasEffectivePendingEstimate({ ...historic, serviceCounterpartyId: UUID }),
-    ).toBe(true);
-    // Погашенное предъявление не действует ни у кого — вторая половина конъюнкции на месте.
+      serviceRequestHasEffectivePendingEstimate({ ...stored, serviceCounterpartyId: UUID }),
+    ).toBe(false);
     expect(
       serviceRequestHasEffectivePendingEstimate({
         kind: 'repair',
@@ -1070,7 +1055,6 @@ describe('документы заявки', () => {
         estimatePendingRevision: null,
       }),
     ).toBe(false);
-    // Расходники отвечают «нет» при любом исполнителе и любой колонке.
     expect(
       serviceRequestHasEffectivePendingEstimate({
         kind: 'consumable',
@@ -1089,7 +1073,7 @@ describe('документы заявки', () => {
    * внутренние заявки объём работ проходили, и спрятать бумагу значило бы стереть основание
    * принятого решения (тот же довод, что у исторической вкладки в Р7).
    */
-  it('«Объём работ» подшивают только там, где он положен, а прочитать могут и в истории', () => {
+  it('«Объём работ» не подшивают никому, а прочитать могут и в истории', () => {
     const EXECUTOR: AccessSubject = {
       role: 'shtab',
       grantPermissions: ['serviceRequests.execute', 'serviceRequests.files'],
@@ -1110,6 +1094,8 @@ describe('документы заявки', () => {
     expect(canAttachServiceFile('estimate', 'in_work', 'finance', EXECUTOR, NAMED, byService)).toBe(
       false,
     );
+    // ADR 0257, section 2: not even the contractor attaches an estimate any more — the kind is
+    // retired with the estimate (the pair answers «нет» for every request).
     expect(
       canAttachServiceFile(
         'estimate',
@@ -1119,7 +1105,7 @@ describe('документы заявки', () => {
         BY_COUNTERPARTY,
         byService,
       ),
-    ).toBe(true);
+    ).toBe(false);
     expect(canAttachServiceFile('estimate', 'in_work', 'finance', EXECUTOR, NAMED, internal)).toBe(
       false,
     );
@@ -1133,7 +1119,7 @@ describe('документы заявки', () => {
     // Форма подшивки — производный перечень, и вид уходит из неё вместе с правилом.
     expect(
       attachableServiceFileKinds('in_work', 'finance', CONTRACTOR, BY_COUNTERPARTY, byService),
-    ).toContain('estimate');
+    ).not.toContain('estimate');
     expect(
       attachableServiceFileKinds('in_work', 'finance', EXECUTOR, NAMED, byService),
     ).not.toContain('estimate');

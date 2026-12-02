@@ -589,17 +589,14 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
      * `service-request-flow.db.test.ts`.
      */
     expect(estimate.statusCode, estimate.body).toBe(422);
-    expect((estimate.json() as { message: string }).message).toContain(
-      'объём работ по ней не составляют',
-    );
+    expect((estimate.json() as { message: string }).message).toContain('больше не составляют');
 
     /*
-     * THE SIDE REFUSAL OF THE SAME DOOR, where the subject check passes: a request that DOES need an
-     * estimate (a service company is assigned). The same unassigned holder of the executor set is
-     * not its author, and gets the 403 about the side — the request is visible to him (site staff),
-     * the refusal is about the person. Without this case the 422 above would be the only answer the
-     * test could ever see from the door, and a regression that dropped the side check altogether
-     * would pass. The status check comes after the side, so the request may stay «Новая».
+     * Since ADR 0257 (section 2) the same 422 answers on a request that has a service company too:
+     * the subject check never passes, so the «side refusal» of this door (403, «его составляет
+     * назначенная сервисная компания») is unreachable and no longer asked. The control that the
+     * 422 is not the only answer the stray holder could ever see now lies in the other doors of
+     * this case: the start (403 above) and the completion (403 below).
      */
     const contractor = await ctx.newRequest('t7-contractor');
     const assignedToService = await inject(
@@ -619,10 +616,7 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
       ctx.executor.auth,
       { items: ESTIMATE_ITEMS, version: await version(contractor.id) },
     );
-    expect(foreignEstimate.statusCode, foreignEstimate.body).toBe(403);
-    expect((foreignEstimate.json() as { message: string }).message).toContain(
-      'его составляет назначенная сервисная компания',
-    );
+    expect(foreignEstimate.statusCode, foreignEstimate.body).toBe(422);
 
     const complete = await inject(
       'PATCH',

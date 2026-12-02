@@ -473,64 +473,44 @@ async function driveTo(id: string, target: ServiceRequestStatus): Promise<void> 
   });
   expect(started.statusCode, started.body).toBe(200);
 
-  const put = await inject('PUT', `/api/v1/service-requests/${id}/estimate`, ctx.service.auth, {
-    items: [
-      {
-        kind: 'service',
-        name: 'Чистка узла подачи',
-        quantity: 1,
-        unitPrice: 1000,
-        warrantyMonths: 3,
-      },
-    ],
-    version: started.json().version,
-  });
-  expect(put.statusCode, put.body).toBe(200);
-  const submitted = await inject(
-    'PATCH',
-    `/api/v1/service-requests/${id}/estimate/submit`,
-    ctx.service.auth,
-    { version: put.json().version },
-  );
-  expect(submitted.statusCode, submitted.body).toBe(200);
-
-  // Подпись одна (Р10): виза ИТ упразднена, порядка двух подписей больше нет. Согласие статуса не
-  // меняет — заявка как стояла в «В работе», так и стоит, — и гасит предъявление.
-  const approved = await inject(
-    'PATCH',
-    `/api/v1/service-requests/${id}/estimate/approval`,
-    ctx.operator.auth,
-    { approved: true, version: await version(id) },
-  );
-  expect(approved.statusCode, approved.body).toBe(200);
+  // The estimate is not written by the doors any more (ADR 0257, section 2: they answer 422), but
+  // requests of the previous releases carry one, and the scenarios below read exactly that state:
+  // an approved estimate with a promised warranty. It is written the way the old doors left it.
+  await seedEstimate(id, [
+    {
+      kind: 'service',
+      name: 'Чистка узла подачи',
+      quantity: 1,
+      unitPrice: 1000,
+      warrantyMonths: 3,
+    },
+  ]);
   if (target === 'in_work') return;
-
-  // Планка закрывающего документа переехала на «Решена» (Н8): заявку, назначенную сервису, без
-  // бумаги туда не пускают, и помощник обязан её подшить — иначе он собирал бы состояние, которого
-  // в новом цикле не бывает.
-  await attachClosingDocument(id);
 
   const before = await card(id);
   const completed = await inject(
     'PATCH',
     `/api/v1/service-requests/${id}/complete`,
     ctx.service.auth,
-    {
-      completedOn: TODAY,
-      items: before.items.map((item) => ({ id: item.id, performed: true })),
-      version: before.version,
-    },
+    { completedOn: TODAY, items: [], version: before.version },
   );
   expect(completed.statusCode, completed.body).toBe(200);
+  // What the old completion wrote on the rows — the fact and the warranty date — as the same
+  // state: the plain completion writes neither.
+  await seedFacts(id, [{ name: 'Чистка узла подачи', performed: true }]);
   if (target === 'done') return;
 
   throw new Error(`Статус «${target}» этим помощником не собирается`);
 }
 
-/** Акт исполнителя: с ним заявка сервиса и уходит в «Решена» (Н8). */
+/**
+ * Акт, подшитый «Ведением»: подрядчик в заявку не загружает (ADR 0257, section 2), а документ,
+ * пришедший по почте, кладёт тот, кто ведёт заявку. С актом или без него заявка уходит в «Решена»
+ * одинаково — помощник нужен тестам, которые читают сам документ.
+ */
 async function attachClosingDocument(id: string, kind = 'act'): Promise<string> {
-  const fileId = await uploadedFile(ctx.service.id, `${kind}-${randomUUID()}.pdf`);
-  const res = await inject('POST', `/api/v1/service-requests/${id}/files`, ctx.service.auth, {
+  const fileId = await uploadedFile(ctx.operator.id, `${kind}-${randomUUID()}.pdf`);
+  const res = await inject('POST', `/api/v1/service-requests/${id}/files`, ctx.operator.auth, {
     fileIds: [fileId],
     kind,
   });
@@ -538,21 +518,14 @@ async function attachClosingDocument(id: string, kind = 'act'): Promise<string> 
   return fileId;
 }
 
-/** Закрытие работ по всей смете: исполнитель предъявляет то, что и было согласовано. */
+/** Закрытие работ исполнителем: дата и слово, без строк (ADR 0257, section 2). */
 async function completeWork(id: string) {
   const before = await card(id);
   return inject('PATCH', `/api/v1/service-requests/${id}/complete`, ctx.service.auth, {
     completedOn: TODAY,
-    items: before.items.map((item) => ({ id: item.id, performed: true })),
+    items: [],
     version: before.version,
   });
-}
-
-/** Закрывающий документ, подшитый помощником: снимать его будут по этому же id. */
-async function closingFileId(id: string): Promise<string> {
-  const file = (await card(id)).files.find((f) => f.kind === 'act');
-  if (!file) throw new Error('У заявки нет подшитого акта');
-  return file.id;
 }
 
 /** A unit of its own for each helper request, so one scenario's requests never show up in another's. */
@@ -595,62 +568,116 @@ async function assignedRequest(description: string): Promise<ServiceRequestDto> 
   expect(assigned.statusCode, assigned.body).toBe(200);
   const after = (assigned.json() as { request: ServiceRequestDto }).request;
   expect(after.status).toBe('new');
-  expect(after.waitingOn).toBe('service');
+  // The contractor does not work in the portal (ADR 0257, section 2): a request assigned to him
+  // waits for «Ведение», which takes it into work by hand.
+  expect(after.waitingOn).toBe('operator');
   return after;
 }
 
+interface SeedItem {
+  kind: 'part' | 'service';
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  warrantyMonths?: number;
+}
+
 /**
- * Предъявить объём работ заново по заявке в «В работе»: снять то, что мешает (подпись либо своё
- * же висящее предъявление), заменить состав и предъявить. Одним помощником, потому что после Р9
- * замков стало два и оба открываются одним ключом — «вернуть объём работ в правку».
+ * Объём работ, записанный так, как его оставили двери прежних выпусков (ADR 0257, section 2: они
+ * больше не пишут — отвечают 422): строки, ревизия, итог и снимок согласования «Ведением» либо
+ * висящее предъявление. Состояние бывает у заявок, заведённых до выката, и сценарии ниже читают
+ * ровно его — гарантии по строкам, возврат на доработку, переназначение. Прямым SQL, потому что
+ * ручек, которые его пишут, больше нет.
  *
- * Статуса ни один из трёх шагов не меняет (Р8): всё это время заявка стоит в «В работе», а
- * ожидание подписи открывает и гасит колонка `estimate_pending_revision`.
+ * Ревизия одна и поднята до `revision`: нумерация старых заявок шла по числу предъявлений, и тесты,
+ * проверяющие «ревизия сохраняется», читают именно число, а не историю.
  */
-async function submitEstimate(
+async function seedEstimate(
   id: string,
-  items: Record<string, unknown>[] = [
-    { kind: 'service', name: 'Замена ролика', quantity: 1, unitPrice: 1200, warrantyMonths: 3 },
-  ],
-): Promise<ServiceRequestDto> {
-  const before = await card(id);
-  if (before.estimatePendingRevision !== null || before.approval !== null) {
-    const reopened = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${id}/estimate/reopen`,
-      ctx.service.auth,
-      { reason: 'Пересчитываем состав', version: before.version },
-    );
-    expect(reopened.statusCode, reopened.body).toBe(200);
+  items: SeedItem[],
+  options: { revision?: number; pending?: boolean } = {},
+): Promise<void> {
+  const revision = options.revision ?? 1;
+  const total = items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+  let order = 0;
+  for (const item of items) {
+    order += 1;
+    await ctx.db.execute(sql`
+      INSERT INTO service_request_items (request_id, kind, name, quantity, unit_price,
+                                         warranty_months, sort_order)
+      VALUES (${id}, ${item.kind}, ${item.name}, ${item.quantity}, ${item.unitPrice},
+              ${item.warrantyMonths ?? null}, ${order * 100})`);
   }
-  const put = await inject('PUT', `/api/v1/service-requests/${id}/estimate`, ctx.service.auth, {
-    items,
-    version: await version(id),
-  });
-  expect(put.statusCode, put.body).toBe(200);
-  const submitted = await inject(
-    'PATCH',
-    `/api/v1/service-requests/${id}/estimate/submit`,
-    ctx.service.auth,
-    { version: (put.json() as ServiceRequestDto).version },
-  );
-  expect(submitted.statusCode, submitted.body).toBe(200);
-  const after = submitted.json() as ServiceRequestDto;
-  expect(after.status).toBe('in_work');
-  expect(after.estimatePendingRevision).toBe(after.estimateRevision);
-  expect(after.waitingOn).toBe('approval');
-  return after;
+  await ctx.db.execute(sql`
+    INSERT INTO service_request_estimate_revisions (request_id, revision, format, state,
+                                                    submitted_by, total_amount)
+    VALUES (${id}, ${revision}, 'items', 'active', ${ctx.service.id}, ${total.toFixed(2)})`);
+  if (options.pending) {
+    await ctx.db.execute(sql`
+      UPDATE service_requests
+         SET estimate_revision = ${revision}, estimated_total_amount = ${total.toFixed(2)},
+             estimate_submitted_at = now(), estimate_pending_revision = ${revision},
+             estimate_pending_source = 'submit'
+       WHERE id = ${id}`);
+  } else {
+    await ctx.db.execute(sql`
+      UPDATE service_requests
+         SET estimate_revision = ${revision}, estimated_total_amount = ${total.toFixed(2)},
+             estimate_submitted_at = now(), approved_estimate_revision = ${revision},
+             estimate_approved_at = now(), estimate_approved_by = ${ctx.operator.id},
+             estimate_approval_source = 'human'
+       WHERE id = ${id}`);
+  }
+}
+
+interface SeedFact {
+  name: string;
+  performed: boolean;
+  actualQuantity?: number;
+  /** Дата гарантии из талона; без неё — «сегодня плюс обещанные месяцы». */
+  warrantyUntil?: string;
+}
+
+/**
+ * Факт по строкам, как его писало закрытие работ прежних выпусков: отметка выполнения, фактическое
+ * количество и дата гарантии. Закрытие теперь строк не пишет, а читают этот факт реестр гарантий,
+ * обращения по гарантии и возврат на доработку, — поэтому он ставится прямым SQL после закрытия.
+ * Дата из талона помечается введённой руками; расчётная — «дата выполнения + месяцы» календарём.
+ */
+async function seedFacts(id: string, facts: SeedFact[]): Promise<void> {
+  for (const fact of facts) {
+    const row = await ctx.db.execute<{ warranty_months: number | null }>(sql`
+      SELECT warranty_months FROM service_request_items
+       WHERE request_id = ${id} AND name = ${fact.name}`);
+    const months = row.rows[0]?.warranty_months ?? null;
+    const until = !fact.performed
+      ? null
+      : (fact.warrantyUntil ?? (months ? plusMonths(TODAY, months) : null));
+    await ctx.db.execute(sql`
+      UPDATE service_request_items
+         SET performed = ${fact.performed},
+             actual_quantity = ${fact.performed ? (fact.actualQuantity ?? null) : null},
+             warranty_until = ${until},
+             warranty_until_manual = ${fact.performed && fact.warrantyUntil !== undefined}
+       WHERE request_id = ${id} AND name = ${fact.name}`);
+  }
 }
 
 /**
  * Заявка с **предъявленным и непогашенным объёмом работ** — то, что прежде звалось «Смета на
  * согласовании». Статуса у состояния нет (Р1): заявка стоит в «В работе», а ожидание подписи
- * держит колонка `estimate_pending_revision` (Р2).
+ * держит колонка `estimate_pending_revision` (Р2). Таких заявок новых не бывает (ADR 0257), и
+ * состояние собирается SQL: оно живёт в базе у заявок, ждавших подписи в день выката.
  */
 async function pendingEstimateRequest(description: string): Promise<ServiceRequestDto> {
   const dto = await createRequest(ctx.customer.auth, await freshUnit(), description);
-  await driveTo(dto.id, 'in_work');
-  return submitEstimate(dto.id);
+  await toInWork(dto.id);
+  await seedEstimate(
+    dto.id,
+    [{ kind: 'service', name: 'Замена ролика', quantity: 1, unitPrice: 1200, warrantyMonths: 3 }],
+    { pending: true },
+  );
+  return card(dto.id);
 }
 
 /** Заморозка: причина обязательна (Р107), а куда вернуть — сервер берёт из самой заявки (Р104). */
@@ -679,8 +706,8 @@ async function attach(
   id: string,
   kind: string,
   filename: string,
-  auth: Auth = ctx.service.auth,
-  userId: string = ctx.service.id,
+  auth: Auth = ctx.operator.auth,
+  userId: string = ctx.operator.id,
 ) {
   const fileId = await uploadedFile(userId, filename);
   const res = await inject('POST', `/api/v1/service-requests/${id}/files`, auth, {
@@ -696,8 +723,6 @@ async function waitingCount(auth: Auth): Promise<number> {
   expect(res.statusCode, res.body).toBe(200);
   return res.json().count as number;
 }
-
-const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Ответ ручки: тот же тип, что отдаёт `inject`, — нужен помощнику гонки под именем. */
 type Injected = Awaited<ReturnType<typeof inject>>;
@@ -1212,116 +1237,6 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
   // оператор подрядчика исключён из согласующих явно (Р3), и это отдельный случай.
 
   /**
-   * «Не согласовано» — второй исход единственной оставшейся подписи (Р8, В1), и спрашивает он
-   * теперь ТРИ вещи вместо одной. Причина отвечает, почему объём не согласован, и уходит
-   * комментарием перехода в историю; решение («что делаем вместо») остаётся полем заявки, потому
-   * что с него начинается разбор отклонённой через месяц; галочка замены стала ответом человека, а
-   * не выводом ручки — прежде отказ ИТ означал «не чинить, значит менять», и флаг проставлялся сам.
-   *
-   * Проверяются все три и жизненный цикл решения: `CHECK` в базе держит его только у отменённой,
-   * а откат «Отменена → Новая» обязан снять обе пометки разом — не сними он решение, откат упёрся
-   * бы в `service_requests_rejection_resolution_check` ошибкой БД (Р12).
-   */
-  it('«не согласовано» закрывает заявку причиной, решением и пометкой замены — и все три обязательны', async () => {
-    const dto = await createRequest(
-      ctx.customer.auth,
-      ctx.choicePrinter.id,
-      'Хочу второй монитор к рабочему месту',
-    );
-    // Решают «чинить за эти деньги или менять аппарат», и без предъявленного объёма работ у
-    // решения нет предмета: согласование требует непогашенного предъявления (Р11).
-    await driveTo(dto.id, 'in_work');
-    const submitted = await submitEstimate(dto.id);
-    expect(submitted.estimatePendingRevision).toBe(submitted.estimateRevision);
-    expect(submitted.estimatePendingSource).toBe('submit');
-
-    const silent = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${dto.id}/estimate/approval`,
-      ctx.operator.auth,
-      { approved: false, version: await version(dto.id) },
-    );
-    // Оба текста обязательны схемой: «не согласовано» без объяснения заказчик прочитает как
-    // молчание, а без решения спор по заявке через месяц начинается с нуля (Р12).
-    expect(silent.statusCode, silent.body).toBe(400);
-    const fields = (silent.json() as { fields?: Record<string, string> }).fields ?? {};
-    expect(Object.keys(fields).sort()).toEqual(['reason', 'resolution']);
-
-    const rejected = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${dto.id}/estimate/approval`,
-      ctx.operator.auth,
-      {
-        approved: false,
-        reason: 'Ремонт дороже нового аппарата',
-        resolution: 'Меняем аппарат, заявка на закупку заведена',
-        replacementRecommended: true,
-        version: await version(dto.id),
-      },
-    );
-    expect(rejected.statusCode, rejected.body).toBe(200);
-    // Своего терминального статуса у отказа нет (Р53): заявка закрыта тем же «Отменена», а
-    // отличают его событие истории, решение и пометка «рекомендована замена» (В21).
-    const after = rejected.json() as ServiceRequestDto;
-    expect(after.status).toBe('cancelled');
-    expect(after.replacementRecommended).toBe(true);
-    expect(after.rejectionResolution).toBe('Меняем аппарат, заявка на закупку заведена');
-    // Ответ получен — предъявление погашено: иначе отменённая заявка осталась бы в очереди подписи.
-    expect(after.estimatePendingRevision).toBeNull();
-    // The origin leaves with the wait: the two columns are one pair in the database.
-    expect(after.estimatePendingSource).toBeNull();
-    expect(after.waitingOn).toBe('nobody');
-
-    // Возврат отменённой в «Новую» снимает ОБЕ пометки разом (флаг `rejection` матрицы сброса,
-    // Р12): они всегда живут и умирают вместе, а решение вдобавок держит `CHECK` — оставленное, оно
-    // уронило бы сам откат ошибкой БД.
-    const back = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${dto.id}/status`,
-      ctx.admin.auth,
-      {
-        status: 'new',
-        reason: 'Вернули по просьбе заказчика',
-        version: await version(dto.id, ctx.admin.auth),
-      },
-    );
-    expect(back.statusCode, back.body).toBe(200);
-    const returned = (back.json() as { request: ServiceRequestDto }).request;
-    expect(returned.replacementRecommended).toBe(false);
-    expect(returned.rejectionResolution).toBe('');
-    expect(returned.status).toBe('new');
-    const closed = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${dto.id}/status`,
-      ctx.admin.auth,
-      {
-        status: 'cancelled',
-        reason: 'Служебная заявка теста',
-        version: await version(dto.id, ctx.admin.auth),
-      },
-    );
-    expect(closed.statusCode, closed.body).toBe(200);
-
-    // Решение доходит до ленты элементом `changes`, а не полем рядом с `revision` (Р12): сборка
-    // истории читает только `metadata.changes`, и положенное иначе она молча пропустила бы.
-    const history = await inject(
-      'GET',
-      `/api/v1/service-requests/${dto.id}/history`,
-      ctx.itApprover.auth,
-    );
-    const events = history.json() as {
-      kind: string;
-      changes?: { field: string; to: string }[];
-    }[];
-    expect(events.map((e) => e.kind)).toContain('estimateRejected');
-    const rejection = events.find((e) => e.kind === 'estimateRejected')!;
-    expect(rejection.changes?.map((c) => c.field)).toContain('rejectionResolution');
-    expect(rejection.changes?.find((c) => c.field === 'rejectionResolution')?.to).toBe(
-      'Меняем аппарат, заявка на закупку заведена',
-    );
-  });
-
-  /**
    * The reset matrix is the last writer of the wait. A plain cancellation keeps the wait and its
    * origin — the matrix of `→ cancelled` clears the contractor and the signature, not the estimate,
    * so neither column is touched — and the return to «Новая» erases the estimate together with both.
@@ -1334,8 +1249,15 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
       ctx.choicePrinter.id,
       'Мнёт бумагу на выходе',
     );
-    await driveTo(dto.id, 'in_work');
-    const submitted = await submitEstimate(dto.id);
+    // A wait for a signature is the state of a request of the previous releases (ADR 0257, section
+    // 2): the doors that opened it are closed, the reset matrix that clears it is not.
+    await toInWork(dto.id);
+    await seedEstimate(
+      dto.id,
+      [{ kind: 'service', name: 'Замена ролика', quantity: 1, unitPrice: 1200, warrantyMonths: 3 }],
+      { pending: true },
+    );
+    const submitted = await card(dto.id);
     expect(submitted.estimatePendingSource).toBe('submit');
 
     const cancelled = await inject(
@@ -1433,7 +1355,9 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
      * того, кто возьмётся (`serviceRequestWaitingOn`, таблица Р2).
      */
     expect(dto.status).toBe('new');
-    expect(dto.waitingOn).toBe('service');
+    // Подрядчик в портале не работает (ADR 0257, section 2): «Новую» с ним ждёт «Ведение», а не
+    // «исполнитель» — до `/start` руками оператора.
+    expect(dto.waitingOn).toBe('operator');
     expect(dto.service?.id).toBe(ctx.serviceCounterpartyId);
 
     // Событие в ленте всё равно есть: строка истории кладётся `from = to`, иначе «у заявки
@@ -1716,516 +1640,100 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
     expect(after.version).toBe(at);
   });
 
-  // ── Шаг 4. Работа и смета ──
+  // ── Шаг 4. Работа и объём работ прежних выпусков ──
 
-  it('сервис наполняет смету по заявке, которую взяли в работу', async () => {
-    // There is no separate status «Диагностика» any more (Н2): whoever took the request stands in
-    // «В работе» and presents the estimate from there. Here «Ведение» took the request into work
-    // (the corridor case above, ADR 0257), and the contractor it is assigned to is left to lead the
-    // estimate; his own «принять в работу» is checked by the assignment case earlier in this file,
-    // on a request the operator did not touch.
+  /**
+   * ОБЪЁМА РАБОТ В ПОРТАЛЕ БОЛЬШЕ НЕ СОСТАВЛЯЮТ (ADR 0257, section 2), и этот шаг цепочки прежде был
+   * её длинной половиной: наполнить смету, предъявить, согласовать, вернуть в правку, предъявить
+   * ревизию 2 и согласовать снова. Все двери смет теперь отвечают 422 (их отказы держит
+   * `service-request-gates.db.test.ts`), а сценарий ниже читает то, что от смет осталось у заявок
+   * прежних выпусков: согласованную ревизию 2 с четырьмя строками и обещанными гарантиями. Она
+   * записывается прямым SQL — так, как её оставляли двери, — и дальше цепочка идёт по ней как шла:
+   * закрытие работ, возврат на доработку, приёмка, гарантии, обращения.
+   *
+   * Исполнитель по-прежнему «ведёт» заявку в портале ровно в одном смысле — закрывает работы, — а
+   * разговор «предъявил — согласовали» ушёл в письма.
+   */
+  it('заявка подрядчика несёт объём работ прежних выпусков: ревизия 2 согласована, статус прежний', async () => {
     const current = await card(state.main.id);
     expect(current.status).toBe('in_work');
-
-    const put = await inject(
-      'PUT',
-      `/api/v1/service-requests/${state.main.id}/estimate`,
-      ctx.service.auth,
-      {
-        items: [
-          { kind: 'part', name: 'Ролик подачи', quantity: 2, unitPrice: 1800, warrantyMonths: 6 },
-          {
-            kind: 'part',
-            name: 'Тормозная площадка',
-            quantity: 1,
-            unitPrice: 900,
-            warrantyMonths: 6,
-          },
-          {
-            kind: 'service',
-            name: 'Замена узла подачи',
-            quantity: 1,
-            unitPrice: 1500,
-            warrantyMonths: 3,
-          },
-        ],
-        version: current.version,
-      },
+    await seedEstimate(
+      state.main.id,
+      [
+        { kind: 'part', name: 'Ролик подачи', quantity: 2, unitPrice: 1800, warrantyMonths: 6 },
+        {
+          kind: 'part',
+          name: 'Тормозная площадка',
+          quantity: 1,
+          unitPrice: 900,
+          warrantyMonths: 6,
+        },
+        {
+          kind: 'service',
+          name: 'Замена узла подачи',
+          quantity: 1,
+          unitPrice: 1500,
+          warrantyMonths: 3,
+        },
+        { kind: 'part', name: 'Термоузел', quantity: 1, unitPrice: 4400, warrantyMonths: 12 },
+      ],
+      { revision: 2 },
     );
-    expect(put.statusCode, put.body).toBe(200);
-    const dto = put.json() as ServiceRequestDto;
+
+    const dto = await card(state.main.id);
+    expect(dto.status).toBe('in_work');
     // Сумму строки считает БД (`amount` — GENERATED): производная не может разойтись со слагаемыми.
     expect(itemNamed(dto, 'Ролик подачи').amount).toBe(3600);
     expect(itemNamed(dto, 'Тормозная площадка').amount).toBe(900);
     expect(itemNamed(dto, 'Замена узла подачи').amount).toBe(1500);
     // Факт до закрытия не заполнен вовсе: `null`, а не `false` — иначе план читался бы как факт.
-    expect(dto.items.map((i) => i.performed)).toEqual([null, null, null]);
-    // Предъявленной суммы пока нет: смета — черновик, и ревизия у неё нулевая.
-    expect(dto.estimatedTotalAmount).toBeNull();
-    expect(dto.estimateRevision).toBe(0);
-  });
-
-  it('правка сметы с чужой версией — 409: окно простояло, пока смету меняли (Р30)', async () => {
-    const stale = await version(state.main.id);
-    const first = await inject(
-      'PUT',
-      `/api/v1/service-requests/${state.main.id}/estimate`,
-      ctx.service.auth,
-      {
-        items: [
-          { kind: 'part', name: 'Ролик подачи', quantity: 2, unitPrice: 1800, warrantyMonths: 6 },
-          {
-            kind: 'part',
-            name: 'Тормозная площадка',
-            quantity: 1,
-            unitPrice: 900,
-            warrantyMonths: 6,
-          },
-          {
-            kind: 'service',
-            name: 'Замена узла подачи',
-            quantity: 1,
-            unitPrice: 1500,
-            warrantyMonths: 3,
-          },
-        ],
-        version: stale,
-      },
-    );
-    expect(first.statusCode, first.body).toBe(200);
-    expect(first.json().version).toBe(stale + 1);
-
-    // Второе окно с той же версией: правка уже прошла, и его данные относятся к прошлой смете.
-    const second = await inject(
-      'PUT',
-      `/api/v1/service-requests/${state.main.id}/estimate`,
-      ctx.service.auth,
-      { items: [{ kind: 'service', name: 'Чистка', quantity: 1, unitPrice: 500 }], version: stale },
-    );
-    expect(second.statusCode, second.body).toBe(409);
-    // Состав от отказавшей правки не пострадал: строки остались прежними.
-    expect((await card(state.main.id)).items).toHaveLength(3);
-  });
-
-  it('сервис предъявляет объём работ: ревизия 1, сумма зафиксирована, статус прежний', async () => {
-    const res = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.main.id}/estimate/submit`,
-      ctx.service.auth,
-      { version: await version(state.main.id) },
-    );
-    expect(res.statusCode, res.body).toBe(200);
-    const dto = res.json() as ServiceRequestDto;
-    /*
-     * Предъявление переходом быть перестало (Р8): «Смета на согласовании» означала не состояние
-     * заявки, а ожидание ответа на предъявленный счёт, — и заявка всё это время стоит в «В
-     * работе», ровно как просил заказчик. Само ожидание открывает своя колонка
-     * `estimate_pending_revision`, равная только что поднятой ревизии (`CHECK` в базе сторожит
-     * равенство), и очередь считается по ней.
-     */
-    expect(dto.status).toBe('in_work');
-    expect(dto.estimatePendingRevision).toBe(1);
-    expect(dto.estimatePendingSource).toBe('submit');
-    // Сторона `approval` — новая (Р3): согласующий не совпадает ни с одной старой, и оставь его
-    // очередь на `operator`, поимённый исполнитель не увидел бы заявку в «Ждут меня» вовсе.
-    expect(dto.waitingOn).toBe('approval');
-    expect(dto.estimateRevision).toBe(1);
-    // Снимок предъявленной суммы: по нему потом сверяется закрытие.
-    expect(dto.estimatedTotalAmount).toBe(6000);
-    expect(dto.estimateSubmittedAt).not.toBeNull();
-    expect(dto.approval).toBeNull();
-  });
-
-  it('предъявленный объём работ правке не подлежит, и предъявить его заново нельзя — 409 (Р9)', async () => {
-    /*
-     * **Два замка, а не один.** Прежде оба держал сам статус: из «Сметы на согласовании» и правка
-     * состава, и повторное предъявление были недоступны. Статус снят — и, не заведи мы замки
-     * заново, исполнитель менял бы цифры под висящей подписью либо поднимал ревизию, подменяя
-     * снимок суммы под уже открытым окном согласования.
-     *
-     * 409, а не 422: состав запер не сам исполнитель, а его предъявление, — и человеку нужно
-     * обновить окно либо вернуть объём в правку, а не исправить данные.
-     */
-    const edited = await inject(
-      'PUT',
-      `/api/v1/service-requests/${state.main.id}/estimate`,
-      ctx.service.auth,
-      {
-        items: [{ kind: 'part', name: 'Ролик подачи', quantity: 9, unitPrice: 1800 }],
-        version: await version(state.main.id),
-      },
-    );
-    expect(edited.statusCode, edited.body).toBe(409);
-    expect(edited.json().message).toContain('верните его в правку');
-
-    const again = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.main.id}/estimate/submit`,
-      ctx.service.auth,
-      { version: await version(state.main.id) },
-    );
-    expect(again.statusCode, again.body).toBe(409);
-    expect(again.json().message).toContain('уже предъявлен и ждёт ответа');
-
-    // Ни ревизия, ни снимок суммы от двух отказов не сдвинулись.
-    const after = await card(state.main.id);
-    expect(after.estimatedTotalAmount).toBe(6000);
-    expect(after.estimateRevision).toBe(1);
-    expect(after.estimatePendingRevision).toBe(1);
-  });
-
-  // ── Шаг 5. Согласование и вторая ревизия ──
-  //
-  // Порядок двух подписей («сперва ИТ, потом деньги») снят вместе с визой (Р10): подпись осталась
-  // одна, и вопрос «чинить или менять» задаёт себе тот же человек, что смотрит на объём работ.
-  // Проверять «до визы ИТ сумму не согласуют» и «ИТ визирует смету» больше не на чем — ручки нет.
-  //
-  // Переназначение под висящим предъявлением при этом по-прежнему запрещено, и запрет переехал из
-  // пустого коридора «Сметы на согласовании» в сам предикат (Р11) — свой случай ниже.
-
-  it('под висящим предъявлением заявку не переназначают — 422 (Р11)', async () => {
-    const res = await inject(
-      'PUT',
-      `/api/v1/service-requests/${state.main.id}/executors`,
-      ctx.operator.auth,
-      {
-        userIds: [ctx.namedExecutor.id],
-        serviceCounterpartyId: null,
-        reason: 'Забираем у подрядчика',
-        version: await version(state.main.id),
-      },
-    );
-    /*
-     * Правило сегодняшнее, а не новое: цифры предъявленного объёма принадлежат прежнему
-     * исполнителю, и переданная заявка оставила бы новому чужой счёт. Прежде его держал пустой
-     * `SERVICE_ASSIGNER_TRANSITIONS.estimate_review`; после слияния это же состояние зовётся «В
-     * работе» + предъявление, и не войди условие в предикат — запрет исчез бы вместе со статусом.
-     *
-     * 422, а не 403: право у распределяющего есть, и просить его не надо — надо дождаться ответа
-     * по объёму работ.
-     */
-    expect(res.statusCode, res.body).toBe(422);
-    expect(res.json().message).toContain('ждёт ответа');
-    expect((await card(state.main.id)).service?.id).toBe(ctx.serviceCounterpartyId);
-  });
-
-  it('оператор согласует объём работ: снимок «кто, когда, какая ревизия», статус прежний', async () => {
-    const res = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.main.id}/estimate/approval`,
-      ctx.operator.auth,
-      { approved: true, version: await version(state.main.id) },
-    );
-    expect(res.statusCode, res.body).toBe(200);
-    const dto = res.json() as ServiceRequestDto;
-    // «Согласовано» статуса не меняет вовсе (Р8): заявка как стояла в «В работе», так и стоит —
-    // ровно как просил заказчик, — а из очереди подписи её выводит погашенное предъявление.
-    expect(dto.status).toBe('in_work');
-    expect(dto.estimatePendingRevision).toBeNull();
-    expect(dto.estimatePendingSource).toBeNull();
-    expect(dto.waitingOn).toBe('service');
-    expect(dto.approval).toMatchObject({ by: ctx.operator.id, revision: 1 });
-  });
-
-  it('согласованный объём работ правят, только вернув его в правку: статус при этом не меняется', async () => {
-    // Единственный путь изменить согласованный объём работ (Р9). Прежде он откатывал заявку в
-    // «Диагностику»; та слилась с «В работе» (Н2), а второй дуги в предъявление заводить нельзя —
-    // она сделала бы необязательным подъём ревизии, на котором держится обесценивание подписи.
-    // Поэтому ручка снимает только снимок согласования и само предъявление, а статус не трогает.
-    const locked = await inject(
-      'PUT',
-      `/api/v1/service-requests/${state.main.id}/estimate`,
-      ctx.service.auth,
-      {
-        items: [{ kind: 'part', name: 'Ролик подачи', quantity: 9, unitPrice: 1800 }],
-        version: await version(state.main.id),
-      },
-    );
-    expect(locked.statusCode, locked.body).toBe(409);
-    expect(locked.json().message).toContain('согласована');
-
-    const res = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.main.id}/estimate/reopen`,
-      ctx.service.auth,
-      {
-        reason: 'Нужен ещё термоузел — без него ремонт не держит',
-        version: await version(state.main.id),
-      },
-    );
-    expect(res.statusCode, res.body).toBe(200);
-    const dto = res.json() as ServiceRequestDto;
-    expect(dto.status).toBe('in_work');
-    // Снимок согласования недействителен, а объём работ остаётся черновиком той же ревизии.
-    expect(dto.approval).toBeNull();
-    expect(dto.estimatePendingRevision).toBeNull();
-    expect(dto.estimateRevision).toBe(1);
-    expect(dto.items).toHaveLength(3);
-    expect(dto.estimatedTotalAmount).toBe(6000);
-    // Дату предъявления возврат НЕ трогает (Р9): она сохраняет смысл «когда предъявляли в
-    // последний раз», а активное состояние определяет исключительно `estimatePendingRevision`.
-    expect(dto.estimateSubmittedAt).not.toBeNull();
-  });
-
-  it('сервис меняет состав и предъявляет ревизию 2', async () => {
-    const put = await inject(
-      'PUT',
-      `/api/v1/service-requests/${state.main.id}/estimate`,
-      ctx.service.auth,
-      {
-        items: [
-          { kind: 'part', name: 'Ролик подачи', quantity: 2, unitPrice: 1800, warrantyMonths: 6 },
-          {
-            kind: 'part',
-            name: 'Тормозная площадка',
-            quantity: 1,
-            unitPrice: 900,
-            warrantyMonths: 6,
-          },
-          {
-            kind: 'service',
-            name: 'Замена узла подачи',
-            quantity: 1,
-            unitPrice: 1500,
-            warrantyMonths: 3,
-          },
-          { kind: 'part', name: 'Термоузел', quantity: 1, unitPrice: 4400, warrantyMonths: 12 },
-        ],
-        version: await version(state.main.id),
-      },
-    );
-    expect(put.statusCode, put.body).toBe(200);
-
-    const submit = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.main.id}/estimate/submit`,
-      ctx.service.auth,
-      { version: put.json().version },
-    );
-    expect(submit.statusCode, submit.body).toBe(200);
-    const dto = submit.json() as ServiceRequestDto;
+    expect(dto.items.map((i) => i.performed)).toEqual([null, null, null, null]);
     expect(dto.estimateRevision).toBe(2);
     expect(dto.estimatedTotalAmount).toBe(10400);
-    expect(dto.approval).toBeNull();
-  });
-
-  it('до повторного согласования работы не закрываются — отбивает ревизия, а не коридор', async () => {
-    /*
-     * **Отказ сменил основание, и это следствие Р1.** Прежде заявка стояла в «Смете на
-     * согласовании», у которой дуг исполнителя не было вовсе, и закрытие отбивал коридор (403).
-     * Статуса больше нет: заявка стоит в «В работе», откуда `in_work → done` исполнителю открыт, —
-     * и до отказа теперь доходит сверка ревизий (409). Предъявленная ревизия 2 не подписана
-     * никем: подпись стояла на ревизии 1 и снята возвратом в правку.
-     *
-     * Ослаблением это не является: закрыть работы под висящим предъявлением по-прежнему нельзя, а
-     * 409 вместо 403 человеку честнее — просить прав не надо, надо дождаться подписи.
-     */
-    const before = await card(state.main.id);
-    expect(before.status).toBe('in_work');
-    expect(before.estimatePendingRevision).toBe(2);
-    const res = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.main.id}/complete`,
-      ctx.service.auth,
-      { completedOn: TODAY, items: [], version: before.version },
-    );
-    expect(res.statusCode, res.body).toBe(409);
-    expect(res.json().message).toContain('Согласована ревизия');
-  });
-
-  it('оператор согласует ревизию 2 — подпись одна, порядка двух больше нет', async () => {
-    // Подъём ревизии обесценил подпись (Н3): прошлая стояла на ревизии 1. Второй подписи, которой
-    // прежде полагалось идти первой, больше не существует (Р10) — согласует один человек и сразу.
-    const res = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.main.id}/estimate/approval`,
-      ctx.operator.auth,
-      { approved: true, version: await version(state.main.id) },
-    );
-    expect(res.statusCode, res.body).toBe(200);
-    const dto = res.json() as ServiceRequestDto;
-    expect(dto.status).toBe('in_work');
     expect(dto.approval?.revision).toBe(2);
+    // Подпись есть, висящего предъявления нет — и ждут по-прежнему оператора: подрядчик в портале не
+    // работает, а согласовывать нечего.
     expect(dto.estimatePendingRevision).toBeNull();
-    expect(dto.waitingOn).toBe('service');
+    expect(dto.waitingOn).toBe('operator');
   });
 
   /**
-   * **Очередь списком обязана сойтись с очередью карточки** — и на новой стороне `approval` это
-   * не формальность (Р2, Р3). Карточка отвечает предикатом `serviceRequestWaitingOn` по строке, а
-   * список — SQL-условием `waitingSideWhere`, выведенным из того же предиката перебором статусов
-   * по двум булевым осям. Оси после Р2 другие (`hasExecutors` и непогашенное предъявление), и
-   * разъедься эти два расчёта — заявка стояла бы в карточке «Ждёт согласования», а в «Ждут меня» у
-   * согласующего не показывалась вовсе.
-   *
-   * Вторая половина случая — про то, кого сторона `approval` НЕ включает: оператор подрядчика
-   * исключён из неё явно (Р3), потому что объём работ предъявил он, и подпись под собственным
-   * счётом не согласование, а его копия. По стороне `service` он ту же заявку до предъявления
-   * видел — значит проверка отличает «исключили согласующего-подрядчика» от «список ему пуст».
+   * Правка сметы чужой версией — когда-то случай окна, простоявшего, пока смету меняли (Р30). Теперь
+   * ручка отвечает отказом по предмету, и версия ни при чём: 422 приходит раньше сверки. Случай
+   * остаётся единственной проверкой того, что устаревшая вкладка прежней сборки, шлющая правку
+   * сметы, получает объяснимый отказ, а не 409 «обновите страницу», после которого она бы пришла
+   * снова.
    */
-  it('заявка с висящим предъявлением встаёт в «Ждут меня» согласующему, но не подрядчику', async () => {
-    const dto = await createRequest(
-      ctx.customer.auth,
-      await freshUnit(),
-      'Очередь согласования: список против карточки',
-    );
-    await driveTo(dto.id, 'in_work');
-
-    // До предъявления заявку ждёт исполнитель — и в списке она стоит именно у него.
-    expect(await listIds(ctx.service.auth, '&waitingOnMe=true')).toContain(dto.id);
-
-    const submitted = await submitEstimate(dto.id);
-    expect(submitted.waitingOn).toBe('approval');
-
-    const beforeCount = await waitingCount(ctx.operator.auth);
-    expect(await listIds(ctx.operator.auth, '&waitingOnMe=true')).toContain(dto.id);
-    // Исполнитель из очереди вышел: ход не за ним, пока по счёту не ответили.
-    expect(await listIds(ctx.service.auth, '&waitingOnMe=true')).not.toContain(dto.id);
-
-    // Ответ по объёму работ возвращает ход исполнителю — и обе очереди меняются вместе.
-    const approved = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${dto.id}/estimate/approval`,
-      ctx.operator.auth,
-      { approved: true, version: submitted.version },
-    );
-    expect(approved.statusCode, approved.body).toBe(200);
-    expect(await listIds(ctx.operator.auth, '&waitingOnMe=true')).not.toContain(dto.id);
-    expect(await listIds(ctx.service.auth, '&waitingOnMe=true')).toContain(dto.id);
-    // Бейдж раздела считает ту же очередь своей ручкой: разойдись они, число вело бы в пустой
-    // список.
-    expect(await waitingCount(ctx.operator.auth)).toBe(beforeCount - 1);
-  });
-
-  /**
-   * **Возраст ожидания у возврата в правку — условный, и условие здесь не «сменилась ли сторона
-   * вообще»** (Р4). У ручки два предусловия, и сторону меняет только одно: отзыв ВИСЯЩЕГО
-   * предъявления возвращает ход исполнителю (`approval → service`) — отсчёт начинается заново;
-   * снятие подписи с уже согласованного объёма не двигает ничего — до него ждали исполнителя и
-   * после него ждут его же.
-   *
-   * Своей заявкой, а не на главной цепочке: сравниваются два вызова одной ручки, и разделить их
-   * можно только на состояниях, собранных подряд.
-   */
-  it('возврат в правку обнуляет возраст только у висящего предъявления (Р4)', async () => {
-    const pending = await pendingEstimateRequest('Возраст ожидания при возврате в правку');
-    expect(pending.waitingOn).toBe('approval');
-
-    // 1. Отзыв ВИСЯЩЕГО предъявления: ход вернулся исполнителю — возраст начинается заново.
-    const withdrawn = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${pending.id}/estimate/reopen`,
-      ctx.service.auth,
-      { reason: 'посчитал заново, отзываю', version: pending.version },
-    );
-    expect(withdrawn.statusCode, withdrawn.body).toBe(200);
-    const afterWithdraw = withdrawn.json() as ServiceRequestDto;
-    expect(afterWithdraw.estimatePendingRevision).toBeNull();
-    expect(afterWithdraw.estimatePendingSource).toBeNull();
-    expect(afterWithdraw.waitingOn).toBe('service');
-    expect(new Date(afterWithdraw.statusChangedAt).getTime()).toBeGreaterThan(
-      new Date(pending.statusChangedAt).getTime(),
-    );
-
-    // 2. Предъявляем и СОГЛАСОВЫВАЕМ — теперь снимать будем подпись, а не предъявление.
-    const resubmitted = await submitEstimate(pending.id);
-    const approved = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${pending.id}/estimate/approval`,
-      ctx.operator.auth,
-      { approved: true, version: resubmitted.version },
-    );
-    expect(approved.statusCode, approved.body).toBe(200);
-    const signed = approved.json() as ServiceRequestDto;
-    expect(signed.approval?.revision).toBe(resubmitted.estimateRevision);
-
-    // 3. Снятие подписи с согласованного объёма сторону не меняет — возраст стоит на месте.
-    const unsigned = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${pending.id}/estimate/reopen`,
-      ctx.service.auth,
-      { reason: 'нужен ещё термоузел', version: signed.version },
-    );
-    expect(unsigned.statusCode, unsigned.body).toBe(200);
-    const afterUnsign = unsigned.json() as ServiceRequestDto;
-    expect(afterUnsign.approval).toBeNull();
-    expect(afterUnsign.waitingOn).toBe('service');
-    expect(afterUnsign.statusChangedAt).toBe(signed.statusChangedAt);
-  });
-
-  it('работы по несогласованной ревизии сметы не закрываются — 409', async () => {
-    // Состояние «в работе, а ревизии разошлись» через API недостижимо: правку согласованной сметы
-    // запирает сам снимок согласования, а снятие снимка (`/estimate/reopen`) равняет ревизии
-    // обратно только через новое предъявление. Поэтому расхождение делается прямым UPDATE — иначе
-    // страховку инварианта (Р12) не проверить вовсе, а сработает она ровно на испорченных данных.
-    const before = await card(state.main.id);
-    await ctx.db.execute(sql`
-      UPDATE service_requests SET estimate_revision = estimate_revision + 1
-      WHERE id = ${state.main.id}`);
-
-    const res = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.main.id}/complete`,
-      ctx.service.auth,
-      { completedOn: TODAY, items: [], version: before.version },
-    );
-    expect(res.statusCode, res.body).toBe(409);
-    expect(res.json().message).toContain('Согласована ревизия 2');
-
-    await ctx.db.execute(sql`
-      UPDATE service_requests SET estimate_revision = ${before.estimateRevision}
-      WHERE id = ${state.main.id}`);
-    expect((await card(state.main.id)).estimateRevision).toBe(2);
-  });
-
-  // ── Шаг 6. Закрытие работ ──
-
-  it('без закрывающего документа заявка сервиса в «Решена» не уходит — 422 (Н8)', async () => {
-    // Планка переехала с приёмки на «Решена» (Н8): за работу внешнего сервиса платят, и бумага —
-    // основание платежа. Прежде та же проверка стояла на приёмке, и «акт пришлю завтра» оставляло
-    // предъявленную работу без единого документа до самого закрытия.
+  it('правка сметы устаревшей вкладкой — 422 с причиной, а не 409 (ADR 0257)', async () => {
     const before = await card(state.main.id);
     const res = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.main.id}/complete`,
+      'PUT',
+      `/api/v1/service-requests/${state.main.id}/estimate`,
       ctx.service.auth,
       {
-        completedOn: TODAY,
-        items: before.items.map((item) => ({ id: item.id, performed: true })),
-        version: before.version,
+        items: [{ kind: 'part', name: 'Ролик подачи', quantity: 2, unitPrice: 1800 }],
+        version: before.version - 1,
       },
     );
     expect(res.statusCode, res.body).toBe(422);
-    expect(res.json().message).toContain('требует закрывающего документа');
-    expect((await card(state.main.id)).status).toBe('in_work');
+    expect(res.json().message).toContain('Объём работ в портале больше не составляют');
+    const after = await card(state.main.id);
+    expect(after.version).toBe(before.version);
+    expect(after.items).toHaveLength(4);
   });
 
-  it('сервис закрывает работы: итог считает сервер, гарантии — только выполненным строкам', async () => {
-    // Акт подшивается ещё в «В работе»: именно он и отпирает переход (Н8).
-    const actFile = await uploadedFile(ctx.service.id, 'akt.pdf');
-    const act = await inject(
-      'POST',
-      `/api/v1/service-requests/${state.main.id}/files`,
-      ctx.service.auth,
-      { fileIds: [actFile], kind: 'act' },
-    );
-    expect(act.statusCode, act.body).toBe(200);
-    state.attachedActId = actFile;
-
+  /**
+   * ЗАКРЫТИЕ РАБОТ — ДАТА И СЛОВО (ADR 0257, section 2). Подрядчик закрывает заявку без объёма
+   * работ и без закрывающего документа, а тело окна закрытия прежнего образца — строки, скидка —
+   * принимается: сервер отбрасывает устаревшее содержимое и называет это в аудите. Прежде здесь
+   * проверялись планка закрывающего документа (422 без акта), итог по акту, который считал
+   * сервер, и гарантии выполненным строкам; теперь итога нет, а факт и гарантии по строкам для
+   * сценариев ниже (возврат на доработку, реестр гарантий, обращения) записываются так, как их
+   * оставляло закрытие прежних выпусков.
+   */
+  it('подрядчик закрывает работы без акта: старое тело принимается, итога нет', async () => {
     const before = await card(state.main.id);
-    const unnecessaryOverride = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.main.id}/complete`,
-      ctx.operator.auth,
-      {
-        completedOn: TODAY,
-        items: before.items.map((item) => ({ id: item.id, performed: true })),
-        comment: 'Attempt to bypass an existing act',
-        forceWithoutDocument: true,
-        version: before.version,
-      },
-    );
-    expect(unnecessaryOverride.statusCode, unnecessaryOverride.body).toBe(422);
+    // Тело окна закрытия прежнего образца: строки с отметками, скидка и расходники.
     const res = await inject(
       'PATCH',
       `/api/v1/service-requests/${state.main.id}/complete`,
@@ -2233,17 +1741,9 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
       {
         completedOn: TODAY,
         items: [
-          // Роликов согласовали два, поставили один: фактическое количество меньше планового.
-          {
-            id: itemNamed(before, 'Ролик подачи').id,
-            performed: true,
-            actualQuantity: 1,
-          },
-          // Тормозная площадка не понадобилась — гарантии на неустановленную деталь не бывает.
+          { id: itemNamed(before, 'Ролик подачи').id, performed: true, actualQuantity: 1 },
           { id: itemNamed(before, 'Тормозная площадка').id, performed: false },
           { id: itemNamed(before, 'Замена узла подачи').id, performed: true },
-          // Дата из талона побеждает расчёт и помечается введённой руками. Талон здесь заведомо
-          // просроченный: по нему проверяется отказ гарантийного обращения ниже.
           {
             id: itemNamed(before, 'Термоузел').id,
             performed: true,
@@ -2259,28 +1759,49 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
     const dto = res.json() as ServiceRequestDto;
     expect(dto.status).toBe('done');
     expect(dto.waitingOn).toBe('operator');
+    // Акта нет, и закрытию он не нужен.
+    expect(dto.files).toEqual([]);
+    // Ни итога, ни скидки: прислано, но отброшено. Факта по строкам тоже нет — его пишет только
+    // закрытие прежних выпусков.
+    expect(dto.completion?.totalAmount ?? null).toBeNull();
+    expect(dto.completion?.adjustmentAmount ?? null).toBeNull();
+    expect(dto.items.map((item) => item.performed)).toEqual([null, null, null, null]);
+    expect(dto.items.every((item) => item.warrantyUntil === null)).toBe(true);
 
-    // Итог не принимается от клиента: сумма выполненных (1800 + 0 + 1500 + 4400) плюс скидка.
-    expect(dto.completion).toMatchObject({
-      totalAmount: 7000,
+    // Что отброшено — в аудите: по журналу видно, что клиент прислал строки и скидку.
+    const audit = await ctx.db.execute<{ metadata: { ignoredLegacy?: Record<string, unknown> } }>(
+      sql`SELECT metadata FROM audit_log
+           WHERE entity_type = 'serviceRequest' AND entity_id = ${state.main.id}
+             AND action = 'serviceRequest.complete'
+           ORDER BY created_at DESC LIMIT 1`,
+    );
+    expect(audit.rows[0]!.metadata.ignoredLegacy).toMatchObject({
+      items: 4,
       adjustmentAmount: -700,
-      adjustmentReason: 'Скидка по акту: выезд не выставляли',
     });
 
-    const roller = itemNamed(dto, 'Ролик подачи');
+    // Акт приходит по почте и кладёт его «Ведение» — документом, а не условием закрытия.
+    state.attachedActId = await attachClosingDocument(state.main.id);
+
+    // Факт и гарантии, как их записывало закрытие прежних выпусков: сценарии ниже (возврат,
+    // реестр гарантий, обращения) читают именно их.
+    await seedFacts(state.main.id, [
+      // Роликов согласовали два, поставили один: фактическое количество меньше планового.
+      { name: 'Ролик подачи', performed: true, actualQuantity: 1 },
+      // Тормозная площадка не понадобилась — гарантии на неустановленную деталь не бывает.
+      { name: 'Тормозная площадка', performed: false },
+      { name: 'Замена узла подачи', performed: true },
+      // Дата из талона побеждает расчёт и помечается введённой руками. Талон заведомо короткий:
+      // по нему проверяется отказ гарантийного обращения ниже.
+      { name: 'Термоузел', performed: true, warrantyUntil: SHORT_WARRANTY_ON },
+    ]);
+    const seeded = await card(state.main.id);
+    const roller = itemNamed(seeded, 'Ролик подачи');
     expect(roller).toMatchObject({ performed: true, actualQuantity: 1, actualAmount: 1800 });
-    // Гарантия считается от даты выполнения календарными месяцами, а не тридцатью днями.
     expect(roller.warrantyUntil).toBe(plusMonths(TODAY, 6));
-    expect(roller.warrantyUntilManual).toBe(false);
-
-    const plate = itemNamed(dto, 'Тормозная площадка');
+    const plate = itemNamed(seeded, 'Тормозная площадка');
     expect(plate).toMatchObject({ performed: false, actualAmount: 0, warrantyUntil: null });
-
-    const work = itemNamed(dto, 'Замена узла подачи');
-    expect(work).toMatchObject({ performed: true, actualAmount: 1500 });
-    expect(work.warrantyUntil).toBe(plusMonths(TODAY, 3));
-
-    const fuser = itemNamed(dto, 'Термоузел');
+    const fuser = itemNamed(seeded, 'Термоузел');
     expect(fuser).toMatchObject({ warrantyUntil: SHORT_WARRANTY_ON, warrantyUntilManual: true });
 
     state.performedItemId = roller.id;
@@ -2319,33 +1840,25 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
     expect(dto.approval?.revision).toBe(2);
   });
 
-  it('повторное закрытие проходит и даёт тот же итог', async () => {
+  it('повторное закрытие проходит тем же путём — строки те же, гарантии записаны заново', async () => {
     const before = await card(state.main.id);
     const res = await inject(
       'PATCH',
       `/api/v1/service-requests/${state.main.id}/complete`,
       ctx.service.auth,
-      {
-        completedOn: TODAY,
-        items: [
-          { id: itemNamed(before, 'Ролик подачи').id, performed: true, actualQuantity: 1 },
-          { id: itemNamed(before, 'Тормозная площадка').id, performed: false },
-          { id: itemNamed(before, 'Замена узла подачи').id, performed: true },
-          {
-            id: itemNamed(before, 'Термоузел').id,
-            performed: true,
-            warrantyUntil: SHORT_WARRANTY_ON,
-          },
-        ],
-        adjustmentAmount: -700,
-        adjustmentReason: 'Скидка по акту: выезд не выставляли',
-        version: before.version,
-      },
+      { completedOn: TODAY, items: [], version: before.version },
     );
     expect(res.statusCode, res.body).toBe(200);
-    const dto = res.json() as ServiceRequestDto;
-    expect(dto.status).toBe('done');
-    expect(dto.completion?.totalAmount).toBe(7000);
+    expect((res.json() as ServiceRequestDto).status).toBe('done');
+    // Факт и гарантии после возврата снимались целиком, а повторное закрытие их не пишет: как и в
+    // первый раз, их выставляет состояние прежних выпусков.
+    await seedFacts(state.main.id, [
+      { name: 'Ролик подачи', performed: true, actualQuantity: 1 },
+      { name: 'Тормозная площадка', performed: false },
+      { name: 'Замена узла подачи', performed: true },
+      { name: 'Термоузел', performed: true, warrantyUntil: SHORT_WARRANTY_ON },
+    ]);
+    const dto = await card(state.main.id);
     // Идентичность строк возврат не трогал: гарантийные обращения ниже ссылаются на те же id.
     expect(itemNamed(dto, 'Ролик подачи').id).toBe(state.performedItemId);
     expect(itemNamed(dto, 'Ролик подачи').warrantyUntil).toBe(plusMonths(TODAY, 6));
@@ -2415,14 +1928,23 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
   it('после приёмки вложение не принимают, а снять акт исполнитель уже не может', async () => {
     // Вложение — вид «обычной жизни» заявки, и после терминального статуса его не принимают:
     // правило одной строкой — закрытая заявка принимает только документы (акт, счёт, талон).
-    const attachment = await uploadedFile(ctx.service.id, 'foto.pdf');
+    const attachment = await uploadedFile(ctx.operator.id, 'foto.pdf');
     const plain = await inject(
       'POST',
       `/api/v1/service-requests/${state.main.id}/files`,
-      ctx.service.auth,
+      ctx.operator.auth,
       { fileIds: [attachment], kind: 'attachment' },
     );
     expect(plain.statusCode, plain.body).toBe(422);
+    // Подрядчик не кладёт ничего вовсе: права `serviceRequests.files` у него нет (ADR 0257,
+    // section 2), и отказ приходит от стража ручки, а не от вида документа.
+    const byContractor = await inject(
+      'POST',
+      `/api/v1/service-requests/${state.main.id}/files`,
+      ctx.service.auth,
+      { fileIds: [attachment], kind: 'act' },
+    );
+    expect(byContractor.statusCode, byContractor.body).toBe(403);
 
     // Снимает документ из закрытой заявки только тот, кто распоряжается чужими файлами; у
     // исполнителя такого права нет, даже если акт подшил он сам. С планкой приёмки (Р112) у этого
@@ -2450,25 +1972,22 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
     state.cancelled = { id: dto.id, num: dto.num, itemId: '' };
 
     await toInWork(dto.id);
-    const put = await inject(
-      'PUT',
-      `/api/v1/service-requests/${dto.id}/estimate`,
-      ctx.service.auth,
-      {
-        items: [
-          { kind: 'part', name: 'Девелопер', quantity: 1, unitPrice: 2500, warrantyMonths: 6 },
-        ],
-        version: await version(dto.id),
-      },
+    await seedEstimate(
+      dto.id,
+      [{ kind: 'part', name: 'Девелопер', quantity: 1, unitPrice: 2500, warrantyMonths: 6 }],
+      { pending: true },
     );
-    expect(put.statusCode, put.body).toBe(200);
-    state.cancelled.itemId = itemNamed(put.json() as ServiceRequestDto, 'Девелопер').id;
+    state.cancelled.itemId = itemNamed(await card(dto.id), 'Девелопер').id;
 
     const cancelled = await inject(
       'PATCH',
       `/api/v1/service-requests/${dto.id}/status`,
       ctx.operator.auth,
-      { status: 'cancelled', reason: 'Аппарат решили менять целиком', version: put.json().version },
+      {
+        status: 'cancelled',
+        reason: 'Аппарат решили менять целиком',
+        version: await version(dto.id),
+      },
     );
     expect(cancelled.statusCode, cancelled.body).toBe(200);
     // Отмена шлёт письмо службе, поэтому ответ у неё такой же, как у заведения: заявка и исход.
@@ -2523,19 +2042,10 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
   it('после повторного назначения та же заявка даёт «чужую» позицию ремонта', async () => {
     const dto = await card(state.otherUnit.id);
     await toInWork(dto.id);
-    const put = await inject(
-      'PUT',
-      `/api/v1/service-requests/${dto.id}/estimate`,
-      ctx.service.auth,
-      {
-        items: [
-          { kind: 'part', name: 'Ролик сканера', quantity: 1, unitPrice: 700, warrantyMonths: 6 },
-        ],
-        version: await version(dto.id),
-      },
-    );
-    expect(put.statusCode, put.body).toBe(200);
-    state.otherUnit.itemId = itemNamed(put.json() as ServiceRequestDto, 'Ролик сканера').id;
+    await seedEstimate(dto.id, [
+      { kind: 'part', name: 'Ролик сканера', quantity: 1, unitPrice: 700, warrantyMonths: 6 },
+    ]);
+    state.otherUnit.itemId = itemNamed(await card(dto.id), 'Ролик сканера').id;
   });
 
   // ── Шаг 11. Гарантийное обращение (Р26) ──
@@ -2724,12 +2234,13 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
   // не про человека.
 
   it('закрытая заявка принимает счёт и гарантийный талон, но не смету', async () => {
+    // Кладёт «Ведение»: подрядчик в заявку не загружает (ADR 0257, section 2).
     const attach = async (kind: string, filename: string) => {
-      const fileId = await uploadedFile(ctx.service.id, filename);
+      const fileId = await uploadedFile(ctx.operator.id, filename);
       const res = await inject(
         'POST',
         `/api/v1/service-requests/${state.main.id}/files`,
-        ctx.service.auth,
+        ctx.operator.auth,
         { fileIds: [fileId], kind },
       );
       return { fileId, res };
@@ -2740,11 +2251,11 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
     const warrantyCard = await attach('warranty_card', 'talon.pdf');
     expect(warrantyCard.res.statusCode, warrantyCard.res.body).toBe(200);
 
-    // Смета — вид исполнителя из середины цикла: после приёмки она не «ещё один документ», а
-    // попытка переписать то, что уже согласовали и приняли.
+    // Смета — вид, который больше не прикладывают вовсе (ADR 0257, section 2): отказ называет эту
+    // причину, а не статус, — в другом статусе она не получилась бы тоже.
     const estimate = await attach('estimate', 'smeta.pdf');
     expect(estimate.res.statusCode, estimate.res.body).toBe(422);
-    expect(estimate.res.json().message).toContain('принимает только документы');
+    expect(estimate.res.json().message).toContain('больше не составляют');
 
     // В заявке остались акт шага 9 и две принятые бумаги: отказ ничего не подшил побочно.
     const files = (await card(state.main.id)).files;
@@ -2766,118 +2277,6 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
     expect((res.json() as ServiceRequestDto).files.map((f) => f.kind).sort()).toEqual([
       'act',
       'warranty_card',
-    ]);
-  });
-
-  /**
-   * **ТРЕТИЙ ЗАМОК ВИСЯЩЕГО ПРЕДЪЯВЛЕНИЯ — на файле объёма работ** (Р9 + правка, найденная этим
-   * файлом).
-   *
-   * Правило «предъявленный объём работ не вынимают из карточки» держал СТАТУС: страж снятия
-   * сравнивал статус с «В работе», а предъявление уводило заявку в «Смету на согласовании».
-   * Предъявление статуса менять перестало (Р8) — заявка остаётся в «В работе», прежнее условие
-   * обращается в ложь, и исполнитель вынимал бы бумагу из-под открытого окна согласования:
-   * согласующий смотрит на цифры, документа под которыми уже нет. Условий поэтому теперь два:
-   * прежнее (`status !== 'in_work'`) сохранено целиком, а рядом встал признак предъявления.
-   *
-   * Проверяется всё четвёрками, и **ключ важнее замка**: замок без ключа был бы просто новым
-   * тупиком, из которого исполнителю не выбраться. Ключ тот же, что у двух других замков Р9, —
-   * «Вернуть объём работ в правку».
-   */
-  it('файл объёма работ заперт висящим предъявлением, а «вернуть в правку» его отпирает', async () => {
-    const attach = async (filename: string) => {
-      const fileId = await uploadedFile(ctx.service.id, filename);
-      const res = await inject(
-        'POST',
-        `/api/v1/service-requests/${state.otherUnit.id}/files`,
-        ctx.service.auth,
-        { fileIds: [fileId], kind: 'estimate' },
-      );
-      expect(res.statusCode, res.body).toBe(200);
-      return fileId;
-    };
-    const detach = (fileId: string, auth: Auth = ctx.service.auth) =>
-      inject('DELETE', `/api/v1/service-requests/${state.otherUnit.id}/files/${fileId}`, auth);
-
-    // Черновик, предъявления по которому ещё не было, снимается свободно: замок ставит не вид
-    // документа, а состояние заявки.
-    const draft = await attach('kp-chernovik.pdf');
-    const removed = await detach(draft);
-    expect(removed.statusCode, removed.body).toBe(200);
-    expect((removed.json() as ServiceRequestDto).files).toEqual([]);
-
-    const final = await attach('kp.pdf');
-    const submitted = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.otherUnit.id}/estimate/submit`,
-      ctx.service.auth,
-      { version: await version(state.otherUnit.id) },
-    );
-    expect(submitted.statusCode, submitted.body).toBe(200);
-    // Предъявление статуса не меняет (Р8): заявка осталась в «В работе», а ожидание подписи держит
-    // своя колонка — значит и запирает файл именно она, а не статус.
-    expect(submitted.json().status).toBe('in_work');
-    expect(submitted.json().estimatePendingRevision).toBe(submitted.json().estimateRevision);
-
-    // 1. ЗАМОК. Статус к снятию располагает, и отбивает только признак предъявления.
-    const locked = await detach(final);
-    expect(locked.statusCode, locked.body).toBe(422);
-    expect(locked.json().message).toContain('верните его в правку и предъявите заново');
-    expect((await card(state.otherUnit.id)).files).toHaveLength(1);
-
-    // 2. ОГОВОРКА `!manageAny` не тронута: распорядитель чужих файлов проходит сквозь оба условия.
-    //    Проверяется отказом соседней двери — «снять вложение может тот, кто его приложил»: до неё
-    //    администратор доходит, то есть замок объёма работ его пропустил.
-    const byManager = await detach(final, ctx.admin.auth);
-    expect(byManager.statusCode, byManager.body).toBe(200);
-    expect((byManager.json() as ServiceRequestDto).files).toEqual([]);
-
-    // 3. КЛЮЧ. Возвращаем бумагу и отзываем предъявление — файл снимается снова, и снимает его сам
-    //    исполнитель. Без этого шага замок был бы тупиком: править состав нельзя, предъявить заново
-    //    нельзя, снять бумагу нельзя — и выйти из состояния нечем.
-    const again = await attach('kp-2.pdf');
-    const reopened = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.otherUnit.id}/estimate/reopen`,
-      ctx.service.auth,
-      { reason: 'отзываю предъявление, меняю бумагу', version: await version(state.otherUnit.id) },
-    );
-    expect(reopened.statusCode, reopened.body).toBe(200);
-    expect((reopened.json() as ServiceRequestDto).estimatePendingRevision).toBeNull();
-
-    const unlocked = await detach(again);
-    expect(unlocked.statusCode, unlocked.body).toBe(200);
-    expect((unlocked.json() as ServiceRequestDto).files).toEqual([]);
-
-    // 4. ПРЕЖНЯЯ ПОЛОВИНА ПРАВИЛА НЕ ПОТЕРЯНА: из «Решена» файл не снимается, и держит это уже не
-    //    предъявление — оно погашено согласованием, — а сам статус.
-    const third = await attach('kp-3.pdf');
-    const resubmitted = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.otherUnit.id}/estimate/submit`,
-      ctx.service.auth,
-      { version: await version(state.otherUnit.id) },
-    );
-    expect(resubmitted.statusCode, resubmitted.body).toBe(200);
-    const approved = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${state.otherUnit.id}/estimate/approval`,
-      ctx.operator.auth,
-      { approved: true, version: await version(state.otherUnit.id) },
-    );
-    expect(approved.statusCode, approved.body).toBe(200);
-    expect((approved.json() as ServiceRequestDto).estimatePendingRevision).toBeNull();
-    await attachClosingDocument(state.otherUnit.id);
-    const completed = await completeWork(state.otherUnit.id);
-    expect(completed.statusCode, completed.body).toBe(200);
-    expect((completed.json() as ServiceRequestDto).status).toBe('done');
-
-    const byStatus = await detach(third);
-    expect(byStatus.statusCode, byStatus.body).toBe(422);
-    expect(byStatus.json().message).toContain('не снимается');
-    expect((await card(state.otherUnit.id)).files.map((f) => f.kind).sort()).toEqual([
-      'act',
-      'estimate',
     ]);
   });
 
@@ -3835,17 +3234,19 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
      * висящей подписью возвращалась бы обычной «В работе», и предъявленный счёт молча выпадал бы
      * из очереди согласования.
      */
-    it('заморозка возвращает заявку в то же ожидание, а не только в тот же статус', async () => {
+    it('заморозка возвращает заявку в то же состояние, а не только в тот же статус', async () => {
+      // Висящего предъявления у новых заявок нет (ADR 0257, section 2), но у заявок, ждавших
+      // подписи в день выката, оно есть в колонке, и заморозка обязана пронести его целиком: она
+      // его не гасит, а закрывает ответ на него только «Решена» или закрытие работ.
       const pending = await pendingEstimateRequest('Заморозка под висящим предъявлением');
-      expect(pending.waitingOn).toBe('approval');
+      // Подписи никто не ждёт: заявку подрядчика ждёт «Ведение».
+      expect(pending.waitingOn).toBe('operator');
 
       const frozenRes = await hold(pending.id, 'Ждём решения по деньгам');
       expect(frozenRes.statusCode, frozenRes.body).toBe(200);
       const frozen = frozenRes.json() as ServiceRequestDto;
       expect(frozen.status).toBe('on_hold');
       expect(frozen.heldFromStatus).toBe('in_work');
-      // Заморозка снимает заявку со всех очередей — но предъявление не гасит: ответа по нему как
-      // не было, так и нет.
       expect(frozen.waitingOn).toBe('hold');
       expect(frozen.estimatePendingRevision).toBe(pending.estimateRevision);
 
@@ -3854,19 +3255,27 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
       const back = backRes.json() as ServiceRequestDto;
       expect(back.status).toBe('in_work');
       expect(back.estimatePendingRevision).toBe(pending.estimateRevision);
-      expect(back.waitingOn).toBe('approval');
+      expect(back.waitingOn).toBe('operator');
 
-      // И согласовать её после возврата можно тем же ходом: предъявление дожило целиком.
+      // Согласовать её после возврата нельзя — двери подписи закрыты, — зато «Ведение» решает
+      // заявку, и ожидание гасится тем же патчем.
       const approved = await inject(
         'PATCH',
         `/api/v1/service-requests/${pending.id}/estimate/approval`,
         ctx.operator.auth,
         { approved: true, version: back.version },
       );
-      expect(approved.statusCode, approved.body).toBe(200);
-      expect((approved.json() as ServiceRequestDto).approval?.revision).toBe(
-        pending.estimateRevision,
+      expect(approved.statusCode, approved.body).toBe(422);
+      const resolved = await inject(
+        'PATCH',
+        `/api/v1/service-requests/${pending.id}/resolve`,
+        ctx.operator.auth,
+        { reason: 'Согласовано письмом', version: back.version },
       );
+      expect(resolved.statusCode, resolved.body).toBe(200);
+      expect(
+        (resolved.json() as { request: ServiceRequestDto }).request.estimatePendingRevision,
+      ).toBeNull();
     });
 
     it('заморозка без причины не проходит: ни пустой, ни из пробелов (Р107)', async () => {
@@ -4178,245 +3587,48 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
     });
   });
 
-  // ── Шаг 21. Планка закрывающего документа и его снятие (Н8, Р112) ──
+  // ── Шаг 21. Закрывающего документа больше никто не обязан иметь (ADR 0257, section 2) ──
 
-  describe('планка закрывающего документа', () => {
-    it('без документа заявка сервиса в «Решена» не уходит, и вложение закрывающим не считается', async () => {
-      // Планка переехала с приёмки на «Решена» (Н8): за работу внешнего сервиса платят, и бумага —
-      // основание платежа. Прежде она стояла на приёмке, и работа предъявлялась без единого
-      // документа.
-      const dto = await requestIn('in_work', 'Закрытие работ требует бумаги');
-      const empty = await completeWork(dto.id);
-      expect(empty.statusCode, empty.body).toBe(422);
-      expect(empty.json().message).toContain('требует закрывающего документа');
-
-      // Вложение — «обычная жизнь» заявки, а не документ: фотография принтера ничего не закрывает,
-      // и планка, которую снимает любой приложенный файл, не планка вовсе.
-      const photo = await attach(dto.id, 'attachment', 'foto-printera.pdf');
-      expect(photo.res.statusCode, photo.res.body).toBe(200);
-      const withPhoto = await completeWork(dto.id);
-      expect(withPhoto.statusCode, withPhoto.body).toBe(422);
-      expect((await card(dto.id)).status).toBe('in_work');
-    });
-
-    it('любого из трёх документов по отдельности хватает: акт, счёт, гарантийный талон', async () => {
-      // Комплекта планка не требует (ответ заказчика от 19.08.2026): любой из трёх подтверждает,
-      // что работа состоялась. Нужен контроль комплекта — это отчёт, а не запрет на закрытие.
-      //
-      // Гарантийный талон в этом перечне и объясняет правку `FILE_KIND_STATUSES` (§7.3): подшить
-      // его нужно **до** «Решена», иначе заявка, у которой единственная бумага — талон, не
-      // закрылась бы вовсе.
-      for (const kind of ['act', 'invoice', 'warranty_card']) {
-        const dto = await requestIn('in_work', `Закрытие по одному документу вида «${kind}»`);
-        const doc = await attach(dto.id, kind, `${kind}.pdf`);
-        expect(doc.res.statusCode, doc.res.body).toBe(200);
-
-        const completed = await completeWork(dto.id);
-        expect(completed.statusCode, completed.body).toBe(200);
-        expect((completed.json() as ServiceRequestDto).status).toBe('done');
-
-        const accepted = await acceptWork(dto.id);
-        expect(accepted.statusCode, accepted.body).toBe(200);
-        expect((accepted.json() as ServiceRequestDto).status).toBe('accepted');
-      }
-    }, 60_000);
-
-    it('у принятой заявки единственный акт уже не снять', async () => {
-      const dto = await requestIn('done', 'Снятие акта после приёмки');
-      const act = { fileId: await closingFileId(dto.id) };
+  /**
+   * Прежде здесь стоял целый блок про планку закрывающего документа (Н8, Р112): без акта, счёта или
+   * гарантийного талона заявку сервиса в «Решена» не пускали, у принятой заявки последний акт не
+   * снимали, а гонки «приёмка и снятие», «снятие и закрытие» держала блокировка строки. Бумага была
+   * основанием платежа подрядчику; подрядчик в портале больше не работает, и планки нет ни на
+   * переходе, ни на приёмке, ни на снятии. Блок заменён двумя утверждениями о том, что осталось:
+   * закрытие и приёмка не спрашивают бумагу, а любой документ снимается по общим правилам.
+   */
+  describe('закрывающий документ не обязателен', () => {
+    it('заявка подрядчика закрывается и принимается без единой бумаги', async () => {
+      const dto = await requestIn('in_work', 'Закрытие без бумаги');
+      expect(dto.files).toEqual([]);
+      const completed = await completeWork(dto.id);
+      expect(completed.statusCode, completed.body).toBe(200);
+      expect((completed.json() as ServiceRequestDto).status).toBe('done');
+      expect((completed.json() as ServiceRequestDto).files).toEqual([]);
       const accepted = await acceptWork(dto.id);
       expect(accepted.statusCode, accepted.body).toBe(200);
-
-      // Проверки снятия стоят внутри транзакции и читают статус, перечитанный под блокировкой
-      // (Р112). Прежде они решали по строке, прочитанной до транзакции, — то есть по состоянию,
-      // которое к моменту удаления уже могло стать «Принята».
-      const detached = await inject(
-        'DELETE',
-        `/api/v1/service-requests/${dto.id}/files/${act.fileId}`,
-        ctx.service.auth,
-      );
-      expect(detached.statusCode, detached.body).toBe(403);
-      expect((await card(dto.id)).files.map((f) => f.kind)).toEqual(['act']);
+      expect((accepted.json() as ServiceRequestDto).status).toBe('accepted');
     });
 
-    it('последний закрывающий документ не снимает и администратор, а предпоследний — снимает', async () => {
-      const dto = await requestIn('done', 'Замена акта у принятой заявки');
-      const act = { fileId: await closingFileId(dto.id) };
-      expect((await acceptWork(dto.id)).statusCode).toBe(200);
-
-      /*
-       * `files.manageAny` снимает чужие файлы и работает в закрытой заявке — но не тогда, когда
-       * этот файл единственный оставшийся закрывающий (ADR 0125, ответ заказчика от 19.08.2026).
-       * Иначе планка приёмки держалась бы только в момент нажатия кнопки: принять без бумаги
-       * нельзя, а снять её через минуту — можно, и принятая заявка осталась бы без подтверждения
-       * работы, не отбираясь ни очередью, ни отчётом.
-       */
-      const last = await inject(
-        'DELETE',
-        `/api/v1/service-requests/${dto.id}/files/${act.fileId}`,
-        ctx.admin.auth,
-      );
-      expect(last.statusCode, last.body).toBe(422);
-      expect(last.json().message).toContain('единственный документ, по которому заявку приняли');
-
-      // Ошибочный акт меняется в обратном порядке: сначала подшить верный, потом снять неверный.
-      const fixed = await attach(
-        dto.id,
-        'act',
-        'akt-vernyy.pdf',
-        ctx.operator.auth,
-        ctx.operator.id,
-      );
-      expect(fixed.res.statusCode, fixed.res.body).toBe(200);
-
-      const detached = await inject(
-        'DELETE',
-        `/api/v1/service-requests/${dto.id}/files/${act.fileId}`,
-        ctx.admin.auth,
-      );
-      expect(detached.statusCode, detached.body).toBe(200);
-      const after = await card(dto.id);
-      expect(after.status).toBe('accepted');
-      expect(after.files.map((f) => f.filename)).toEqual(['akt-vernyy.pdf']);
-      expect(after.acceptanceSource).toBe('human');
-    });
-
-    /**
-     * Очередь на строке заявки (Р112) — обеими сторонами.
-     *
-     * Стенд один на оба порядка: строку заявки держит **третье** соединение, а обе ручки уходят в
-     * приложение при уже занятой строке и выстраиваются за ней. Так проверяется сериализация, а не
-     * удача планировщика: кто из двух запросов доберётся до базы первым, иначе решал бы цикл
-     * событий, и тест был бы зелёным при любом поведении сервера.
-     *
-     * Порядок ожидания задаёт сам PostgreSQL: освободившуюся строку он отдаёт ожидающим в порядке
-     * очереди, поэтому первым проходит тот, кто встал раньше, а второй решает уже по его
-     * результату — ради этого `lockRequest` и перечитывает строку под блокировкой.
-     */
-    async function underRowLock(
-      requestId: string,
-      first: () => Promise<Injected>,
-      second: () => Promise<Injected>,
-    ): Promise<[Injected, Injected]> {
-      const blocker = new pg.Client({ connectionString: DB_URL });
-      await blocker.connect();
-      const settled = { first: false, second: false };
-      try {
-        await blocker.query('BEGIN');
-        await blocker.query('SELECT id FROM service_requests WHERE id = $1 FOR UPDATE', [
-          requestId,
-        ]);
-
-        const firstP = first().then((res) => {
-          settled.first = true;
-          return res;
-        });
-        // Пауза задаёт порядок очереди: запрос, ушедший раньше, раньше и встаёт на блокировку.
-        await pause(250);
-        const secondP = second().then((res) => {
-          settled.second = true;
-          return res;
-        });
-        await pause(250);
-
-        // Обе ручки стоят на занятой строке: ответь любая сейчас — значит, она решает по
-        // состоянию, прочитанному до транзакции, и «сериализованы» осталось бы словом в
-        // комментарии.
-        expect(settled.first, 'первый запрос ждёт освобождения строки заявки').toBe(false);
-        expect(settled.second, 'второй запрос ждёт освобождения строки заявки').toBe(false);
-
-        await blocker.query('COMMIT');
-        return await Promise.all([firstP, secondP]);
-      } finally {
-        await blocker.query('ROLLBACK').catch(() => undefined);
-        await blocker.end();
-      }
-    }
-
-    it('приёмка успела первой — снятие документа видит «Принята» и отказывает (Р112)', async () => {
-      const dto = await requestIn('done', 'Гонка: приёмка впереди снятия');
-      const act = { fileId: await closingFileId(dto.id) };
-      const at = await version(dto.id);
-
-      const [accepted, detached] = await underRowLock(
-        dto.id,
-        () =>
-          inject('PATCH', `/api/v1/service-requests/${dto.id}/accept`, ctx.operator.auth, {
-            version: at,
-          }),
-        () =>
-          inject(
-            'DELETE',
-            `/api/v1/service-requests/${dto.id}/files/${act.fileId}`,
-            ctx.service.auth,
-          ),
-      );
+    it('у принятой заявки единственный акт снимается — планки «последний документ» нет', async () => {
+      const dto = await requestIn('done', 'Снятие акта после приёмки');
+      const act = await attachClosingDocument(dto.id);
+      const accepted = await acceptWork(dto.id);
       expect(accepted.statusCode, accepted.body).toBe(200);
-      // Снятие решает по статусу, перечитанному под блокировкой, а не по строке из
-      // `requireEditable`: та говорила «Ожидает приёмки», и по ней акт сняли бы у уже принятой
-      // заявки — та осталась бы без единственной бумаги.
-      expect(detached.statusCode, detached.body).toBe(403);
-
-      const after = await card(dto.id);
-      expect(after.status).toBe('accepted');
-      expect(after.files.map((f) => f.kind)).toEqual(['act']);
-    }, 30_000);
-
-    it('снятие успело первым — закрытие работ видит заявку без бумаги и отказывает (Н8)', async () => {
-      // Та же очередь на строке заявки, что и у приёмки, только планка теперь стоит на «Решена»:
-      // проверяется она **внутри** транзакции и после блокировки. Спроси её закрытие по DTO,
-      // прочитанному до транзакции, — работа предъявилась бы без единого документа.
-      const dto = await requestIn('in_work', 'Гонка: снятие впереди закрытия работ');
-      const act = await attach(dto.id, 'act', 'akt-gonka-snyatie.pdf');
-      expect(act.res.statusCode, act.res.body).toBe(200);
-      const at = await card(dto.id);
-
-      const [detached, completed] = await underRowLock(
-        dto.id,
-        () =>
-          inject(
-            'DELETE',
-            `/api/v1/service-requests/${dto.id}/files/${act.fileId}`,
-            ctx.service.auth,
-          ),
-        () =>
-          inject('PATCH', `/api/v1/service-requests/${dto.id}/complete`, ctx.service.auth, {
-            completedOn: TODAY,
-            items: at.items.map((item) => ({ id: item.id, performed: true })),
-            version: at.version,
-          }),
+      // Распорядитель чужих файлов: после приёмки исполнитель уже не снимает, а «Ведение» держит
+      // `files.manageAny`. Прежде эту ручку останавливал отказ «единственный документ, по которому
+      // заявку приняли»; бумагу принятая заявка больше не требует.
+      const detach = await inject(
+        'DELETE',
+        `/api/v1/service-requests/${dto.id}/files/${act}`,
+        ctx.admin.auth,
       );
-      // Заявка ещё не закрыта, акт подшивал сам исполнитель — снятие законно.
-      expect(detached.statusCode, detached.body).toBe(200);
-      expect(completed.statusCode, completed.body).toBe(422);
-      expect(completed.json().message).toContain('требует закрывающего документа');
-
-      const after = await card(dto.id);
-      expect(after.status).toBe('in_work');
-      expect(after.files).toEqual([]);
-    }, 30_000);
+      expect(detach.statusCode, detach.body).toBe(200);
+      expect((detach.json() as ServiceRequestDto).files).toEqual([]);
+      expect((await card(dto.id)).status).toBe('accepted');
+    });
   });
-  // ── Поимённый исполнитель: страж «одно из прав» (блокер, найденный волной В3) ──
-  /**
-   * Ходы исполнителя закрыты правом стороны — `serviceRequests.status` у «принять в работу» и
-   * отказа, `serviceRequests.estimate` у сметы, закрытия работ и примечания. У набора «Оргтехника:
-   * ИТ-служба» нет ни того, ни другого (план §7.2), а дугу поимённому исполнителю открывает
-   * назначение вместе с `serviceRequests.execute`. Пока страж требовал право стороны, он отвечал
-   * такому исполнителю 403 **раньше**, чем коридор успевал разрешить ему ход, и матрица §6 для него
-   * не работала ни при каком `execute`.
-   *
-   * Поэтому маршруты переведены на страж «одно из перечисленных прав». Проверяются обе половины
-   * решения, и порознь ни одна ничего не доказывает:
-   *
-   * - назначенный поимённо проходит свой коридор целиком — значит страж пускает;
-   * - держатель того же набора **без назначения** получает отказ, и отказ этот приходит **не от
-   *   стража**: его узнают по тексту («не может перевести заявку», «не ведёт смету этой заявки»),
-   *   а страж отвечал бы «Недостаточно прав для смены статуса». Совпади тексты — проверка
-   *   доказывала бы ровно противоположное тому, ради чего написана.
-   *
-   * Сервисной компании не меняется ничего: `.status` и `.estimate` у неё были и остались, и страж
-   * пускает её первым же членом выбора — это весь остальной файл.
-   */
+
   /**
    * Кандидаты в поимённые исполнители (§7.1) — своя ручка модуля, а не список учёток.
    *
@@ -4551,7 +3763,8 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
       expect(after.executors).toEqual([]);
       expect(after.service?.id).toBe(ctx.serviceCounterpartyId);
       expect(after.status).toBe('new');
-      expect(after.waitingOn).toBe('service');
+      // Остался один подрядчик, а он в портале не работает (ADR 0257): ждут «Ведение».
+      expect(after.waitingOn).toBe('operator');
     });
 
     /**
@@ -4873,7 +4086,7 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
       const after = (rolled.json() as { request: ServiceRequestDto }).request;
       expect(after.status).toBe('new');
       expect(after.service?.id).toBe(ctx.serviceCounterpartyId);
-      expect(after.waitingOn).toBe('service');
+      expect(after.waitingOn).toBe('operator');
       // Смета отката не касается: заявку вернули тому же исполнителю, и его работа никуда не делась.
       expect(after.estimateRevision).toBe(inWork.estimateRevision);
       expect(after.items).toHaveLength(inWork.items.length);
@@ -5016,8 +4229,8 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
       expect((started.json() as ServiceRequestDto).waitingOn).toBe('service');
 
       /**
-       * ЧЕТЫРЕ ДВЕРИ СМЕТНОГО КРУГА ОТВЕЧАЮТ ОДИНАКОВО — 422 «объём работ по ней не составляют»
-       * (Р5, фаза C §8). Спрашивает их НАЗНАЧЕННЫЙ исполнитель и «Ведение», то есть те самые
+       * ЧЕТЫРЕ ДВЕРИ СМЕТНОГО КРУГА ОТВЕЧАЮТ ОДИНАКОВО — 422 «объём работ в портале больше не
+       * составляют» (Р5, фаза C §8; с ADR 0257 — для любой заявки, а не только внутренней). Спрашивает их НАЗНАЧЕННЫЙ исполнитель и «Ведение», то есть те самые
        * стороны, которым эти ходы и положены: предмет негоден независимо от стороны, и отказ
        * обязан говорить про заявку, а не про человека.
        *
@@ -5040,9 +4253,7 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
           { ...body, version: await version(assigned.id) },
         );
         expect(res.statusCode, `${method} ${path}: ${res.body}`).toBe(422);
-        expect((res.json() as { message: string }).message, path).toContain(
-          'объём работ по ней не составляют',
-        );
+        expect((res.json() as { message: string }).message, path).toContain('больше не составляют');
       }
       // Согласование — четвёртая дверь и единственная чужая: её ход у «Ведения», и отвечает ей то
       // же самое. Подписываться под ценами, которых по заявке не бывает, некому.
@@ -5053,9 +4264,7 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
         { approved: true, version: await version(assigned.id) },
       );
       expect(approval.statusCode, approval.body).toBe(422);
-      expect((approval.json() as { message: string }).message).toContain(
-        'объём работ по ней не составляют',
-      );
+      expect((approval.json() as { message: string }).message).toContain('больше не составляют');
 
       /*
        * THE FIFTH DOOR — THE «ОБЪЁМ РАБОТ» DOCUMENT — SPEAKS ABOUT THE REQUEST TOO (workflow-fixes
@@ -5075,9 +4284,7 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
           who.id,
         );
         expect(res.statusCode, res.body).toBe(422);
-        expect((res.json() as { message: string }).message).toContain(
-          'объём работ по ней не составляют',
-        );
+        expect((res.json() as { message: string }).message).toContain('больше не составляют');
       }
 
       // "What was done" is written in words, in the request chat (the executor note it replaced
@@ -5164,18 +4371,8 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
       );
       expect(started.statusCode, started.body).toBe(200);
 
-      // The estimate does not change the status and has no corridor: the handler itself asks the
-      // side (`assertExecutorSide`), and it asks the same assignment. The chat asks it through
-      // `canWriteChat`: a set holder without the assignment is not a side of the conversation.
-      refused(
-        await inject(
-          'PUT',
-          `/api/v1/service-requests/${assigned.id}/estimate`,
-          ctx.strayExecutor.auth,
-          { items: ESTIMATE_ITEMS, version: await version(assigned.id) },
-        ),
-        'не ведёт объём работ этой заявки',
-      );
+      // The chat asks the side through `canWriteChat`: a set holder without the assignment is not
+      // a side of the conversation.
       refused(
         await inject(
           'POST',
@@ -5190,30 +4387,33 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
       );
 
       /*
-       * THE ESTIMATE IS ITS AUTHOR'S, NOT EVERY ASSIGNED PERSON'S (workflow-fixes plan Р6). The
-       * named executor of this mixed assignment is a real side of the request — he took it into
-       * work above — and still gets 403 at all four estimate doors: writing the lines, submitting,
-       * withdrawing and attaching the «Объём работ» document. The contractor's offer is written by
-       * the contractor; before Р6 the own employee could rewrite it through the API.
+       * THE ESTIMATE DOORS NO LONGER ASK THE SIDE (ADR 0257, section 2): they answer 422 about the
+       * request, before any side check, to the named executor, the stray holder and the contractor
+       * alike — the estimate of workflow-fixes plan Р6 («the contractor's offer is written by the
+       * contractor») has no author left. The case keeps one door of each kind so that the refusal
+       * stays one sentence, not a 403 that sends the person after a role that is gone.
        */
-      refused(
-        await inject(
-          'PUT',
-          `/api/v1/service-requests/${assigned.id}/estimate`,
-          ctx.namedExecutor.auth,
-          { items: ESTIMATE_ITEMS, version: await version(assigned.id) },
-        ),
-        'его составляет назначенная сервисная компания',
-      );
-      refused(
-        await inject(
+      for (const [method, path, body, who] of [
+        ['PUT', 'estimate', { items: ESTIMATE_ITEMS }, ctx.strayExecutor],
+        ['PUT', 'estimate', { items: ESTIMATE_ITEMS }, ctx.namedExecutor],
+        ['PATCH', 'estimate/submit', {}, ctx.namedExecutor],
+        [
           'PATCH',
-          `/api/v1/service-requests/${assigned.id}/estimate/submit`,
-          ctx.namedExecutor.auth,
-          { version: await version(assigned.id) },
-        ),
-        'не предъявляет объём работ',
-      );
+          'estimate/reopen',
+          { reason: 'хочу поправить цены подрядчика' },
+          ctx.strayExecutor,
+        ],
+        ['PUT', 'estimate', { items: ESTIMATE_ITEMS }, ctx.service],
+      ] as const) {
+        const res = await inject(
+          method,
+          `/api/v1/service-requests/${assigned.id}/${path}`,
+          who.auth,
+          { ...body, version: await version(assigned.id) },
+        );
+        expect(res.statusCode, `${method} ${path}: ${res.body}`).toBe(422);
+        expect((res.json() as { message: string }).message).toContain('больше не составляют');
+      }
       const ownEstimateFile = await attach(
         assigned.id,
         'estimate',
@@ -5221,65 +4421,16 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
         ctx.namedExecutor.auth,
         ctx.namedExecutor.id,
       );
-      refused(ownEstimateFile.res, 'прикладывает назначенная сервисная компания');
+      expect(ownEstimateFile.res.statusCode, ownEstimateFile.res.body).toBe(422);
 
-      // Доводим заявку до состояния, из которого закрывают работы, руками подрядчика — автора
-      // объёма работ.
-      const put = await inject(
-        'PUT',
-        `/api/v1/service-requests/${assigned.id}/estimate`,
-        ctx.service.auth,
-        { items: ESTIMATE_ITEMS, version: await version(assigned.id) },
-      );
-      expect(put.statusCode, put.body).toBe(200);
-      const contractorFile = await attach(assigned.id, 'estimate', `estimate-${randomUUID()}.pdf`);
-      expect(contractorFile.res.statusCode, contractorFile.res.body).toBe(200);
-      const submitted = await inject(
-        'PATCH',
-        `/api/v1/service-requests/${assigned.id}/estimate/submit`,
-        ctx.service.auth,
-        { version: await version(assigned.id) },
-      );
-      expect(submitted.statusCode, submitted.body).toBe(200);
-      refused(
-        await inject(
-          'PATCH',
-          `/api/v1/service-requests/${assigned.id}/estimate/reopen`,
-          ctx.namedExecutor.auth,
-          { reason: 'хочу поправить цены подрядчика', version: await version(assigned.id) },
-        ),
-        'не возвращает объём работ в правку',
-      );
-      const approved = await inject(
-        'PATCH',
-        `/api/v1/service-requests/${assigned.id}/estimate/approval`,
-        ctx.operator.auth,
-        { approved: true, version: await version(assigned.id) },
-      );
-      expect(approved.statusCode, approved.body).toBe(200);
-
-      // Возврат объёма работ в правку статуса не меняет — сторону и у него спрашивает обработчик.
-      refused(
-        await inject(
-          'PATCH',
-          `/api/v1/service-requests/${assigned.id}/estimate/reopen`,
-          ctx.strayExecutor.auth,
-          { reason: 'мне кажется, там ещё термоузел', version: await version(assigned.id) },
-        ),
-        'не возвращает объём работ в правку',
-      );
-
+      // Закрыть работы чужой ход остаётся чужим: отказ по стороне, не по предмету.
       const before = await card(assigned.id);
       refused(
         await inject(
           'PATCH',
           `/api/v1/service-requests/${assigned.id}/complete`,
           ctx.strayExecutor.auth,
-          {
-            completedOn: TODAY,
-            items: before.items.map((item) => ({ id: item.id, performed: true })),
-            version: before.version,
-          },
+          { completedOn: TODAY, items: [], version: before.version },
         ),
         'не может перевести заявку',
       );
@@ -5632,66 +4783,90 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
     });
 
     /**
-     * ЗАКРЫТИЕ ВНУТРЕННЕЙ ЗАЯВКИ НЕ ПРИНИМАЕТ ТЕЛА, СОБРАННОГО ВОКРУГ СМЕТЫ (Р6, фаза C §8).
+     * СТАРОЕ ТЕЛО ЗАКРЫТИЯ ПРИНИМАЕТСЯ, А НЕ ОТБИВАЕТСЯ (ADR 0257, section 2; прежде — Р6, фаза C §8).
      *
-     * Отправитель такого тела ровно один — залежавшаяся вкладка старой сборки: она рисует таблицу
-     * объёма работ, собирает отметки по строкам, скидку и расходники и шлёт всё это закрытием. В
-     * фазе A сервер её терпел и присланное молча не применял; терпимость снята, и случай сторожит
-     * именно ЗАМЕНУ молчания отказом. Цена ошибки — тихое расхождение: человек видел бы «работы
-     * закрыты», а введённые им цифры не попали бы никуда, и узнал бы он об этом на сверке.
+     * Отправитель такого тела — залежавшаяся вкладка старой сборки: она рисует таблицу объёма работ,
+     * собирает отметки по строкам, скидку и расходники и шлёт всё это закрытием. Раньше сервер
+     * отвечал ей 422; теперь заявка закрывается, а присланное отбрасывается и называется в аудите
+     * (`ignoredLegacy`). Отказать значило бы потерять закрытие: человек закрыл работы, и «ошибка»
+     * там, где работа сделана, хуже отброшенных цифр, которых по заявке всё равно не фиксируют.
      *
-     * Три поля проверяются ПОРОЗНЬ, а не одним телом со всем сразу: слитые в один запрос, они
-     * доказывали бы, что отказ приходит хоть на что-нибудь, — и запрет по любому из трёх мог бы
-     * тихо исчезнуть, оставив случай зелёным.
-     *
-     * Четвёртой строкой — законное тело: `items: []` ОБЯЗАН проходить (Н8). Массив объявлен схемой
-     * обязательным, и запрети мы поле целиком, внутреннее закрытие стало бы невозможным вовсе.
-     * Без этой половины случай был бы доказательством того, что закрытие сломано.
+     * Поля проверяются ПОРОЗНЬ — строки, расходники, скидка, скидка без суммы (Q7), — каждое на
+     * своей заявке: слитые в одно тело, они доказывали бы, что принято хоть что-нибудь, а потеря
+     * любого из трёх оговорок осталась бы незамеченной.
      */
-    it('внутреннее закрытие отбивает строки, расходники и скидку — и принимает пустое тело', async () => {
-      const request = await internalWithHistory('Фаза C: старое тело закрытия');
-      const complete = async (body: Record<string, unknown>): Promise<Injected> =>
-        inject('PATCH', `/api/v1/service-requests/${request.id}/complete`, ctx.namedExecutor.auth, {
-          completedOn: TODAY,
-          items: [],
-          ...body,
-          version: await version(request.id),
-        });
+    it('внутреннее закрытие принимает старое тело и называет отброшенное в аудите', async () => {
+      const metadataOf = async (id: string): Promise<Record<string, unknown>> => {
+        const audit = await ctx.db.execute<{ metadata: Record<string, unknown> }>(sql`
+          SELECT metadata FROM audit_log
+           WHERE entity_type = 'serviceRequest' AND entity_id = ${id}
+             AND action = 'serviceRequest.complete'`);
+        expect(audit.rows).toHaveLength(1);
+        return audit.rows[0]!.metadata;
+      };
+      const closeWith = async (
+        description: string,
+        body: (request: ServiceRequestDto) => Record<string, unknown>,
+      ): Promise<{ request: ServiceRequestDto; res: Injected }> => {
+        const request = await internalWithHistory(description);
+        const res = await inject(
+          'PATCH',
+          `/api/v1/service-requests/${request.id}/complete`,
+          ctx.namedExecutor.auth,
+          { completedOn: TODAY, items: [], ...body(request), version: request.version },
+        );
+        return { request, res };
+      };
 
       // 1. Отметки по строкам объёма работ — ровно то, что шлёт старое окно закрытия ремонта.
-      const withItems = await complete({
-        items: request.items.map((item) => ({ id: item.id, performed: true })),
-      });
-      expect(withItems.statusCode, withItems.body).toBe(422);
-      expect((withItems.json() as { message: string }).message).toContain(
-        'стоимость работ не фиксируется',
-      );
+      const withItems = await closeWith('Старое тело: строки', (r) => ({
+        items: r.items.map((item) => ({ id: item.id, performed: true })),
+      }));
+      expect(withItems.res.statusCode, withItems.res.body).toBe(200);
+      expect(await metadataOf(withItems.request.id)).toMatchObject({ ignoredLegacy: { items: 1 } });
+      // Строки остались планом: ни отметки, ни гарантии, — отброшенное нигде не применено.
+      const kept = await card(withItems.request.id);
+      expect(kept.status).toBe('done');
+      expect(kept.items[0]!.performed).toBeNull();
+      expect(kept.items[0]!.warrantyUntil).toBeNull();
 
-      // 2. Расходники: списывать со склада по ремонтной заявке нечего, и молча проглоченный
-      //    список означал бы, что кладовщик ждёт движения, которого не будет.
-      const withConsumables = await complete({
+      // 2. Расходники по ремонтной заявке: списывать со склада нечего, и склад не двигается.
+      const withConsumables = await closeWith('Старое тело: расходники', () => ({
         consumables: [{ id: '00000000-0000-4000-8000-000000000009', issuedQuantity: 1 }],
+      }));
+      expect(withConsumables.res.statusCode, withConsumables.res.body).toBe(200);
+      expect(await metadataOf(withConsumables.request.id)).toMatchObject({
+        ignoredLegacy: { consumables: 1 },
       });
-      expect(withConsumables.statusCode, withConsumables.body).toBe(422);
 
-      // 3. Скидка с причиной: обе половины сразу — порознь их отбивает проверка пары, и случай
-      //    доказывал бы её вместо запрета денег по внутренней заявке.
-      const withAdjustment = await complete({
+      // 3. Скидка с причиной: итога нет, и ничего не корректируется.
+      const withAdjustment = await closeWith('Старое тело: скидка', () => ({
         adjustmentAmount: -500,
         adjustmentReason: 'скидка за задержку',
+      }));
+      expect(withAdjustment.res.statusCode, withAdjustment.res.body).toBe(200);
+      expect(await metadataOf(withAdjustment.request.id)).toMatchObject({
+        ignoredLegacy: { adjustmentAmount: -500 },
       });
-      expect(withAdjustment.statusCode, withAdjustment.body).toBe(422);
-      expect((withAdjustment.json() as { message: string }).message).toContain(
-        'стоимость работ не фиксируется',
-      );
+      const closed = await card(withAdjustment.request.id);
+      expect(closed.completion?.adjustmentAmount).toBeNull();
+      expect(closed.completion?.adjustmentReason).toBe('');
 
-      // Ни одна попытка заявку не сдвинула: отказ обязан быть отказом, а не половиной закрытия.
-      expect((await card(request.id)).status).toBe('in_work');
+      // 4. Причина без суммы (Q7): окно прежнего образца оставляло её после снятой галочки скидки,
+      //    и прежде сервер отвечал 422. Теперь причина отбрасывается молча — и в аудит не идёт:
+      //    ничего из неё не применялось.
+      const reasonOnly = await closeWith('Старое тело: причина без суммы', () => ({
+        adjustmentReason: 'скидка за задержку',
+      }));
+      expect(reasonOnly.res.statusCode, reasonOnly.res.body).toBe(200);
+      expect(await metadataOf(reasonOnly.request.id)).not.toHaveProperty('ignoredLegacy');
 
-      // 4. И законное тело нового портала проходит тем же ходом.
-      const ok = await complete({ comment: 'Почистил, старую смету не трогаю' });
-      expect(ok.statusCode, ok.body).toBe(200);
-      expect((ok.json() as ServiceRequestDto).status).toBe('done');
+      // 5. И законное тело нового портала проходит тем же ходом — без следа в аудите.
+      const plain = await closeWith('Новое тело: дата и слово', () => ({
+        comment: 'Почистил, старую смету не трогаю',
+      }));
+      expect(plain.res.statusCode, plain.res.body).toBe(200);
+      expect(await metadataOf(plain.request.id)).not.toHaveProperty('ignoredLegacy');
     });
 
     /**
@@ -5796,35 +4971,39 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
     });
 
     /**
-     * ЗАЯВКА ПОДРЯДЧИКА ЗАКРЫВАЕТСЯ ПО-ПРЕЖНЕМУ ТОЛЬКО ПО СОГЛАСОВАННОЙ РЕВИЗИИ.
-     *
-     * Условие сверки перестало спрашивать вид заявки и спрашивает признак Р4 — «нужен ли по ней
-     * объём работ», — и `kind === 'repair'` растворился в нём как половина. Половина, которой не
-     * стало видно, обязана остаться работающей: у заявки с подрядчиком признак истинен, и сверка
-     * держит её так же, как держала. Иначе снятие шага у внутреннего ремонта тихо сняло бы планку
-     * и у коммерческого.
+     * СВЕРКИ РЕВИЗИЙ ПРИ ЗАКРЫТИИ БОЛЬШЕ НЕТ (ADR 0257, section 2). Прежде заявку подрядчика без
+     * свежей подписи в «Решена» не пускали (409 «согласуйте объём работ заново», Р4): платёж шёл по
+     * согласованному объёму. Объёма работ в портале больше нет, подписать его некому, и такая
+     * заявка закрывается как любая другая — а ожидание подписи гасится тем же патчем.
      */
-    it('заявку подрядчика без свежей подписи в «Решена» не пускают — 409 (Р4 не ослабил сверку)', async () => {
-      const request = await requestIn('in_work', 'Сверка ревизий после Р4');
-      // Новое предъявление обесценивает прежнюю подпись: ревизия 2 не согласована никем.
-      const pending = await submitEstimate(request.id);
-      expect(pending.estimatePendingRevision).toBe(pending.estimateRevision);
+    it('заявку подрядчика с неподписанной ревизией закрывают без согласования — 200', async () => {
+      const request = await requestIn('in_work', 'Закрытие при неподписанной ревизии');
+      // Новое предъявление обесценивает прежнюю подпись: ревизия 2 не согласована никем. Состояние
+      // собрано SQL — двери предъявления закрыты, а заявки с таким ожиданием в базе есть.
+      await ctx.db.execute(sql`
+        UPDATE service_requests
+           SET estimate_revision = 2, estimate_pending_revision = 2,
+               estimate_pending_source = 'submit', version = version + 1
+         WHERE id = ${request.id}`);
+      const pending = await card(request.id);
+      expect(pending.estimatePendingRevision).toBe(2);
+      // Ждут оператора: подписи под ревизией не ждёт никто.
+      expect(pending.waitingOn).toBe('operator');
 
       const res = await inject(
         'PATCH',
         `/api/v1/service-requests/${request.id}/complete`,
         ctx.service.auth,
-        {
-          completedOn: TODAY,
-          items: (await card(request.id)).items.map((item) => ({ id: item.id, performed: true })),
-          version: await version(request.id),
-        },
+        { completedOn: TODAY, items: [], version: pending.version },
       );
-      expect(res.statusCode, res.body).toBe(409);
-      expect((res.json() as { message: string }).message).toContain(
-        'согласуйте объём работ заново',
-      );
-      expect((await card(request.id)).status).toBe('in_work');
+      expect(res.statusCode, res.body).toBe(200);
+      const done = res.json() as ServiceRequestDto;
+      expect(done.status).toBe('done');
+      expect(done.estimatePendingRevision).toBeNull();
+      expect(done.estimatePendingSource).toBeNull();
+      // Принимает оператор — и подпись под ревизией 2 у него не спрашивают.
+      const accepted = await acceptWork(request.id);
+      expect(accepted.statusCode, accepted.body).toBe(200);
     });
   });
 
@@ -5869,7 +5048,11 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
     }, 60_000);
   });
 
-  it('operator explicitly closes a contractor repair without a document; contractor cannot use the override', async () => {
+  // The compatibility door of an open old tab (ADR 0257, section 2): `forceWithoutDocument` overrode
+  // a closing-document bar that no longer exists, but a bundle of contract 8 still draws the button
+  // and must not turn into a 403 for the operator. The contractor still cannot use the flag, and
+  // the reason is still required — the same two refusals the old tab was written against.
+  it('old tab: the operator closes a contractor repair with the compatibility flag; the contractor cannot use it', async () => {
     const request = await requestIn('in_work', 'Force close without closing evidence');
     const before = await card(request.id);
     const body = {

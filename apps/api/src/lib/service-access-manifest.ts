@@ -557,19 +557,22 @@ export const SERVICE_ACCESS_MANIFEST = {
 
   // ── Документы ──
   /*
-   * Подшивка. НАХОДКА Н2 ЗАКРЫТА (Р3), и строка изменилась вместе с кодом: `side: 'any'` означало,
-   * что стороны ручка не спрашивает вовсе, — а право `serviceRequests.files` есть и у заказчика, и
-   * у сервисной компании, и у ИТ-службы по всей компании. Виды `act`, `invoice`, `warranty_card`
-   * разрешены уже в «В работе», и наличие любого снимает планку закрывающего документа: основание
-   * платежа вправе был подшить любой, кому заявка видна.
+   * Attaching a document. The route guard is `serviceRequests.files`, which the service
+   * counterparty no longer holds (ADR 0257, section 2, decision 6): the contractor neither uploads
+   * nor deletes files, and a mailed act or invoice is laid on the card by «Ведение». The closing
+   * document is not a bar of anything any more — no completion, acceptance or auto-close asks for
+   * one — so attaching `act`, `invoice` or `warranty_card` moves no request; what the door still
+   * decides is whose paper it is.
    *
-   * Теперь сторона спрашивается в теле (`assertFileKindAllowed` → `canAttachServiceFileSide`), и
-   * объявлена она `'executor'` — по главному виду, закрывающему документу. Вторая сторона у него
-   * есть и записана здесь же, комментарием, как у `estimate/approval`: `act`, `invoice` и
-   * `warranty_card` кладёт ещё и «Ведение» (`serviceRequests.status`) — акт приходит почтой, и
-   * сканирует его тот, кто ведёт заявку. У `attachment` стороны нет вовсе (фотографию поломки
-   * грузит заказчик), у `estimate` — только исполнитель. Пятизначный `side` этого не выражает, и
-   * доказывает разницу прогон §6.11–§6.13, а не одно это поле.
+   * FINDING Н2 STAYS CLOSED (Р3): `side: 'any'` would mean the door asks no side at all, while
+   * `serviceRequests.files` is held by the customer, the IT service company-wide and others. The
+   * side is asked in the body (`assertFileKindAllowed` → `canAttachServiceFileSide`) and is
+   * declared `'executor'` by the main kind of the table. The second side the table names is written
+   * here as a comment, as at `estimate/approval`: `act`, `invoice` and `warranty_card` are laid by
+   * «Ведение» (`serviceRequests.status`) too. `attachment` has no side (the requester loads the
+   * photo of the breakdown), and `estimate` is refused to everyone with one 422 — nobody is the
+   * author of an estimate any more. A five-valued `side` cannot express this, and the run of
+   * §6.11–§6.13 proves the difference, not this field alone.
    */
   'POST /api/v1/service-requests/:id/files': {
     scope: 'visibility',

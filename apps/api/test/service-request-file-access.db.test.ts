@@ -344,10 +344,15 @@ async function requestWithAllKinds(
   const attachment = await attach(id, 'attachment', ctx.customer);
   await assign(id, { serviceCounterpartyId: ctx.counterpartyId });
   await start(id, ctx.service);
-  const estimate = await attach(id, 'estimate', ctx.service);
-  const act = await attach(id, 'act', ctx.service);
-  const invoice = await attach(id, 'invoice', ctx.service);
-  const warrantyCard = await attach(id, 'warranty_card', ctx.service);
+  // ADR 0257, section 2: the contractor no longer uploads and the estimate kind is closed to the
+  // doors, so the documents are laid by «Ведение» (the act, the invoice, the warranty card) and the
+  // estimate document — a state that only old requests still carry — as a raw row, which is what
+  // the cases below read.
+  const estimate = await uploadedFile(ctx.service.id, `estimate-${randomUUID()}.pdf`);
+  await link(id, estimate, 'estimate', ctx.service.id);
+  const act = await attach(id, 'act', ctx.operator);
+  const invoice = await attach(id, 'invoice', ctx.operator);
+  const warrantyCard = await attach(id, 'warranty_card', ctx.operator);
   return { id, files: { attachment, estimate, act, invoice, warranty_card: warrantyCard } };
 }
 

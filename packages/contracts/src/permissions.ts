@@ -1465,7 +1465,9 @@ export const COUNTERPARTY_TYPE_PERMISSIONS: Record<CounterpartyType, readonly Pe
   // свой модуль — он будет строкой здесь, а не новой ролью.
   supplier: [],
   // Сервисная компания (ADR 0085) — исполнитель заявок на обслуживание оргтехники: видит
-  // назначенные ему заявки, ведёт смету, двигает свою часть цикла и подшивает акт со счётом.
+  // назначенные ему заявки и двигает свою часть цикла. Смету и документы в портале она больше не
+  // ведёт (ADR 0257): права `estimate` и `finance` остаются у неё как чтение истории, а загрузки
+  // файлов нет.
   //
   // Справочника оргтехники у сервиса нет намеренно: «его» техника в справочнике ничем не отмечена,
   // и право означало бы доступ ко всему парку компании — реквизиты нужной единицы приходят
@@ -1482,7 +1484,14 @@ export const COUNTERPARTY_TYPE_PERMISSIONS: Record<CounterpartyType, readonly Pe
     'serviceRequests.finance',
     'serviceRequests.estimate',
     'serviceRequests.status',
-    'serviceRequests.files',
+    /*
+     * NO `serviceRequests.files` (ADR 0257, section 2): the contractor writes by email and does not
+     * upload to the request — documents reach the card through the operator (the «Документы» tab or
+     * a chat attachment). The right was the only door of both `POST /:id/files` and `DELETE
+     * /:id/files/:fileId`, so taking it off closes upload and removal of his own files at once.
+     * The line is the code (this table), not a database grant: a DB-only change would do nothing,
+     * which is why the removal lives here and has no migration.
+     */
   ],
 };
 

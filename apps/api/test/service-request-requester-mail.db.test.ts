@@ -585,21 +585,23 @@ describe.skipIf(!DB_URL)('письма заявителю (живая схема
     expect(await requesterLetters(request.id)).toHaveLength(1);
   });
 
-  it('4 и 10. отказ по объёму работ — письмо об отмене; ни суммы, ни вложений, ни документов', async () => {
+  it('4 и 10. отмена заявки со сметой — письмо об отмене; ни суммы, ни вложений, ни документов', async () => {
     const request = await createRequest(ctx.author, 'r4refuse');
     await assignService(request.id);
     await patch(request.id, 'start', {});
-    const items = await inject(
-      'PUT',
-      `/api/v1/service-requests/${request.id}/estimate`,
-      ctx.admin.auth,
-      {
-        items: [{ kind: 'part', name: 'Ролик подачи', quantity: 1, unitPrice: 2500 }],
-        version: await version(request.id),
-      },
-    );
-    expect(items.statusCode, items.body).toBe(200);
-    await patch(request.id, 'estimate/submit', { warrantyRepair: false });
+    // The estimate is the state of a request of the previous releases (ADR 0257, section 2: the
+    // doors that wrote it answer 422), and what the case proves is that the requester's letter
+    // does not carry it. The refusal door the case used to cancel through is gone, so the same
+    // cancellation comes from the status door, with the same reason.
+    await ctx.db.execute(sql`
+      INSERT INTO service_request_items (request_id, kind, name, quantity, unit_price, sort_order)
+      VALUES (${request.id}, 'part', 'Ролик подачи', 1, 2500, 100)`);
+    await ctx.db.execute(sql`
+      UPDATE service_requests
+         SET estimate_revision = 1, estimated_total_amount = 2500.00, estimate_submitted_at = now(),
+             estimate_pending_revision = 1, estimate_pending_source = 'submit',
+             version = version + 1
+       WHERE id = ${request.id}`);
     // A document with a telling name: the author's body must name neither it nor the count.
     const file = await ctx.db.execute<{ id: string }>(sql`
       INSERT INTO files (bucket, object_key, filename, content_type, size, status, uploaded_by)
@@ -611,10 +613,9 @@ describe.skipIf(!DB_URL)('письма заявителю (живая схема
       VALUES (${request.id}, ${file.rows[0]!.id}, 'invoice', ${ctx.admin.id})`);
     const before = (await requesterLetters(request.id)).length;
 
-    await patch(request.id, 'estimate/approval', {
-      approved: false,
+    await patch(request.id, 'status', {
+      status: 'cancelled',
       reason: 'Ремонт дороже нового аппарата',
-      resolution: 'Покупаем новый аппарат',
     });
     const letters = await requesterLetters(request.id);
     expect(letters).toHaveLength(before + 1);

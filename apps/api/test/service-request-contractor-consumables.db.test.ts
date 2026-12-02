@@ -742,14 +742,24 @@ describe.skipIf(!DB_URL)('заявка на расходники у подряд
       expect(allowed.statusCode, allowed.body).toBe(200);
     });
 
-    it('DELETE /files/:id: подрядчику 404 как у «связи нет», файл остаётся; администратору — можно', async () => {
+    it('DELETE /files/:id: подрядчику отказ стража (403) для любого id, файл остаётся; администратору — можно', async () => {
       const fixture = await consumablesRequest('contractor');
       const refused = await inject(
         'DELETE',
         `${REQUESTS}/${fixture.id}/files/${fixture.documentId}`,
         ctx.service.auth,
       );
-      expect(refused.statusCode, refused.body).toBe(404);
+      // Было 404 «как у связи, которой нет»: страж ручки пропускал подрядчика, и на строке заявки
+      // скрывали, что документ в ней лежит. С ADR 0257 (section 2) у подрядчика нет права на файлы
+      // вовсе, и страж отвечает 403 ДО любого чтения заявки — на любой id, существующий или нет, то
+      // есть сам ответ про документы ничего не сообщает.
+      expect(refused.statusCode, refused.body).toBe(403);
+      const unknown = await inject(
+        'DELETE',
+        `${REQUESTS}/${fixture.id}/files/00000000-0000-4000-8000-000000000001`,
+        ctx.service.auth,
+      );
+      expect(unknown.statusCode, unknown.body).toBe(403);
       const still = await ctx.db.execute(sql`
         SELECT 1 FROM service_request_files WHERE request_id = ${fixture.id}::uuid
            AND file_id = ${fixture.documentId}::uuid`);

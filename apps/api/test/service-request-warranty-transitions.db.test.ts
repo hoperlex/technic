@@ -243,29 +243,6 @@ function createRequest(
   });
 }
 
-/**
- * Загруженный файл строкой в `files`. Первое из двух мест прямого SQL: настоящая загрузка идёт
- * через presign в S3, которого в тесте нет, а предмет проверки — гарантии, а не транспорт.
- */
-async function uploadedFile(filename: string): Promise<string> {
-  const res = await ctx.db.execute<{ id: string }>(sql`
-    INSERT INTO files (bucket, object_key, filename, content_type, size, status, uploaded_by)
-    VALUES ('test', ${`wt/${RUN}/${randomUUID()}`}, ${filename}, 'application/pdf', 2048,
-            'pending', ${ctx.service.id})
-    RETURNING id`);
-  return res.rows[0]!.id;
-}
-
-/** Акт исполнителя: без закрывающего документа заявку подрядчика в «Решена» не пускают (Н8). */
-async function attachAct(id: string): Promise<void> {
-  const fileId = await uploadedFile(`akt-${randomUUID()}.pdf`);
-  const res = await inject('POST', `${REQUESTS}/${id}/files`, ctx.service.auth, {
-    fileIds: [fileId],
-    kind: 'act',
-  });
-  expect(res.statusCode, res.body).toBe(200);
-}
-
 interface EstimateLine {
   kind: 'part' | 'service';
   name: string;
@@ -275,9 +252,14 @@ interface EstimateLine {
 }
 
 /**
- * Заявка, доведённая до «В работе» с СОГЛАСОВАННЫМ объёмом работ и подшитым актом — общий вход всех
- * семи случаев. Одним помощником, а не семью выписанными цепочками: предмет файла начинается с
- * закрытия работ, и повторённый семь раз цикл разъехался бы с первой же правкой соседнего плана.
+ * Заявка, доведённая до «В работе» с СОГЛАСОВАННЫМ объёмом работ — общий вход всех случаев. Одним
+ * помощником, а не выписанными цепочками: предмет файла начинается с закрытия работ, и повторённый
+ * в каждом случае цикл разъехался бы с первой же правкой соседнего плана.
+ *
+ * ОБЪЁМ РАБОТ ЗАПИСЫВАЕТСЯ ПРЯМЫМ SQL (ADR 0257, section 2): двери, которыми его составляли и
+ * согласовывали, отвечают 422, а заявки с такими строками и обещанными гарантиями в базе есть —
+ * ради них и живут матрица сбросов, снимок в аудите и реестр, которые проверяет этот файл. Акта
+ * больше не нужно: закрывающего документа никто не обязан иметь.
  */
 async function requestReadyToComplete(tag: string, items: EstimateLine[]): Promise<string> {
   const equipmentId = await makeEquipment(tag);
@@ -297,22 +279,28 @@ async function requestReadyToComplete(tag: string, items: EstimateLine[]): Promi
   });
   expect(started.statusCode, started.body).toBe(200);
 
-  const put = await inject('PUT', `${REQUESTS}/${id}/estimate`, ctx.service.auth, {
-    items,
-    version: (started.json() as ServiceRequestDto).version,
-  });
-  expect(put.statusCode, put.body).toBe(200);
-  const submitted = await inject('PATCH', `${REQUESTS}/${id}/estimate/submit`, ctx.service.auth, {
-    version: (put.json() as ServiceRequestDto).version,
-  });
-  expect(submitted.statusCode, submitted.body).toBe(200);
-  const approved = await inject('PATCH', `${REQUESTS}/${id}/estimate/approval`, ctx.operator.auth, {
-    approved: true,
-    version: (submitted.json() as ServiceRequestDto).version,
-  });
-  expect(approved.statusCode, approved.body).toBe(200);
-
-  await attachAct(id);
+  let order = 0;
+  let total = 0;
+  for (const item of items) {
+    order += 1;
+    total += (item.quantity ?? 1) * item.unitPrice;
+    await ctx.db.execute(sql`
+      INSERT INTO service_request_items (request_id, kind, name, quantity, unit_price,
+                                         warranty_months, sort_order)
+      VALUES (${id}, ${item.kind}, ${item.name}, ${item.quantity ?? 1}, ${item.unitPrice},
+              ${item.warrantyMonths ?? null}, ${order * 100})`);
+  }
+  await ctx.db.execute(sql`
+    INSERT INTO service_request_estimate_revisions (request_id, revision, format, state,
+                                                    submitted_by, total_amount)
+    VALUES (${id}, 1, 'items', 'active', ${ctx.service.id}, ${total.toFixed(2)})`);
+  await ctx.db.execute(sql`
+    UPDATE service_requests
+       SET estimate_revision = 1, estimated_total_amount = ${total.toFixed(2)},
+           estimate_submitted_at = now(), approved_estimate_revision = 1,
+           estimate_approved_at = now(), estimate_approved_by = ${ctx.operator.id},
+           estimate_approval_source = 'human', version = version + 1
+     WHERE id = ${id}`);
   return id;
 }
 
@@ -323,17 +311,44 @@ interface Fact {
   warrantyUntil?: string;
 }
 
+/**
+ * Закрытие работ, каким оно оставляло строки в прежних выпусках: заявка закрывается плоской ручкой
+ * (дата и слово, без строк — ADR 0257, section 2), а отметка выполнения и дата гарантии ставятся
+ * прямым SQL: ручка их больше не пишет, а читают их возврат на доработку, откат, реестр гарантий и
+ * обращения — то есть всё, что проверяет этот файл. Дата из талона помечается введённой руками,
+ * расчётная — «сегодня плюс обещанные месяцы» календарём.
+ *
+ * Ответ — тот же, что у ручки закрытия, но с карточкой, прочитанной ПОСЛЕ расстановки факта: так
+ * случаи читают итог одним взглядом, как читали его прежде.
+ */
 async function complete(id: string, facts: Fact[], completedOn: string = TODAY) {
   const before = await card(id);
-  return inject('PATCH', `${REQUESTS}/${id}/complete`, ctx.service.auth, {
+  const res = await inject('PATCH', `${REQUESTS}/${id}/complete`, ctx.service.auth, {
     completedOn,
-    items: facts.map((fact) => ({
-      id: itemNamed(before, fact.name).id,
-      performed: fact.performed,
-      ...(fact.warrantyUntil === undefined ? {} : { warrantyUntil: fact.warrantyUntil }),
-    })),
+    items: [],
     version: before.version,
   });
+  if (res.statusCode !== 200) return res;
+  for (const fact of facts) {
+    const row = await ctx.db.execute<{ warranty_months: number | null }>(sql`
+      SELECT warranty_months FROM service_request_items
+       WHERE request_id = ${id} AND name = ${fact.name}`);
+    const months = row.rows[0]?.warranty_months ?? null;
+    const until = !fact.performed
+      ? null
+      : (fact.warrantyUntil ?? (months ? plusMonths(completedOn, months) : null));
+    await ctx.db.execute(sql`
+      UPDATE service_request_items
+         SET performed = ${fact.performed}, warranty_until = ${until},
+             warranty_until_manual = ${fact.performed && fact.warrantyUntil !== undefined}
+       WHERE request_id = ${id} AND name = ${fact.name}`);
+  }
+  const after = await card(id);
+  return {
+    statusCode: res.statusCode,
+    body: JSON.stringify(after),
+    json: () => after,
+  } as unknown as typeof res;
 }
 
 /** Приёмка работы: без неё по гарантии позиции не обращаются (четыре условия Р26). */
@@ -500,57 +515,48 @@ describe.skipIf(!DB_URL)('гарантии в переходах заявки н
   // ── 1. Закрытие работ без талона: дату считает сервер ──
 
   describe('закрытие без талона', () => {
-    it('дата = «дата выполнения + месяцы», ручной пометки нет; без месяцев даты нет', async () => {
+    it('закрытие больше не выставляет гарантий: ни дат, ни снимка в аудите (ADR 0257)', async () => {
       /*
-       * Базовая строка таблицы §4.1: у гарантии результата режим ВЫЧИСЛЯЕМЫЙ по умолчанию.
-       * Три строки разом, потому что вместе они разводят три законных исхода закрытия (Р4):
-       * «расчёт», «гарантия не указана» и «работа не выполнялась». Порознь первый зеленел бы и
-       * тогда, когда сервер ставит дату всякой строке подряд.
+       * Базовая строка таблицы §4.1 была про то, что дату гарантии выставляет закрытие: «дата
+       * выполнения + месяцы» календарём, у «Чистки» без месяцев даты нет, у невыполненной тоже.
+       * Закрытие теперь плоское — дата и слово, — строк оно не читает, и ни одна из трёх клеток не
+       * возникает: у заявки, закрытой после выката, гарантии по строкам НЕТ, а в реестр она не
+       * попадает. Даты, записанные прежними выпусками, остаются и читаются — этим и занят остаток
+       * файла: возврат, откат, переназначение, отмена, границы дат.
        */
       const id = await requestReadyToComplete('calc', [
         { kind: 'part', name: 'Ролик подачи', unitPrice: 1800, warrantyMonths: 6 },
         { kind: 'service', name: 'Чистка узла подачи', unitPrice: 1500 },
-        { kind: 'part', name: 'Тормозная площадка', unitPrice: 900, warrantyMonths: 12 },
       ]);
-      const res = await complete(id, [
-        { name: 'Ролик подачи', performed: true },
-        { name: 'Чистка узла подачи', performed: true },
-        { name: 'Тормозная площадка', performed: false },
-      ]);
+      const before = await card(id);
+      const res = await inject('PATCH', `${REQUESTS}/${id}/complete`, ctx.service.auth, {
+        completedOn: TODAY,
+        // Тело окна закрытия прежнего образца: отметки по строкам, дата из талона. Сервер принимает
+        // и отбрасывает — это и проверяется.
+        items: before.items.map((item) => ({
+          id: item.id,
+          performed: true,
+          warrantyUntil: plusMonths(TODAY, 24),
+        })),
+        version: before.version,
+      });
       expect(res.statusCode, res.body).toBe(200);
       const dto = res.json() as ServiceRequestDto;
       expect(dto.status).toBe('done');
+      for (const item of dto.items) {
+        expect(item).toMatchObject({
+          performed: null,
+          warrantyUntil: null,
+          warrantyUntilManual: false,
+        });
+      }
+      // Обещанные месяцы — план — остаются на строке: их стирать нечем и незачем.
+      expect(itemNamed(dto, 'Ролик подачи').warrantyMonths).toBe(6);
 
-      // Месяцы календарные, а не по тридцать дней: в талоне срок тоже написан месяцами.
-      expect(itemNamed(dto, 'Ролик подачи')).toMatchObject({
-        performed: true,
-        warrantyMonths: 6,
-        warrantyUntil: plusMonths(TODAY, 6),
-        warrantyUntilManual: false,
-      });
-      // «Гарантия не указана» — законный исход (Р4): ни обещанных месяцев, ни талона.
-      expect(itemNamed(dto, 'Чистка узла подачи')).toMatchObject({
-        performed: true,
-        warrantyMonths: null,
-        warrantyUntil: null,
-        warrantyUntilManual: false,
-      });
-      // Обещание, не ставшее сроком: работу не делали, и гарантии на неё не бывает (CHECK базы).
-      expect(itemNamed(dto, 'Тормозная площадка')).toMatchObject({
-        performed: false,
-        warrantyMonths: 12,
-        warrantyUntil: null,
-        warrantyUntilManual: false,
-      });
-
-      // Что выдали — снимком в аудите закрытия (Р77): сама строка помнит одно последнее значение.
-      const granted = (await lastAudit('serviceRequest.complete', id)).grantedWarranties as {
-        name: string;
-        warrantyUntil: string;
-      }[];
-      expect(granted.map((w) => [w.name, w.warrantyUntil])).toEqual([
-        ['Ролик подачи', plusMonths(TODAY, 6)],
-      ]);
+      const audit = await lastAudit('serviceRequest.complete', id);
+      expect(audit).not.toHaveProperty('grantedWarranties');
+      expect(audit).toHaveProperty('ignoredLegacy');
+      expect((await warranties()).map((row) => row.requestId)).not.toContain(id);
     });
 
     it('НАХОДКА Н6: база пропускает «выполнено, месяцы обещаны, даты нет» — CHECK’а ещё нет', async () => {
@@ -588,77 +594,6 @@ describe.skipIf(!DB_URL)('гарантии в переходах заявки н
         'service_request_items_warranty_months_check',
         'service_request_items_warranty_performed_check',
       ]);
-    });
-  });
-
-  // ── 2. Закрытие с талоном: бумага побеждает расчёт ──
-
-  describe('закрытие по талону', () => {
-    it('дата из талона побеждает расчёт и помечается ручной', async () => {
-      /*
-       * Строка §4.1 «вычисляемый по умолчанию, ручной перекрывает». У первой позиции месяцы ЕСТЬ, и
-       * это половина утверждения: не побеждай талон, дата молча стала бы расчётной — а спор с
-       * подрядчиком идёт по бумаге, которой портал в этом случае не поверил бы.
-       */
-      const id = await requestReadyToComplete('talon', [
-        { kind: 'part', name: 'Термоузел', unitPrice: 4400, warrantyMonths: 12 },
-        { kind: 'service', name: 'Выезд мастера', unitPrice: 1000 },
-      ]);
-      const talon = plusMonths(TODAY, 24);
-      const res = await complete(id, [
-        { name: 'Термоузел', performed: true, warrantyUntil: talon },
-        { name: 'Выезд мастера', performed: true, warrantyUntil: plusMonths(TODAY, 1) },
-      ]);
-      expect(res.statusCode, res.body).toBe(200);
-      const dto = res.json() as ServiceRequestDto;
-
-      expect(itemNamed(dto, 'Термоузел')).toMatchObject({
-        warrantyMonths: 12,
-        warrantyUntil: talon,
-        warrantyUntilManual: true,
-      });
-      // Талон работает и там, где месяцев не обещали вовсе: источник даты — бумага, а не расчёт.
-      expect(itemNamed(dto, 'Выезд мастера')).toMatchObject({
-        warrantyMonths: null,
-        warrantyUntil: plusMonths(TODAY, 1),
-        warrantyUntilManual: true,
-      });
-    });
-
-    it('дата раньше даты выполнения — 422, и закрытие не проходит целиком', async () => {
-      /*
-       * Граница §4.1 «не раньше даты выполнения»: такая дата — либо опечатка в году, либо чужой
-       * талон, и принятая молча она означала бы гарантию, которая «была», но никогда не
-       * действовала. Проверяется вместе с тем, что отказ ОТКАТЫВАЕТ ход целиком: гарантия пишется
-       * тем же обновлением строки, что и факт, и половинчатое закрытие оставило бы заявку с
-       * фактом без даты.
-       */
-      const id = await requestReadyToComplete('early', [
-        { kind: 'part', name: 'Ролик отделения', unitPrice: 1200, warrantyMonths: 3 },
-        { kind: 'service', name: 'Диагностика', unitPrice: 500 },
-      ]);
-      const res = await complete(id, [
-        { name: 'Ролик отделения', performed: true, warrantyUntil: plusDays(TODAY, -1) },
-        { name: 'Диагностика', performed: true },
-      ]);
-      expect(res.statusCode, res.body).toBe(422);
-      expect(res.json().message).toContain('раньше даты выполнения');
-
-      const after = await card(id);
-      expect(after.status).toBe('in_work');
-      for (const item of after.items) {
-        expect(item.performed).toBeNull();
-        expect(item.warrantyUntil).toBeNull();
-      }
-
-      // Соседняя граница той же строки таблицы: гарантия бывает только у ВЫПОЛНЕННОЙ позиции, и
-      // отбивает её маршрут — до CHECK'а базы дело не доходит.
-      const notPerformed = await complete(id, [
-        { name: 'Ролик отделения', performed: false, warrantyUntil: plusMonths(TODAY, 6) },
-        { name: 'Диагностика', performed: true },
-      ]);
-      expect(notPerformed.statusCode, notPerformed.body).toBe(422);
-      expect(notPerformed.json().message).toContain('гарантии не бывает');
     });
   });
 

@@ -187,8 +187,8 @@ export const SERVICE_REQUEST_FILTER_STATUSES: readonly ServiceRequestStatus[] =
  * У статусов без хода — отложенной, закрытой и отменённой — подписи нет: ждать в них нечего.
  *
  * После слияния статусов (Р2) словарь отвечает не на всё, и это осознанная граница: в «Новой» ждут
- * то распределения, то «примите в работу», а в «В работе» — то подписи под объёмом работ, то самих
- * работ. Развилку держит `serviceStepLabelFor` стороной ожидания; здесь остаётся ответ по статусу —
+ * то распределения, то «примите в работу», а в «В работе» — то самих работ у своего исполнителя, то
+ * решения оператора у подрядчика (ADR 0257). Развилку держит `serviceStepLabelFor` стороной ожидания и фактом исполнителей; здесь остаётся ответ по статусу —
  * тот, которым подписывают ЧУЖОЙ ход, где сторона уже названа словом.
  */
 export const serviceStepLabels: Record<ServiceRequestStatus, string> = {
@@ -207,28 +207,42 @@ export const serviceStepLabels: Record<ServiceRequestStatus, string> = {
 };
 
 /**
- * Шаг, которого ждут **от конкретной стороны** в этом статусе. Нужен там, где одного статуса
- * недостаточно, — а после слияния (Р2) таких статусов ровно два: «Новая» без исполнителей ждёт
- * распределения, а с исполнителями — что за неё возьмутся; «В работе» с непогашенным предъявлением
- * ждёт подписи под объёмом работ, без него — самих работ.
+ * The step expected **of a particular side** in this status — what «Вам: …» says to whoever the
+ * queue waits for. The status alone is not enough in two places, and the side alone is not enough in
+ * one of them:
  *
- * Признаки Р2 сюда не передаются, и это не срезание угла: сторону ожидания считает по ним же
- * `serviceRequestWaitingOn`, а второй разбор тех же двух колонок здесь разошёлся бы с очередью
- * МОЛЧА — подпись звала бы к одному шагу, а бейдж «ждут меня» отбирал бы заявки по другому
- * правилу. Поэтому аргумента два, и второй — уже посчитанный ответ очереди.
+ *  - «Новая» waits for the operator in TWO states that call for different steps: nobody is
+ *    assigned (distribute the request — «назначить исполнителей»), or a contractor is assigned and
+ *    the contractor does not take a request into work in the portal, so the operator does («принять
+ *    в работу»). The side is `operator` in both, which is why `hasExecutors` is a parameter: it is
+ *    the one fact the pair «status + side» cannot say. Without it «Ведение» read «назначить
+ *    исполнителей» on a request that was already assigned.
+ *  - «В работе» waits for the own executor (his works) or, for a contractor's request, for the
+ *    operator, whose step is to resolve it by hand (ADR 0257).
  *
- * Словарь `serviceStepLabels` остаётся: он отвечает на вопрос «что за шаг ждут в этом статусе»
- * вообще — им подписывают чужой ход («Ждёт исполнителя»), где сторона уже названа. Эта функция
- * отвечает на «что делать **мне**».
+ * The side arrives already counted (`serviceRequestWaitingOn`) and is not recomputed from the
+ * columns here: a second reading of the same columns would drift from the queue SILENTLY — the label
+ * would call for one step while the «waiting for me» badge selected the requests by another rule.
+ * `hasExecutors` is the same fact the queue's own reading starts from (`serviceHasExecutors`), and
+ * it is REQUIRED: a lenient default of `false` would make a caller that forgot it read every
+ * assigned contractor request as unassigned — exactly the defect above.
+ *
+ * The dictionary `serviceStepLabels` stays: it answers «what step is expected in this status at
+ * all» and labels somebody else's move («Ждёт исполнителя»), where the side is already named in
+ * words. This function answers «what do **I** do».
  */
 export function serviceStepLabelFor(
   status: ServiceRequestStatus,
   waiting: ServiceWaitingOn,
+  hasExecutors: boolean,
 ): string {
-  // «Новая», за которую уже кто-то отвечает: распределять нечего — ход за исполнителем (Р6).
-  if (status === 'new' && waiting === 'service') return 'принять в работу';
-  // «В работе» с висящим предъявлением: ждут подписи, а не работ (Р3).
-  if (status === 'in_work' && waiting === 'approval') return 'согласовать объём работ';
+  // «Новая» that somebody already answers for: nothing to distribute — the next step is taking it
+  // into work (Р6), by the executor of an own request and by the operator of a contractor's.
+  if (status === 'new' && (waiting === 'service' || hasExecutors)) return 'принять в работу';
+  // «В работе» led by a contractor: the works are done outside the portal, and the operator's step
+  // is to resolve the request by hand (ADR 0257), not «выполнить и закрыть работы» as for an own
+  // executor.
+  if (status === 'in_work' && waiting === 'operator') return 'решить заявку';
   return serviceStepLabels[status];
 }
 
@@ -321,8 +335,8 @@ export const SERVICE_ASSIGNER_TRANSITIONS: Record<ServiceRequestStatus, ServiceR
    * дуга к нему не придёт вовсе. Сними мы строку, ручной возврат пропал бы у тех, кто заявки
    * ведёт, — молча и без единой просьбы об этом.
    *
-   * Запрет переназначения под висящим предъявлением живёт в предикате `canAssignServiceExecutors`
-   * (Р11), а не здесь: назначение таблицу переходов больше не спрашивает вовсе.
+   * Кому и когда открыто назначение, отвечает предикат `canAssignServiceExecutors` (Р11), а не
+   * эта таблица: назначение её больше не спрашивает вовсе.
    */
   in_work: ['new'],
   on_hold: [],
@@ -1506,30 +1520,22 @@ export function canActOnServiceRequest(
 /**
  * Назначить или переназначить исполнителей (`PUT /:id/executors`).
  *
- * Условие «предъявление не висит» — то же сегодняшнее правило, а не новое: переназначение из «Сметы
- * на согласовании» запрещено и сейчас (пустая строка в `SERVICE_ASSIGNER_TRANSITIONS`), потому что
- * цифры предъявленного объёма принадлежат прежнему исполнителю и переданная заявка оставила бы
- * новому чужой счёт. После слияния это же состояние зовётся «В работе» + `serviceEstimatePending`,
- * поэтому перечня статусов мало: не войди условие в сам предикат, запрет тихо исчез бы вместе со
- * статусом. Сперва решают по объёму работ — из «В работе» без предъявления переназначение снова
- * открыто, ровно как сегодня.
+ * Прежний замок «предъявление не висит» снят вместе с объёмом работ (ADR 0257, section 2): висящее
+ * предъявление цифры прежнему исполнителю не оставляло, а теперь его не бывает — оно не открывается
+ * и не ждёт ответа, — и запрещать переназначение из-за него значило бы запирать заявку, которую
+ * некому разблокировать. Заявка, которая ждала подписи в момент выката, переназначается как любая
+ * другая; её строки и ревизии остаются в базе нетронутыми.
  *
- * Ожидание берётся ДЕЙСТВУЮЩЕЕ, а не сырой колонкой (Н11): у внутренней заявки предъявление могло
- * сохраниться с тех пор, когда объём работ был обязателен любому ремонту, а ответить на него после
- * Р5 некому. Спроси предикат колонку — такая заявка навсегда осталась бы с прежним исполнителем, и
- * единственным выходом был бы ручной возврат сметы в правку, которого волна не заводит.
+ * Статус и право — всё, что спрашивается: распределяет «Ведение» и администратор, пока заявка
+ * жива и не закрыта.
  */
 export function canAssignServiceExecutors(
-  row: Pick<
-    ServiceActionRequest,
-    'kind' | 'status' | 'serviceCounterpartyId' | 'estimatePendingRevision'
-  >,
+  row: Pick<ServiceActionRequest, 'status'>,
   subject: AccessSubject | null | undefined,
   has: (permission: Permission) => boolean = (permission) => can(subject, permission),
 ): boolean {
   if (!subject) return false;
   if (row.status !== 'new' && row.status !== 'in_work') return false;
-  if (serviceRequestHasEffectivePendingEstimate(row)) return false;
   return has('serviceRequests.assign');
 }
 
@@ -2023,9 +2029,9 @@ export const serviceWaitingOnLabels: Record<ServiceWaitingOn, string> = {
 };
 
 /**
- * Строка заявки, по которой считается очередь. Три поля, а не один статус: после слияния (Р2) оба
+ * Строка заявки, по которой считается очередь. Поля, а не один статус: после слияния (Р2) оба
  * рабочих статуса отвечают на «кого ждут» по-разному — «Новая» по составу исполнителей, «В работе»
- * по непогашенному предъявлению.
+ * по тому, кто их ведёт: свой сотрудник в портале или подрядчик по почте (ADR 0257, section 2).
  *
  * `hasExecutors` приходит ГОТОВЫМ, а не парой «контрагент + число строк», как в
  * `ServiceExecutorsRow`: очередь считается не только по карточке, но и запросом по всему списку, где
@@ -2033,27 +2039,29 @@ export const serviceWaitingOnLabels: Record<ServiceWaitingOn, string> = {
  * `ServiceExecutorAssignment`: чего в самой строке нет, предикат принимает посчитанным.
  *
  * Ревизии сметы и визы ИТ отсюда ушли: третья ось очереди упразднена вместе с самой визой (Р10), а
- * предъявление называет своя колонка.
+ * ось «предъявление висит» — вместе с объёмом работ (ADR 0257).
  */
 export interface ServiceWaitingRequest {
   status: ServiceRequestStatus;
   /** У заявки есть исполнители: `serviceHasExecutors` по карточке либо `EXISTS` в запросе списка. */
   hasExecutors: boolean;
   /**
-   * ДЕЙСТВУЮЩЕЕ ожидание подписи под объёмом работ — уже посчитанное
-   * `serviceRequestHasEffectivePendingEstimate`, а не колонка `estimate_pending_revision` (Р7, Н16).
+   * На заявке стоит подрядчик (`service_counterparty_id IS NOT NULL`), в том числе в смешанном
+   * составе рядом со своими сотрудниками.
    *
-   * Ось у очереди осталась одна, и это её единственно возможная форма. SQL не зовёт
-   * TypeScript-функцию на колонках, а третью ось перебора очередь получить не может: маски
-   * выводятся сплошным перебором сочетаний, и каждая новая ось удваивает их число. Поэтому
-   * вызывающий приводит обе половины к одному булеву — карточка признаком Р4, builder очередей
-   * парой SQL-выражений, — и расхождение «в карточке ждут исполнителя, в списке согласования»
-   * становится невозможным по построению.
+   * ПОДРЯДЧИК ХОДОВ В ПОРТАЛЕ НЕ ДЕЛАЕТ (ADR 0257): он пишет по почте, а статусы двигает «Ведение»
+   * вручную, — поэтому у такой заявки ждут оператора, а не «исполнителя», которому нечего нажать.
+   * Признак читается одним полем, а не парой «контрагент + вид»: подрядчик по заявке на расходники
+   * так же не открывает карточку.
    *
-   * Тот же приём, что у `hasExecutors` рядом: чего в строке нет готовым, предикат принимает
-   * посчитанным.
+   * Это ВТОРАЯ ОСЬ очереди, и она заняла место прежней оси «предъявление висит»: SQL не зовёт
+   * TypeScript-функцию на колонках, а третьей оси перебора очередь получить не может — маски
+   * выводятся сплошным перебором сочетаний, и каждая новая ось удваивает их число. Признак
+   * вызывающий приводит к булеву сам — карточка по `serviceCounterpartyId`, builder очередей
+   * `IS NOT NULL` по колонке, — и расхождение «в карточке ждут оператора, в списке исполнителя»
+   * держит db-случай «одна маска на строку».
    */
-  estimatePending: boolean;
+  byContractor: boolean;
 }
 
 /**
@@ -2085,14 +2093,16 @@ export function serviceRequestWaitingOn(row: ServiceWaitingRequest): ServiceWait
   switch (row.status) {
     // «Новая» отвечает составом исполнителей — ровно тем, что означала «Назначена»: никого не
     // назначили — ждут распределения; назначили — ждут, что за заявку возьмутся (Р6).
+    // Подрядчик не берёт заявку в работу в портале — это делает «Ведение» (ADR 0257, решение 6), —
+    // поэтому «Новую» с подрядчиком ждёт оператор, как и нераспределённую.
     case 'new':
-      return row.hasExecutors ? 'service' : 'operator';
-    // «В работе» отвечает предъявлением: висит — ждут подписи под объёмом работ (Р3); не висит —
-    // ждут самих работ. Третьей оси — визы ИТ — здесь больше нет, она ушла вместе с визой (Р10).
-    // Признак читается готовым: «действует ли предъявление» решил вызывающий (Р7), потому что
-    // ответ зависит от вида и исполнителя заявки, которых у строки очереди нет.
+      return row.hasExecutors && !row.byContractor ? 'service' : 'operator';
+    // «В работе» отвечает тем, кто ведёт работы: свой сотрудник делает их и закрывает сам —
+    // ждут исполнителя; подрядчик в портале не работает, и заявку решает «Ведение» вручную — ждут
+    // оператора (ADR 0257). Стороны `approval` здесь больше нет: подписи под объёмом работ никто
+    // не ждёт, а мёртвый `estimate_review` ниже отвечает ею лишь на строках истории.
     case 'in_work':
-      return row.estimatePending ? 'approval' : 'service';
+      return row.byContractor ? 'operator' : 'service';
     // Приёмка — ход «Ведения»: работу предъявили, и ждут, когда её примут.
     case 'done':
       return 'operator';
@@ -2122,7 +2132,7 @@ export function serviceRequestWaitingOn(row: ServiceWaitingRequest): ServiceWait
  * `serviceRequestWaitingOn`; здесь функция дожидается снятия последних вызовов.
  */
 export function serviceWaitingOn(status: ServiceRequestStatus): ServiceWaitingOn {
-  return serviceRequestWaitingOn({ status, hasExecutors: false, estimatePending: false });
+  return serviceRequestWaitingOn({ status, hasExecutors: false, byContractor: false });
 }
 
 /**
@@ -2321,9 +2331,12 @@ export const serviceEstimateDisputeOutcomeLabels: Record<ServiceEstimateDisputeO
 };
 
 /**
- * ВИД ЗАМОРОЗКИ: сегодня заморозка не различает «ждём запчасть» и «спорим о счёте» (Н11), а
- * различать обязана — при споре заперты возврат из заморозки, закрытие работ, приёмка и
- * автозакрытие, и запирать их у заявки, ждущей запчасть, было бы неверно.
+ * THE KIND OF A HOLD: a hold does not tell «waiting for a part» from «disputing the invoice» (Н11),
+ * and it has to — the dispute hold ends with the dispute: the resume closes the dispute with the
+ * outcome `keep` (ADR 0257, section 2), which an ordinary hold must not do. While the estimate
+ * circle was alive the kind also locked the resume, the closing of the work, the acceptance and the
+ * auto-close; the acceptance and the auto-close now ask the dispute row itself, and the resume is
+ * the way out.
  *
  * ПЕРЕЧНЕМ, А НЕ ОДНОЙ КОНСТАНТОЙ: состав обязан совпасть с `CHECK` колонки
  * `service_requests.hold_kind`, а второй вид заморозки план называет возможным продолжением.
@@ -3489,21 +3502,35 @@ export type ResolveServiceEstimateDisputeInput = z.infer<
 >;
 
 /**
- * Закрытие работ. Итог **не принимается**: его считает сервер из строк, иначе сумма строк и итог
- * разошлись бы молча. Клиент присылает отметки факта по каждой строке и, если нужно, скидку акта.
+ * Completion of the work (ADR 0257, section 2): a date and a word. The server computes no total and
+ * writes no lines, warranty or document requirement — an own executor and a contractor close a
+ * repair the same plain way, and a consumables request keeps its issue facts and the stock write-off
+ * of the same transaction.
+ *
+ * The body keeps every field the completion window of the old pattern sent, and the schema accepts
+ * them all: bundles of contract 8 stay open in tabs, and refusing their body would lose a closing,
+ * not a draft. The obsolete content (`items`, the discount, `forceWithoutDocument`) is IGNORED by the
+ * handler, and the audit row says what was dropped (`ignoredLegacy`). `items` stays a required array
+ * so that the body keeps its old shape: new clients send it empty, together with the date, the
+ * consumables of a consumables request and a comment.
  */
 export const completeServiceRequestSchema = z.object({
   completedOn: dateOnlySchema,
-  /** An explicit operator override; an absent field preserves the ordinary document gate. */
+  /**
+   * COMPATIBILITY ONLY. The old operator's tab sends it with a reason to close a contractor repair
+   * without a document; the gate it overrode is gone, and the server only recognises the flag
+   * (`canForceCompleteServiceWithoutDocument`) so that the open tab does not turn into a 403. New
+   * clients never send it.
+   */
   forceWithoutDocument: z.boolean().optional(),
   items: z
     .array(
       z.object({
         id: uuidSchema,
         performed: z.boolean(),
-        /** Фактическое количество; больше согласованного не бывает — это удорожание. */
+        /** Ignored since ADR 0257: a repair has no lines to count. Kept so an old body validates. */
         actualQuantity: quantitySchema.nullish(),
-        /** Дата гарантии из талона; пусто — сервер посчитает её от даты выполнения. */
+        /** Ignored since ADR 0257: no warranty is derived from lines any more. */
         warrantyUntil: dateOnlySchema.nullish(),
       }),
     )
@@ -3525,7 +3552,11 @@ export const completeServiceRequestSchema = z.object({
    * означают одно и то же.
    */
   consumables: z.array(serviceConsumableIssueSchema).max(50).optional(),
-  /** Скидка по акту: строго отрицательная сумма и обязательная причина — порознь не бывают. */
+  /**
+   * The discount of the act: IGNORED since ADR 0257 (there is no total to apply it to) and kept so
+   * that the body of an old tab validates. The server drops a reason that came without an amount
+   * (Q7: the old window left it behind after the checkbox was cleared) instead of answering 422.
+   */
   adjustmentAmount: z.number().negative('Скидка — отрицательная сумма').nullish(),
   adjustmentReason: z.string().trim().max(500).optional().default(''),
   comment: z.string().trim().max(1000).optional().default(''),
@@ -4072,23 +4103,38 @@ export function hasServiceClosingDocument(
 }
 
 /**
- * Contractor repairs require payment evidence before ordinary completion (N8). In-house repairs
- * and consumables do not. The explicit coordinator override has its own predicate below; keeping
- * this ordinary requirement intact also keeps auto-close, portal actions and refusal text aligned.
+ * RETIRED (ADR 0257, section 2): no request needs a closing document any more, so completion, the
+ * acceptance window and the auto-acceptance never ask for one.
  *
- * The kind matters even though contractors do not currently receive consumables requests: a
- * future contractor delivery must not silently acquire a repair-document requirement. This pair
- * works for both database rows and portal DTOs without making either representation authoritative.
+ * Contractors write by email and do not open the portal, so the paper that used to be their
+ * proof of work (an act or an invoice attached before «Решена») has no author left in the portal;
+ * keeping the bar would leave every contractor repair stuck in «В работе» until the operator
+ * resolved it by hand. The function stays, always false, because the portal's predicates, the
+ * list queue and the SQL twin of the auto-close all read it: removing it would turn each of them
+ * into a compile error that someone has to answer with a copy of the rule, and one answer in one
+ * place is the point of this module. The files themselves are still stored and shown — only the
+ * obligation is gone.
+ *
+ * The parameter stays for the same reason (every caller already builds the pair); it is not read.
  */
-export function serviceRequestNeedsClosingDocument(request: {
+export function serviceRequestNeedsClosingDocument(_request: {
   kind: ServiceRequestKind;
-  /** A null counterparty means an in-house executor, with no external service payment. */
   serviceCounterpartyId: string | null;
 }): boolean {
-  return request.kind === 'repair' && request.serviceCounterpartyId !== null;
+  return false;
 }
 
-/** A coordinator may take responsibility for a contractor repair without closing evidence. */
+/**
+ * COMPATIBILITY ONLY (ADR 0257, section 2). Bundles of contract 8 still draw «Закрыть без
+ * документа» for an operator and send `forceWithoutDocument: true` with a reason; the gate it
+ * overrode is gone, but the open tab must not turn into a 403, so the door keeps recognising that
+ * one subject on that one pair. New clients never send the flag: the operator closes through
+ * `PATCH /:id/resolve` (`canResolveServiceRequest`).
+ *
+ * The condition is the pair the old override was offered for (a contractor repair), written out
+ * here and not asked of `serviceRequestNeedsClosingDocument`, which no longer has an answer.
+ * Remove it together with the contract-8 client floor.
+ */
 export function canForceCompleteServiceWithoutDocument(
   request: { kind: ServiceRequestKind; serviceCounterpartyId: string | null },
   subject: AccessSubject | null | undefined,
@@ -4098,33 +4144,37 @@ export function canForceCompleteServiceWithoutDocument(
     !!subject &&
     !actsForCounterparty(subject, 'service') &&
     has('serviceRequests.status') &&
-    serviceRequestNeedsClosingDocument(request)
+    request.kind === 'repair' &&
+    request.serviceCounterpartyId !== null
   );
 }
 
 /**
- * Нужен ли по заявке объём работ (Р4 плана `office-equipment-card-and-list-cleanup-plan.md`).
+ * RETIRED (ADR 0257, section 2): no request needs an estimate any more — always false.
  *
- * Пара признаков та же, что у закрывающего документа, и это не совпадение: платит компания за
- * работу подрядчика, и обе бумаги — про деньги. Свой сисадмин стоимости не фиксирует вовсе
- * (просьба заказчика 08.09.2026, п. 2), поэтому предъявлять, согласовывать и возвращать в правку у
- * внутреннего ремонта нечего.
+ * It used to say «the work is paid for from outside» (a repair with a contractor on it). Contractors
+ * no longer work in the portal: the estimate, its approval, the dispute about the exemption and the
+ * closing window that read the rows all belong to a person who writes by email now, and the
+ * operator moves the statuses by hand. The estimate COLUMNS and ROWS stay in the database — the
+ * history of what was agreed is not rewritten, and the read-only card keeps showing it.
  *
- * Одной функцией, а не строкой по месту: правило спрашивают три предиката объёма работ, предикат
- * назначения, четыре ручки сметы, закрытие работ, подшивка документа, вкладка и окно закрытия.
- * Первым признаком разошедшихся копий стала бы карточка, где кнопка «Объём работ» есть, а сервер
- * отвечает на неё отказом.
+ * ONE SWITCH, NOT A DELETION. Every predicate of the estimate circle (submit, approve, reopen,
+ * dispute, the estimate file kind, the pending wait that locks reassignment, the signature lock of
+ * the acceptance) asks this function first, and so do their SQL twins in the server. Making it
+ * false retires all of them at once and leaves them consistent with each other: the portal draws
+ * no button, the doors answer 422 with one named reason, the queues stop seeing a wait, and a
+ * request that was waiting for a signature at the release is simply unblocked — no data migration,
+ * no row rewritten. Deleting the predicates instead would have left each caller to invent its own
+ * "retired" answer.
  *
- * Вид в условии не лишний, хотя у расходников объёма работ не бывает и по другой причине: правило
- * обязано отказывать по той причине, по которой его писали, — иначе в день, когда картриджи
- * повезёт подрядчик, оно молча потребует от него смету.
+ * The parameter stays (every caller already builds the pair) and is not read.
  */
-export function serviceRequestNeedsEstimate(request: {
+export function serviceRequestNeedsEstimate(_request: {
   kind: ServiceRequestKind;
-  /** Исполнитель-контрагент; `null` — заявку ведёт свой сотрудник, и цены по ней не считают. */
+  /** The contractor on the request; not read — see above. */
   serviceCounterpartyId: string | null;
 }): boolean {
-  return request.kind === 'repair' && request.serviceCounterpartyId !== null;
+  return false;
 }
 
 /**
@@ -4193,14 +4243,10 @@ export function serviceConsumablesHiddenFromContractors(request: {
 /**
  * ДЕЙСТВУЮЩЕЕ ожидание подписи — в отличие от сырой колонки `estimate_pending_revision` (Н11).
  *
- * Колонка отвечает на вопрос «предъявляли ли и получили ли ответ», и у исторической внутренней
- * заявки она законно непуста: до этой волны объём работ был обязателен любому ремонту. Спроси её
- * очередь напрямую — такая заявка вечно ждала бы согласования, которого после Р5 некому дать, и
- * вечно же запрещала бы переназначение. Отвечать «ждут подписи» вправе только та заявка, у которой
- * подпись вообще бывает.
- *
- * Сырой признак при этом остаётся и в БД, и в DTO: историю мы не переписываем — Р7 лишь перестаёт
- * считать её рабочим ожиданием.
+ * С ADR 0257 (section 2) отвечает всегда `false`, потому что оно стоит за `serviceRequestNeedsEstimate`:
+ * подпись под объёмом работ больше никто не ждёт и не может дать. Сырая колонка остаётся в базе и в
+ * DTO — историю не переписываем, — но ни очередь, ни замок переназначения, ни приёмка её не читают.
+ * Так заявка, ждавшая подписи в момент выката, разблокируется сама, без миграции данных.
  */
 export function serviceRequestHasEffectivePendingEstimate(request: {
   kind: ServiceRequestKind;

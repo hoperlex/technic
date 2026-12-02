@@ -47,7 +47,6 @@ import {
   canResumeService,
   canSubmitServiceEstimate,
   canTransitionServiceStatus,
-  closingKindsForFormat,
   completeServiceRequestSchema,
   createServiceRequestSchema,
   declineServiceRequestSchema,
@@ -80,7 +79,6 @@ import {
   serviceConsumableIssueIssue,
   setServiceConsumablesIssuedSchema,
   SERVICE_ADMIN_ROLLBACKS,
-  isServiceClosingDocument,
   SERVICE_CLOSING_DOCUMENT_KINDS,
   SERVICE_ESTIMATE_DISPUTE_HOLD_KIND,
   SERVICE_ESTIMATE_DISPUTE_OPEN_STATUSES,
@@ -106,8 +104,6 @@ import {
   serviceConsumablesHiddenFromContractors,
   serviceRequestConsumablesAreOurs,
   canForceCompleteServiceWithoutDocument,
-  serviceRequestHasEffectivePendingEstimate,
-  serviceRequestNeedsClosingDocument,
   serviceRequestNeedsEstimate,
   serviceRequestStatusLabels,
   serviceRequestWaitingOn,
@@ -265,7 +261,6 @@ import {
   scheduleFilesDeletion,
 } from '../services/request-files';
 import {
-  diffServiceCompletion,
   diffServiceEstimate,
   diffServiceRequests,
   serviceRequestTitle,
@@ -304,10 +299,8 @@ import {
   estimateDisputeByRequest,
   estimateExemptionByRequest,
   estimateSignatureRequiredByDispute,
-  readActiveEstimateFormat,
   recordEstimateExemption,
   recordEstimateRevision,
-  serviceHasClosingDocumentSql,
 } from '../services/service-estimate-revision';
 import {
   chatAttachmentReaderFor,
@@ -439,18 +432,6 @@ function num(value: string | null): number | null {
 
 function money(value: number): string {
   return value.toFixed(2);
-}
-
-/**
- * Дата гарантии: «дата выполнения + N месяцев» календарём, а не тридцатью днями — в талоне срок
- * тоже написан месяцами. 31 января плюс месяц — это 28 (29) февраля: в феврале 31-го нет, и без
- * подрезки дата уехала бы в март, продлив гарантию на пару дней сверх обещанного.
- */
-function addMonths(dateKey: string, months: number): string {
-  const [y, m, d] = dateKey.split('-').map(Number);
-  const at = new Date(Date.UTC(y!, m! - 1 + months, d!));
-  if (at.getUTCDate() !== d) at.setUTCDate(0);
-  return at.toISOString().slice(0, 10);
 }
 
 // ── Выборка заявки ──
@@ -764,25 +745,19 @@ function requesterPlaceOf(r: RequestRow): ServiceRequestRequesterPlaceDto | null
 }
 
 /**
- * Строка, по которой считается очередь (`serviceRequestWaitingOn`). Три поля вместо статуса, но уже
- * не те, что были: снятые статусы (Р1) означали состав исполнителей и непогашенное предъявление, и
- * ровно этими двумя признаками очередь теперь и различает оба рабочих статуса (Р2). Ось визы ИТ
- * ушла вместе с самой визой (Р10) — `hasCurrentItApproval` этой строке больше не годится и здесь не
- * зовётся.
+ * Строка, по которой считается очередь (`serviceRequestWaitingOn`): статус плюс две оси — есть ли
+ * исполнители и стоит ли на заявке подрядчик (ADR 0257). Ось визы ИТ ушла вместе с самой визой
+ * (Р10), ось «предъявление висит» — вместе с объёмом работ.
  *
  * Состав исполнителей приходит **посчитанным**: в самой строке заявки лежит только контрагент, а
  * поимённые исполнители живут своей таблицей и выбираются рядом с остальными блоками карточки
  * (`executorsByRequest`). Тот же приём, что у `ServiceExecutorAssignment`: чего в строке нет,
  * предикат принимает готовым.
  *
- * Предъявление приходит посчитанным по той же причине и с той же ценой ошибки (Р7, Н11 плана
- * `docs/office-equipment-card-and-list-cleanup-plan.md`): очередь спрашивает ДЕЙСТВУЮЩЕЕ ожидание,
- * а не колонку. У внутренней заявки `estimate_pending_revision` мог сохраниться с тех пор, когда
- * объём работ был обязателен любому ремонту, — и, отдай мы сюда сырое значение, карточка вечно
- * показывала бы «ждёт согласования», которого после Р5 некому дать. Отвечает на это
- * `serviceRequestHasEffectivePendingEstimate`, и она же стоит SQL-выражением в builder'е списка:
- * два разных ответа на один вопрос — ровно то расхождение «бейдж ведёт в пустую очередь», ради
- * которого признак и посчитан здесь, а не выведен полем строки.
+ * Подрядчик, наоборот, читается из самой строки — `service_counterparty_id IS NOT NULL`, — и тем
+ * же выражением стоит SQL-половиной оси в builder'е списка (`contractorHere`): два разных ответа на
+ * один вопрос — ровно то расхождение «бейдж ведёт в пустую очередь», ради которого очередь и
+ * выводится из одной функции контрактов.
  */
 function waitingRowOf(r: RequestRow, executorCount: number): ServiceWaitingRequest {
   return {
@@ -791,7 +766,7 @@ function waitingRowOf(r: RequestRow, executorCount: number): ServiceWaitingReque
       serviceCounterpartyId: r.serviceCounterpartyId,
       executorCount,
     }),
-    estimatePending: serviceRequestHasEffectivePendingEstimate(r),
+    byContractor: r.serviceCounterpartyId !== null,
   };
 }
 
@@ -2043,57 +2018,28 @@ function assertResolvable(p: Principal, row: RequestRow): void {
 }
 
 /**
- * ПОЛОЖЕН ЛИ ЭТОЙ ЗАЯВКЕ ОБЪЁМ РАБОТ ВООБЩЕ — единственный вопрос о ПРЕДМЕТЕ во всём сметном
- * круге. Оснований у отказа два, и оба про заявку, а не про человека перед ней.
+ * ОБЪЁМ РАБОТ В ПОРТАЛЕ БОЛЬШЕ НЕ СОСТАВЛЯЮТ (ADR 0257, section 2): все ручки сметного круга —
+ * правка, раскладка по графам, предъявление, согласование, возврат в правку, спор и его разбор —
+ * отвечают через эту функцию одним отказом, а не каждая своим.
  *
- * Первое — ВИД. Смета — принадлежность ремонта, и у заявки на расходники её нет вовсе (план §6.2:
- * «та же таблица без строк сметы и без визы ИТ»).
+ * ОДНА ФУНКЦИЯ НА ВСЕ ДВЕРИ, а не проверка по ручкам: разложенное по обработчикам, правило
+ * разъехалось бы с первой же правкой — и разъехалось бы молча, оставив половину дверей открытой.
+ * Состояние решает `serviceRequestNeedsEstimate` контрактов (всегда `false`), а не строка по
+ * месту: то же правило читают предикаты кнопок, очереди и закрытие работ.
  *
- * Второе — ИСПОЛНИТЕЛЬ (Р5 и §8, фаза C, плана
- * `docs/office-equipment-card-and-list-cleanup-plan.md`): заявку без подрядчика ведёт свой
- * сотрудник, и цен по ней не бывает — ни предъявлять, ни согласовывать, ни возвращать в правку
- * нечего. Признак спрашивается функцией контрактов `serviceRequestNeedsEstimate`, а не строкой
- * `serviceCounterpartyId === null` по месту: то же правило читают предикаты кнопок, вкладка,
- * закрытие работ и очереди, и разъехавшись здесь, оно первым делом показало бы кнопку, на которую
- * сервер отвечает отказом.
+ * ВИД СПРАШИВАЕТСЯ ПЕРВЫМ, и порядок значим: у расходников объёма работ не было и раньше, и заявка
+ * на картриджи получает ответ про себя («нечего»), а не про подрядчика, которого искать негде.
  *
- * ПОЧЕМУ ОДНА ФУНКЦИЯ НА ЧЕТЫРЕ ДВЕРИ, А НЕ ПРОВЕРКА ПО РУЧКАМ. Разложенное по четырём
- * обработчикам, правило разъехалось бы с первой же правкой — и разъехалось бы молча: половина
- * дверей осталась бы открытой ровно для того сценария, ради которого волна и делалась.
+ * 422, А НЕ 403: право у человека есть, и просить его не надо — негоден ПРЕДМЕТ. Ответь мы 403,
+ * держатель права пошёл бы добывать себе полномочие, которого и так достаточно, а «Ведение» искало
+ * бы дыру в матрице доступа вместо того, чтобы закрыть заявку кнопкой «Решена». Отказ стоит ДО
+ * проверки стороны (`requireEditable` уже скрыл чужую заявку от того, кто не должен её читать): он
+ * говорит о заявке, и называть в нём роль, которой больше не бывает, значило бы отправить
+ * человека за правом, которое ничего не изменит.
  *
- * И ни одну из четырёх нельзя пропустить как «всё равно недостижимую». У расходников согласование
- * и возврат в правку и правда заперты соседним условием — предъявления у них не бывает, — но у
- * ВНУТРЕННЕЙ заявки оно бывает: заявки, заведённые до этой волны, несут историческое
- * `estimate_pending_revision`, и обе «глубокие» двери открываются для них по-настоящему. Именно
- * такую заявку «Ведение» и увидело бы в очереди подписи, отвечай ей сервер по состоянию, а не по
- * предмету.
- *
- * ПОРЯДОК ОСНОВАНИЙ ЗНАЧИМ: вид спрашивается первым. Признак Р4 ложен и у расходников — он
- * начинается с `kind === 'repair'`, — и спроси мы его раньше, заявка на расходники получила бы
- * ответ «заявку ведёт свой сотрудник» вместо своего, и человек искал бы у неё подрядчика.
- *
- * 422, А НЕ 403, И ЭТО РАЗНЫЕ ВЕЩИ. Право у человека есть, и просить его не надо: негоден
- * ПРЕДМЕТ — по этой заявке объём работ не составляют. Ответь мы 403, держатель права пошёл бы
- * добывать себе полномочие, которого у него и так достаточно, а «Ведение» искало бы дыру в
- * матрице доступа вместо того, чтобы просто закрыть работы датой.
- *
- * THE SUBJECT IS ASKED BEFORE THE SIDE (workflow-fixes plan Р6; it used to be the other way
- * round). `PUT /:id/estimate` and the file door of the «Объём работ» kind call the guard first and
- * the side check second, in the order the submit and reopen predicates always had. Reason: on an
- * internal request nobody is the estimate's author, so a side refusal would name a service company
- * the request does not have and send the executor after a role that changes nothing — the refusal
- * must speak about the request. Nothing is leaked by the new order: `requireEditable` runs before
- * both and hides a request outside the caller's scope (404), so whoever reaches the guard already
- * reads the request. The side refusal (403, `assertEstimateAuthor`) remains for a request that
- * does need an estimate.
- *
- * ВРЕМЕННОЙ ТЕРПИМОСТИ ФАЗЫ A ЗДЕСЬ БОЛЬШЕ НЕТ, И РАЗНОБОЯ ОТВЕТОВ ТОЖЕ. Пока раздавалась старая
- * сборка портала, внутренняя заявка отбивалась чем придётся: предъявление — 403 предиката
- * контрактов, согласование и возврат в правку — 422 «объём работ не предъявлен»/«снимать нечего»,
- * а `PUT /:id/estimate` не отбивалась вовсе (своего предиката у неё нет — редактор портал
- * открывает через `canSubmitServiceEstimate`) и молча писала в заявку строки с ценами. Три разных
- * ответа на один вопрос — и ни один не называл причину. Теперь причина одна и названа: залежавшаяся
- * вкладка получает объяснимый 422 и после обновления страницы переходит на новый сценарий.
+ * ЗАЛЕЖАВШАЯСЯ ВКЛАДКА СТАРОЙ СБОРКИ получает этот же отказ и после обновления страницы переходит
+ * на новый сценарий. Старые ТЕЛА закрытия работ, наоборот, принимаются (`PATCH /:id/complete`):
+ * там отказ означал бы потерянное закрытие, а не потерянную правку черновика.
  */
 function assertEstimateApplies(row: RequestRow, action: string): void {
   if (row.kind === 'consumable') {
@@ -2102,11 +2048,10 @@ function assertEstimateApplies(row: RequestRow, action: string): void {
     });
   }
   if (!serviceRequestNeedsEstimate(row)) {
-    // Помечается не `kind` (вид у заявки верный — ремонт), а колонка, которой решается правило:
-    // подрядчика на заявке нет. Соври мы полем, человек искал бы ошибку в виде заявки.
-    throw err.unprocessable('Заявку ведёт свой сотрудник — объём работ по ней не составляют', {
-      serviceCounterpartyId: 'Подрядчика на заявке нет',
-    });
+    throw err.unprocessable(
+      `Объём работ в портале больше не составляют, поэтому ${action} нельзя. Заявку закрывает «Ведение» кнопкой «Решена», а исполнитель сообщает о работах письмом`,
+      { estimate: 'Объём работ не составляется' },
+    );
   }
 }
 
@@ -2118,10 +2063,14 @@ function assertCanHold(p: Principal, action: string): void {
 
 // ── Спор об освобождении от подписи (Р9) ──
 
-/** Второй открытый спор по заявке — один текст на проверку под блокировкой и на разбор `23505`. */
+/**
+ * A second open dispute on a request: one text for the check under the lock and for the `23505`
+ * parse. The estimate circle that opened disputes is retired (the door answers 422 before this is
+ * reached), so the text names the exits of a request that an old dispute still holds.
+ */
 function disputeAlreadyOpen(): AppError {
   return err.conflict(
-    'По заявке уже идёт спор об освобождении от подписи — его закрывают решением по спору',
+    'По заявке уже идёт спор об освобождении от подписи — его закрывают «Возобновить», «Решена» или «Отменить»',
     { fields: { status: 'По заявке идёт спор' } },
   );
 }
@@ -2168,6 +2117,51 @@ async function openDisputeOf(
     )
     .limit(1);
   return row ?? null;
+}
+
+/**
+ * The history words of a dispute closed with the outcome `keep`. One text for the two doors that
+ * close a dispute this way (`/resolve` and the resume of a dispute hold), so the history of a
+ * request reads alike whichever of them the operator used.
+ */
+function disputeKeptNote(dispute: { revision: number }): string {
+  return `Спор об освобождении от подписи (ревизия ${dispute.revision}) закрыт: освобождение остаётся`;
+}
+
+/**
+ * Closes an open dispute with the outcome `keep`: the exemption stays as it was and no signature is
+ * gathered. The ONE code path of the two doors that end a dispute without cancelling the request —
+ * `PATCH /:id/resolve` and the resume of a request held by the dispute (`resumeStep`); a copy in
+ * either would let the outcome, the author and the time of the record drift apart.
+ *
+ * Called AFTER the transition, inside the same transaction: the version check is the transition's,
+ * and a dispute closed before it would stay «resolved» on a request that did not move.
+ * `state = 'open'` keeps a second closing of the same row from rewriting the first one. Returns the
+ * revision that was closed for the audit row, or `null` if the row was not open any more.
+ */
+async function closeDisputeAsKept(
+  tx: Tx,
+  dispute: { id: string },
+  actor: Principal,
+): Promise<number | null> {
+  const resolvedAt = new Date();
+  const [closed] = await tx
+    .update(serviceRequestEstimateDisputes)
+    .set({
+      state: 'resolved',
+      outcome: 'keep',
+      resolvedBy: actor.id,
+      resolvedAt,
+      updatedAt: resolvedAt,
+    })
+    .where(
+      and(
+        eq(serviceRequestEstimateDisputes.id, dispute.id),
+        eq(serviceRequestEstimateDisputes.state, 'open'),
+      ),
+    )
+    .returning({ revision: serviceRequestEstimateDisputes.revision });
+  return closed?.revision ?? null;
 }
 
 /**
@@ -2812,12 +2806,12 @@ async function applyTransition(
     set.heldFromStatus = null;
     set.holdReason = '';
     /*
-     * ВИД ЗАМОРОЗКИ — ТРЕТЬИМ ЕЁ ПОЛЕМ (Р9 плана освобождения от согласования). Гаснет он здесь же и
-     * на ЛЮБОМ выходе, потому что `service_requests_hold_kind_check` про статус ничего не знает
-     * намеренно (окно выката: старый код возвращает заявку, про колонку не зная) — то есть оставленный
-     * вид ошибкой БД не отзовётся, а тихо останется следом спора у заявки, спора по которой больше
-     * нет. А по этому следу заперты возврат из заморозки и приёмка: заявка, разрешившая спор, была бы
-     * заперта ими навсегда.
+     * THE HOLD KIND IS THE THIRD HOLD FIELD (Р9 of the exemption plan). It is cleared here, on EVERY
+     * exit, because `service_requests_hold_kind_check` deliberately knows nothing about the status
+     * (the deploy window: the old code returns a request without knowing the column) — so a kind
+     * left behind would not fail with a database error but stay quietly as the trace of a dispute
+     * on a request that no longer has one — and the resume reads the kind to decide whether to look
+     * for a dispute to close.
      */
     set.holdKind = null;
   }
@@ -3075,21 +3069,19 @@ function assertFileKindAllowed(
       requestId,
     );
   }
-  // THE SUBJECT BEFORE THE SIDE (workflow-fixes plan Р6, the order of `PUT /:id/estimate`): on an
-  // internal repair nobody is the author of an estimate, so a side refusal would name a service
-  // company the request does not have and send the in-house executor after a role that changes
-  // nothing. The refusal must speak about the request, not about the person: 422 for everyone who
-  // is allowed to see the money at all (the audience layer above is asked first, as it must —
-  // it keeps the requester from learning about a document he cannot see).
+  // THE SUBJECT BEFORE THE SIDE (workflow-fixes plan Р6, the order of `PUT /:id/estimate`): since
+  // ADR 0257 nobody is the author of an estimate, so a side refusal would name a role that no
+  // longer exists and send the person after a right that changes nothing. The refusal must speak
+  // about the request, not about the person: 422 for everyone who is allowed to see the money at
+  // all (the audience layer above is asked first, as it must — it keeps the requester from
+  // learning about a document he cannot see).
   //
-  // Причина Р4 называется своими словами и ДО общего отказа по статусу: тот же `false` от
-  // `canAttachServiceFile` иначе объяснил бы внутреннему исполнителю, что «в другом статусе
-  // получится», — а не получится никогда, потому что этапа объёма работ у его заявки нет вовсе.
-  // Отказ обязан отвечать той причиной, по которой его писали, иначе человек пойдёт ждать смены
-  // статуса вместо того, чтобы подшить бумагу другим видом.
+  // The reason is named in its own words and BEFORE the generic status refusal: the same `false`
+  // from `canAttachServiceFile` would tell the person «another status would work», and it never
+  // will, because the estimate stage of the request does not exist.
   if (kind === 'estimate' && !serviceRequestNeedsEstimate(request)) {
     throw err.unprocessable(
-      `«${serviceFileKindLabels[kind]}» не прикладывают: заявку ведёт свой сотрудник — объём работ по ней не составляют`,
+      `«${serviceFileKindLabels[kind]}» не прикладывают: объём работ в портале больше не составляют`,
       { kind: 'Объём работ не составляется' },
     );
   }
@@ -3395,47 +3387,37 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
   const notAssigned = () => not(hasExecutorsHere());
 
   /**
-   * ДЕЙСТВУЮЩЕЕ предъявление объёма работ — `serviceRequestHasEffectivePendingEstimate` (Р4, Р7) на
-   * SQL, а не прежний сырой `estimate_pending_revision IS NOT NULL`.
+   * На заявке стоит подрядчик — SQL-половина оси `byContractor` (`waitingRowOf`). Колонка, а не
+   * `EXISTS`: подрядчик на заявке один и лежит в самой строке, поэтому условие не зависит от формы
+   * вмещающего запроса (счётчик страницы и «Отметить все прочитанными» зовут `listWhere` без
+   * дополнительных соединений).
    *
-   * Конъюнкция с признаком Р4 стоит здесь потому, что SQL не зовёт функцию контрактов на колонках,
-   * а третьей оси перебора очередь получить не может (Н16): маски выводятся сплошным перебором
-   * сочетаний, и каждая новая ось удваивает их число. Значит одно и то же правило записано дважды —
-   * функцией для карточки и выражением для списка, — и сторожит их совпадение тест корреляции
-   * вместе с db-случаем «одна маска на строку».
-   *
-   * ОБЕ ПОЛОВИНЫ ПЕРЕПИСАНЫ, И ЭТО ГЛАВНОЕ. `noPendingHere` — ОТРИЦАНИЕ первой, а не «предъявления
-   * нет»: половины оси обязаны покрывать все строки без остатка. Оставь мы `noPendingHere` прежним,
-   * внутренняя заявка с историческим предъявлением не подошла бы ни к одной из двух половин и
-   * выпала бы из очередей вовсе — в том числе из «ждёт исполнителя», куда её отправляет карточка, —
-   * а падения не случилось бы: заявка просто исчезла бы из списка, у которого нет строки-эталона.
+   * ПОЛОВИНЫ ОСИ ОБЯЗАНЫ ПОКРЫВАТЬ ВСЕ СТРОКИ БЕЗ ОСТАТКА: `noContractorHere` — ОТРИЦАНИЕ первой, а
+   * не независимо написанное условие. Расходящиеся половины оставили бы заявку вне обеих, и она
+   * пропала бы из очередей молча — списка-эталона, который это заметит, у очереди нет.
    */
-  const pendingHere = () =>
-    and(
-      eq(serviceRequests.kind, 'repair'),
-      isNotNull(serviceRequests.serviceCounterpartyId),
-      isNotNull(serviceRequests.estimatePendingRevision),
-    )!;
-  const noPendingHere = () => not(pendingHere());
+  const contractorHere = () => isNotNull(serviceRequests.serviceCounterpartyId);
+  const noContractorHere = () => not(contractorHere());
 
   /**
    * Четыре сочетания двух булевых осей, по которым очередь различает состояния внутри одного
-   * статуса (Р2): состав исполнителей и действующее предъявление. Ось визы ИТ ушла отсюда вместе с
-   * самой визой (Р10).
+   * статуса (Р2): состав исполнителей и подрядчик на заявке (ADR 0257). Ось визы ИТ ушла отсюда
+   * вместе с самой визой (Р10), ось предъявления — вместе с объёмом работ.
    *
    * Каждое сочетание несёт свои половины условия готовыми — и прямую, и отрицание. Порождённые
    * циклом по двум флагам, они прятали бы отрицание в тернарник, а перепутанное отрицание в очереди
-   * не падает: оно тихо показывает чужие заявки.
+   * не падает: оно тихо показывает чужие заявки. Сочетание «исполнителей нет, подрядчик есть»
+   * недостижимо (`hasExecutorsHere` включает подрядчика), но остаётся строкой: перебор масок
+   * обязан быть сплошным, а ответ функции контрактов на нём всё равно определён.
    *
-   * Ось предъявления зовётся `estimatePending` и несёт булево — ровно то поле, которое читает
-   * `serviceRequestWaitingOn` (Р7). Прежняя пара «`null` либо ревизия 1» изображала колонку, и
-   * изобретённая здесь ревизия отвечала на другой вопрос, чем тот, который очередь задаёт.
+   * Ось подрядчика зовётся `byContractor` и несёт булево — ровно то поле, которое читает
+   * `serviceRequestWaitingOn`.
    */
   const WAITING_AXES = [
-    { hasExecutors: false, estimatePending: false, where: [notAssigned, noPendingHere] },
-    { hasExecutors: false, estimatePending: true, where: [notAssigned, pendingHere] },
-    { hasExecutors: true, estimatePending: false, where: [hasExecutorsHere, noPendingHere] },
-    { hasExecutors: true, estimatePending: true, where: [hasExecutorsHere, pendingHere] },
+    { hasExecutors: false, byContractor: false, where: [notAssigned, noContractorHere] },
+    { hasExecutors: false, byContractor: true, where: [notAssigned, contractorHere] },
+    { hasExecutors: true, byContractor: false, where: [hasExecutorsHere, noContractorHere] },
+    { hasExecutors: true, byContractor: true, where: [hasExecutorsHere, contractorHere] },
   ] as const;
 
   /**
@@ -3468,7 +3450,7 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
 
   /**
    * Условие по признакам для одной маски. Оси, от которых ответ не зависит, из условия **уходят**:
-   * маска «ждут при любом предъявлении, но только с исполнителями» — это `hasExecutors`, а не
+   * маска «ждут при любом подрядчике, но только с исполнителями» — это `hasExecutors`, а не
    * дизъюнкция двух сочетаний, и записанная дизъюнкцией она читалась бы как правило, которого нет.
    *
    * `undefined` — ответ не зависит ни от одной оси: статус отвечает сам (приёмка, заморозка,
@@ -3477,22 +3459,22 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
   function axesWhere(mask: number): SQL | undefined {
     const bits = WAITING_AXES.map((_, bit) => (mask & (1 << bit)) !== 0);
     // Ось «свободна», если ответ одинаков при обоих её значениях, — тогда её половина условия и не
-    // нужна. Соседи по оси исполнителей отстоят на два бита, по оси предъявления — на один.
+    // нужна. Соседи по оси исполнителей отстоят на два бита, по оси подрядчика — на один.
     const freeExecutors = bits[0] === bits[2] && bits[1] === bits[3];
-    const freePending = bits[0] === bits[1] && bits[2] === bits[3];
-    if (freeExecutors && freePending) return undefined;
+    const freeContractor = bits[0] === bits[1] && bits[2] === bits[3];
+    if (freeExecutors && freeContractor) return undefined;
     const halves = WAITING_AXES.map((axis, bit) =>
       bits[bit]
         ? and(
             ...[
               freeExecutors ? undefined : axis.where[0](),
-              freePending ? undefined : axis.where[1](),
+              freeContractor ? undefined : axis.where[1](),
             ],
           )
         : undefined,
     ).filter((part): part is SQL => part !== undefined);
     // Одинаковые половины после выброшенных осей повторяются — берётся любая: они тождественны.
-    return freeExecutors || freePending ? halves[0] : or(...halves);
+    return freeExecutors || freeContractor ? halves[0] : or(...halves);
   }
 
   /**
@@ -3648,20 +3630,6 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
     q: z.infer<typeof serviceRequestListQuerySchema>,
   ): SQL | undefined {
     const mine = waitingOnMeWhere(p);
-    // «Предъявлена или принята, а закрывающих документов нет ни одного» — очередь «Ожидаются
-    // документы» (Р114). Планка та же, что у приёмки (Р112): её снимает любой из трёх видов, и
-    // прежняя пара «акт и счёт» заставляла бы портал требовать бумагу, которая ничего не запирает.
-    // Отменённая заявка сюда не попадает: работ не было, и ждать по ней нечего.
-    //
-    // ЗДЕСЬ ПРАВИЛО ПЕРЕПИСАНО НА SQL, и таких копий на весь модуль ровно две: эта очередь и отбор
-    // автозакрытия (`internal-service-requests.ts`). Остальные читатели спрашивают
-    // `closingKindsForFormat` по строке, а отбор списка спросить его не может: формат — у каждой
-    // строки свой, и одним перечнем видов на всю выборку правило Р5 не выражается. Поэтому обе копии
-    // собирает один помощник (`serviceHasClosingDocumentSql`) — он же уезжает в отбор пачки, — а
-    // согласие двух редакций правила держит матричный тест эквивалентности (§6 плана). Формат
-    // читается подзапросом на каждую строку: у заявки без ревизий перечень остаётся сегодняшним,
-    // поэтому очередь ведёт себя ровно как до волны.
-    const hasClosingDocument = serviceHasClosingDocumentSql(serviceRequests.id);
     const where = and(
       archiveWhere(p, q.archive, serviceRequests.deletedAt),
       visibility(p),
@@ -3711,18 +3679,18 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
           )
         : undefined,
       /**
-       * Очередь «Ожидаются документы» — инструмент того, кто заявку ведёт, и заявителю она МОЛЧА
-       * ИГНОРИРУЕТСЯ (ADR 0160, решение 9), как игнорируется запрос архива без права. Не 422:
-       * отличие ответов «отказ» и «пустая выдача» само по себе оракул — по нему перебором читается,
-       * подшит ли по заявке счёт, то есть ровно то, что закрыто в карточке.
+       * «Ожидаются документы» — ПУСТАЯ выдача (ADR 0257, section 2): закрывающий документ больше
+       * никому не обязателен, и заявок, которые его ждут, не бывает. Параметр принимается, потому
+       * что вкладки сборки контракта 8 ещё шлют его; они получают пустой список, а не весь поток
+       * (игнорируй мы параметр, человек с включённой очередью видел бы ВСЕ заявки как «ждущие
+       * документов»). Это SQL-двойник `isAwaitingDocuments`, который всегда отвечает «нет», и
+       * держит их согласие тот же тест, что держал два вычисления правила.
        *
-       * Право спрашивается СУБЪЕКТНОЕ, а не аудитория строки: у назначенного внутреннего
-       * исполнителя отдельные строки выдачи законно финансовые, но глобальный фильтр по ним стал бы
-       * оракулом по СОСЕДНИМ — неназначенным строкам его базовой области.
+       * Заявителю параметр по-прежнему МОЛЧА ИГНОРИРУЕТСЯ (ADR 0160, решение 9), а не отвечает
+       * пустотой: разница ответов «игнор» и «пусто» сама была бы оракулом по закрытому в карточке.
+       * Право спрашивается СУБЪЕКТНОЕ, а не аудитория строки, по тому же доводу.
        */
-      q.awaitingDocuments && can(p, 'serviceRequests.finance')
-        ? and(inArray(serviceRequests.status, ['done', 'accepted']), not(hasClosingDocument))
-        : undefined,
+      q.awaitingDocuments && can(p, 'serviceRequests.finance') ? sql`false` : undefined,
       /**
        * ДВЕ ОЧЕРЕДИ ПО СОСТОЯНИЮ ПРЕДМЕТА (план кандидатов, §9): «на проверке» — работа
        * проверяющего, «отклонён» — работа того, кто заявку ведёт. Одним параметром с одним
@@ -6095,30 +6063,14 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
     /**
      * Доступность спрашивается предикатом, а не коридором (Р11): дуги у назначения больше нет, а
      * `assertSideAllowed` с `assertTransition` умеют отвечать только про дуги. Предикат отвечает
-     * тем же составом условий — статус («Новая» либо «В работе»), право `serviceRequests.assign`
-     * и отсутствие висящего предъявления, — и той же функцией отвечает портал, рисуя пункт меню.
+     * составом условий — статус («Новая» либо «В работе») и право `serviceRequests.assign`, — и той
+     * же функцией отвечает портал, рисуя пункт меню.
      *
-     * Запрет переназначения под висящим предъявлением — сегодняшнее правило, а не новое: из
-     * «Сметы на согласовании» переназначить было нельзя, потому что цифры принадлежат прежнему
-     * исполнителю и переданная заявка оставила бы новому чужой счёт. После слияния это же
-     * состояние зовётся «В работе» + предъявление, и не войди условие в предикат — запрет тихо
-     * исчез бы вместе со статусом.
+     * Отдельного отказа «объём работ предъявлен и ждёт ответа» здесь больше нет (ADR 0257,
+     * section 2): предъявления не бывает, а заявка, ждавшая подписи в момент выката, переназначается
+     * как любая другая — смена исполнителя гасит её ожидание вместе со сметой (см. `handedOver`
+     * ниже).
      */
-    // Состояние отвечает своим кодом, а право и статус — предикатом: коды отказов в модуле
-    // разведены (403 — право, область и сторона; 422 — состояние записи), и один общий отказ от
-    // предиката стёр бы это различие как раз там, где человеку надо не «просить прав», а дождаться
-    // ответа по объёму работ.
-    //
-    // Ожидание берётся ДЕЙСТВУЮЩЕЕ — той же функцией, что спрашивает предикат ниже (Р5, Н11):
-    // историческое предъявление внутренней заявки ответа больше не ждёт (согласовать её после Р5
-    // некому), и запирать им переназначение значило бы оставить такую заявку за прежним
-    // исполнителем навсегда — ручного возврата сметы в правку у неё тоже нет.
-    if (serviceRequestHasEffectivePendingEstimate(row)) {
-      throw err.unprocessable(
-        'Объём работ предъявлен и ждёт ответа — переназначить заявку можно, когда по нему решат',
-        { status: 'Объём работ на согласовании' },
-      );
-    }
     if (!canAssignServiceExecutors(row, p)) {
       const who = p.role ? roleLabels[p.role] : 'Учётная запись';
       throw err.forbidden(
@@ -6321,9 +6273,9 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
         patch.estimateSubmittedAt = null;
         patch.estimatedTotalAmount = null;
         // Ревизия уходит в `0`, и оставленное предъявление уронило бы саму запись
-        // (`service_requests_estimate_pending_check` требует их равенства). До этой строки оно
-        // тут и не окажется — переназначение под висящим предъявлением запрещено предикатом
-        // выше, — но защита не должна держаться на выводе о соседней проверке (Р2).
+        // (`service_requests_estimate_pending_check` требует их равенства). С ADR 0257 строка
+        // работает всерьёз: заявка, ждавшая подписи в момент выката, переназначается (запрета под
+        // висящим предъявлением больше нет), и ожидание гаснет здесь вместе со сметой.
         patch.estimatePendingRevision = null;
         // Происхождение ожидания и источник подписи — вместе с тем, что они описывают (Н4): у
         // заявки, переданной другому подрядчику, не должно остаться ни «принято без согласования»,
@@ -6945,18 +6897,17 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
 
   // ── Возврат в работу ──
   /**
-   * Таблицей коридора возврат не выражается: цель у него динамическая — тот статус, из которого
-   * заявку отложили (`serviceResumeTarget`). Поэтому право спрашивается предикатом
-   * `canResumeService`, а не `assertSideAllowed` (§6), и условие у него то же, что у заморозки
-   * (Р105): держит и отпускает заявку тот, кто её ведёт, а исполнитель о задержке только сообщает.
+   * RESUME — ONE FUNCTION (bulk-actions plan, Р2, stage Э1): the permission predicate, the target
+   * from the request itself, the transition and the journal. The route below only returns the card.
    *
-   * Поля заморозки обнуляет `applyTransition` по флагу `hold` из матрицы сбросов (Р118) — здесь их
-   * трогать нечем и не нужно. Возраст в статусе обнуляется самим переходом (Р108): вернувшийся
-   * исполнитель не наследует время, которое заявка простояла.
-   */
-  /**
-   * ВОЗВРАТ В РАБОТУ — ЕДИНСТВЕННОЙ ФУНКЦИЕЙ (план массовых действий, Р2, этап Э1): предикат
-   * права, цель из самой заявки, переход и журнал. Ручка ниже только отдаёт карточку.
+   * The corridor table cannot express it: the target is dynamic (`serviceResumeTarget`, the status
+   * the request was held from), so the right is asked of the predicate `canResumeService`, not of
+   * `assertSideAllowed` (§6), and the condition is the one of the hold itself (Р105): who leads the
+   * request holds and releases it, the executor only reports a delay.
+   *
+   * The hold fields are cleared by `applyTransition` through the `hold` flag of the reset matrix
+   * (Р118); nothing to clear here. The age in the status restarts with the transition (Р108): a
+   * returning executor does not inherit the time the request stood.
    */
   async function resumeStep(
     p: Principal,
@@ -6978,55 +6929,61 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
         { status: 'Заявка не отложена' },
       );
     }
-    /**
-     * ОБЫЧНЫЙ ВОЗВРАТ НЕ РАЗРЕШАЕТ СПОР (Р9 плана освобождения от согласования). Заявку,
-     * остановленную спором об освобождении, отпускает только исход разбора
-     * (`PATCH /:id/estimate/dispute/resolution`): он решает, останется ли освобождение, соберут ли
-     * подпись и не отменят ли заявку вовсе, — а возврат просто вернул бы её в прежний статус, оставив
-     * спор открытым. Заявка работала бы дальше с автоподписью, которую кто-то оспорил и не закрыл.
-     *
-     * ВИД ЗАМОРОЗКИ, А НЕ СТРОКА СПОРА, и это дешевле на одно чтение ровно потому, что вид гасится
-     * вместе с остальными полями заморозки (матрица сбросов): у отложенной заявки «вид есть» и
-     * «спор открыт» — одно и то же состояние, а у любой другой вид пуст.
-     *
-     * ЗАПРЕТ РАБОТАЕТ И В ПАЧКЕ: через эту функцию идёт и массовый возврат (`resumeStep` зовёт
-     * строка пачки), и другого входа в возврат у модуля нет.
-     *
-     * Гонку с открытием спора, случившимся между этим чтением и `COMMIT`, закрывает сверка версии в
-     * `applyTransition`: открытие спора двигает версию заявки, и опоздавший возврат получит 409.
-     *
-     * 422, А НЕ 409, И РЕШАЕТ ЭТО ОТЧЁТ ПАЧКИ. Строка под руками не менялась — у заявки просто
-     * другое состояние, у которого своё действие; а пачка переводит 409 в код `version` с текстом
-     * «строка изменилась» и СВОЙ текст отказа при этом теряет (`classify` в `service-request-bulk`).
-     * Оператор массового возврата прочитал бы «обновите список» вместо «по заявке идёт спор» — то
-     * есть обновлял бы страницу по кругу. 422 приезжает кодом `blocked` и этой самой строкой.
-     */
-    if (row.holdKind === SERVICE_ESTIMATE_DISPUTE_HOLD_KIND) {
-      throw err.unprocessable(
-        'Заявка остановлена спором об освобождении от подписи — её отпускает решение по спору, а не возврат в работу',
-        { status: 'По заявке идёт спор' },
-      );
-    }
-    // Возврат к работе — событие переходов; куда именно вернули, знает `serviceResumeTarget`.
+    // Resuming is a transition event; where the request returns to is known by `serviceResumeTarget`.
     const mailPlan = await prepareTransitionMail(target, p, row.createdBy);
-    await bulk.runTx(async (tx, bulkMail) => {
+    const closedDispute = await bulk.runTx(async (tx, bulkMail) => {
+      /*
+       * A HOLD CAUSED BY AN OPEN DISPUTE ENDS WITH THE DISPUTE (ADR 0257, section 2). The dispute
+       * about an exemption was opened and resolved INSIDE the estimate circle, which is retired:
+       * its resolution door answers 422 now, so the resume is the only way back to work for a
+       * request that stands in such a hold, and refusing it (as the code did while the circle was
+       * alive) would leave the request frozen until someone cancels it. The resume closes the
+       * dispute with the outcome `keep` — the exemption stays, no signature is gathered, which is
+       * exactly what resuming a request means — through the same code the manual «Решена» uses
+       * (`closeDisputeAsKept`), and says so in the history.
+       *
+       * UNDER THE LOCK OF THE REQUEST, as the dispute row is: the open dispute is read here and
+       * closed after the transition, and a state read before the transaction may be gone by then.
+       * The target is asked again of the locked row — a request that moved in between answers 409
+       * instead of being resumed to a status it no longer holds from.
+       *
+       * IT WORKS IN A BATCH TOO: the bulk resume calls this very function per row, and there is no
+       * other entry to resuming in the module.
+       */
+      const locked = await lockRequest(tx, row.id);
+      if (serviceResumeTarget(locked) !== target) throw err.conflict();
+      const dispute =
+        locked.holdKind === SERVICE_ESTIMATE_DISPUTE_HOLD_KIND
+          ? await openDisputeOf(tx, locked.id)
+          : null;
       await applyTransition(tx, {
-        row,
+        row: locked,
         to: target,
         version: body.version,
         actor: p,
-        comment: body.comment,
+        comment: [body.comment, ...(dispute ? [disputeKeptNote(dispute)] : [])]
+          .filter((part) => part !== '')
+          .join('. '),
         mail: mailPlan,
         bulkMail,
       });
+      return dispute ? await closeDisputeAsKept(tx, dispute, p) : null;
     });
     await writeAudit({
       actorUserId: p.id,
       action: 'serviceRequest.resume',
       entityType: 'serviceRequest',
       entityId: row.id,
-      // Куда вернули: в самой заявке после возврата от заморозки не остаётся ничего.
-      metadata: { to: target, ...bulk.audit },
+      metadata: {
+        // Where it returned to: after a resume the request itself keeps nothing of it.
+        to: target,
+        // The dispute closed by this resume: after it the hold kind is cleared and the request
+        // cannot tell that it was resumed out of a dispute.
+        ...(closedDispute !== null
+          ? { disputeResolved: { revision: closedDispute, outcome: 'keep' } }
+          : {}),
+        ...bulk.audit,
+      },
     });
   }
 
@@ -8174,9 +8131,9 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
               heldFromStatus: locked.status,
               holdReason: body.reason,
               /*
-               * ВИД ЗАМОРОЗКИ — ЕДИНСТВЕННОЕ, ЧЕМ ЭТА ОСТАНОВКА ОТЛИЧАЕТСЯ ОТ «ждём запчасть», и по
-               * нему заперт обычный возврат (`resumeStep`). Без вида разбор спора обходился бы
-               * возвратом в работу: заявка поехала бы дальше с автоподписью, которую оспорили.
+               * THE HOLD KIND IS THE ONLY THING THAT SEPARATES THIS HOLD FROM «ждём запчасть»: by it
+               * the resume (`resumeStep`) knows that the hold was caused by a dispute and closes
+               * that dispute with the outcome `keep`. An ordinary hold has no dispute to close.
                */
               holdKind: SERVICE_ESTIMATE_DISPUTE_HOLD_KIND,
             },
@@ -8255,7 +8212,7 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
       const p = requirePrincipal(req);
       const body = req.body;
       const row = await requireEditable(p, req.params.id);
-      assertEstimateApplies(row, 'оспаривать');
+      assertEstimateApplies(row, 'разрешать спор');
       /*
        * ЦЕЛЬ СЧИТАЕТСЯ ДО ТРАНЗАКЦИИ, ПОТОМУ ЧТО ОТ НЕЁ ЗАВИСИТ ПИСЬМО: подготовка письма читает
        * настройки процесса и обязана идти снаружи (Р67), а событие у перехода своё у каждого статуса.
@@ -8601,24 +8558,32 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
 
   // ── Закрытие работ ──
   /**
-   * Итог **не принимается от клиента**, а считается сервером из строк (Р12): присланная сумма
-   * означала бы, что итог и состав могут разойтись молча — ровно то, ради чего строки заведены.
+   * ЗАКРЫТИЕ РАБОТ — ДАТА И СЛОВО ИСПОЛНИТЕЛЯ, и больше ничего (ADR 0257, section 2). Объём работ,
+   * итог по акту, скидка, гарантии по строкам и закрывающий документ из закрытия ушли: подрядчик
+   * пишет по почте, а заявку ведёт «Ведение» (`PATCH /:id/resolve`). Дальше по портале закрывают
+   * только свои исполнители — и им нечего считать: у заявки на ремонт нет строк, сумм и документа.
    *
-   * Порядок в транзакции значим: сначала строкам проставляется факт, потом читаются их суммы
-   * (`actual_amount` считает БД), потом складывается итог с корректировкой, и только затем он
-   * сверяется с согласованным. Гарантии ставятся тем же обновлением строки, что и факт: гарантии на
-   * невыполненную работу не бывает, и порознь эти два поля писать нельзя.
+   * ТРИ ВЕТКИ СВЕЛИСЬ К ДВУМ. Ремонт — простое закрытие (подрядчик ли на заявке, свой ли сотрудник —
+   * разницы нет, она существовала только ради денег). Заявка на расходники — то же закрытие плюс
+   * списание со склада той же транзакцией (Р5): нехватка остатка обязана отменить весь переход.
    *
-   * Всё сказанное — про ЗАКРЫТИЕ ПО ОБЪЁМУ РАБОТ. Веток у обработчика три (Р6 плана
-   * `docs/office-equipment-card-and-list-cleanup-plan.md`), и внутренний ремонт из этого абзаца не
-   * делает ничего: у него нет ни строк, ни сумм, ни гарантий — только дата и слово исполнителя.
-   * Разбор веток стоит сразу после блокировки и проверки стороны.
+   * СТАРЫЕ ТЕЛА ПРИНИМАЮТСЯ. Вкладки сборки контракта 8 ещё открыты и шлют строки, расходники,
+   * скидку и `forceWithoutDocument`, собранные окном закрытия прежнего образца. Отказать им значило
+   * бы потерять закрытие, а не правку черновика: человек увидит «ошибка» там, где работа сделана.
+   * Поэтому устаревшее содержимое ИГНОРИРУЕТСЯ, а не применяется и не отвергается, и ровно об этом
+   * говорит запись аудита (`ignoredLegacy`): что именно пришло и было отброшено. Скидка при этом
+   * ничего не делает ни по строкам, ни по итогу — итога нет, — а причина без суммы (Q7) отбрасывается
+   * сервером, а не отвечает 422: окно прежнего образца оставляло её после снятия галочки скидки.
+   *
+   * Исключение — расходники у заявки `consumable`: это не смета, а факт выдачи со склада, и он по-
+   * прежнему применяется. У ремонта присланные расходники отбрасываются, как и строки.
    */
   r.patch(
     '/:id/complete',
     {
-      // The operator enters this route only with an explicit override. The locked-row check below
-      // keeps `status` from becoming an executor permission for ordinary completion.
+      // The operator enters this route only with the compatibility flag of an open old tab
+      // (`forceWithoutDocument`). The locked-row check below keeps `status` from becoming an
+      // executor permission for ordinary completion.
       preHandler: [
         app.authenticate,
         app.requireAnyPermission([
@@ -8632,7 +8597,7 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
     async (req) => {
       const p = requirePrincipal(req);
       const body = req.body;
-      // Status opens only the explicit override. Preserve the ordinary route guard's refusal for
+      // Status opens only the compatibility flag. Preserve the ordinary route guard's refusal for
       // status-only subjects, before the executor-side corridor can answer with a different reason.
       if (
         !body.forceWithoutDocument &&
@@ -8655,69 +8620,33 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
         });
       }
       const completionComment = body.forceWithoutDocument
-        ? `Принудительно закрыто без документа. Причина: ${body.comment}`
+        ? `Закрыто ведущим заявку. Причина: ${body.comment}`
         : body.comment;
-      // Дата выполнения не бывает в будущем: от неё отсчитываются гарантии, и «закрыто 2027-м»
-      // сдвинуло бы их на годы вперёд — портал перестал бы отвечать, действует гарантия или нет.
-      // Проверка здесь, а не в схеме: «сегодня» знает сервер, и календарные сутки у него московские.
+      // Дата выполнения не бывает в будущем: «закрыто 2027-м» сдвинуло бы всё, что считается от неё
+      // (срок возражения заказчика, отчёты по датам работ). Проверка здесь, а не в схеме: «сегодня»
+      // знает сервер, и календарные сутки у него московские.
       const closingToday = warrantyToday();
       if (body.completedOn > closingToday) {
         throw err.unprocessable('Дата выполнения не может быть в будущем', {
           completedOn: 'Дата в будущем',
         });
       }
-      // Скидка и причина — неразрывная пара: причина без суммы ничего не корректирует, сумма без
-      // причины делает итог необъяснимым. Нулевую отсекает схема (`negative`).
-      if (body.adjustmentAmount != null && !body.adjustmentReason) {
-        throw err.unprocessable('Скидку по акту нужно объяснить', {
-          adjustmentReason: 'Укажите причину',
-        });
-      }
-      if (body.adjustmentAmount == null && body.adjustmentReason) {
-        throw err.unprocessable('Причина без суммы ничего не корректирует', {
-          adjustmentAmount: 'Укажите сумму скидки',
-        });
-      }
 
       // «Решена» — событие переходов: заявку предъявили к приёмке, и ждут теперь заказчика.
       const mailPlan = await prepareTransitionMail('done', p, row.createdBy);
       const outcome = await db.transaction(async (tx) => {
-        /**
-         * Планка закрывающего документа переехала сюда с приёмки (Н8): за работу внешнего сервиса
-         * платят, и бумага — основание платежа. Свой сисадмин и замена картриджа закрываются без
-         * неё — правило живёт **одной функцией контрактов**, потому что спрашивают его этот переход,
-         * отбор пачки автозакрытия, портал и текст отказа. Явный операторский обход проверяется
-         * отдельным контрактным предикатом и записывается в историю с причиной.
-         *
-         * Проверка внутри транзакции и после блокировки строки (Р112): между чтением и `COMMIT`
-         * документ успевают снять, и `EXISTS`, посчитанный до неё, ничего не гарантирует.
-         */
         const locked = await lockRequest(tx, row.id);
         /**
-         * СТОРОНА — ПОД ТОЙ ЖЕ БЛОКИРОВКОЙ (Р4), и это главный ход исполнителя: им работа
-         * закрывается, а вместе с ней открывается приёмка и платёж. Прежде признаки назначения
-         * считались общим пулом до транзакции, и опоздавшего останавливала только сверка версии —
-         * то есть страховка от чужой правки, а не проверка «его ли это ход». Теперь коридор
-         * спрашивается по строке, перечитанной под блокировкой, и по назначению, прочитанному
-         * внутри той же транзакции.
+         * СТОРОНА — ПОД ТОЙ ЖЕ БЛОКИРОВКОЙ (Р4): закрытие работ открывает приёмку, и признаки
+         * назначения читаются внутри этой транзакции, а не общим пулом до неё. Опоздавшего иначе
+         * останавливала бы только сверка версии — страховка от чужой правки, а не проверка «его ли
+         * это ход».
          *
-         * Ordinary completion rejects the wrong side before reading the request
-         * (`assertSideAllowed`). An explicit operator override uses the coordinator predicate
-         * below and does not turn the ordinary executor step into an operator step.
-         */
-        /*
-         * ЗАКРЫТИЕ РАБОТ ПРИ ОТКРЫТОМ СПОРЕ НЕВОЗМОЖНО, и отдельной проверки здесь нет намеренно
-         * (Р9 плана освобождения от согласования): спор останавливает заявку заморозкой, а коридор
-         * ниже пускает в «Решена» только из «В работе» — отложенная упирается в него первой же
-         * строкой. Сказано это комментарием, потому что из кода читается «сработал коридор», а не
-         * «спор запрещает закрытие»: заведись когда-нибудь дуга `on_hold → done`, запрет исчез бы
-         * вместе с коридором молча — и тогда проверку надо ставить тут же, строкой спора
-         * (`openDisputeOf`), как она стоит в приёмке.
+         * Флаг совместимости проверяется повторно по перечитанной строке: между чтением и
+         * блокировкой подрядчика могли снять, и устаревшая форма не должна превратиться в закрытие
+         * другого рода.
          */
         if (body.forceWithoutDocument) {
-          // The override is a coordinator decision about evidence, not a replacement for the
-          // estimate or completion facts checked below. Recheck it after the row lock so a changed
-          // contractor assignment cannot turn a stale form into a different kind of completion.
           if (!canForceCompleteServiceWithoutDocument(locked, p)) {
             throw serviceDenied.side(
               'Принудительное закрытие ремонта доступно только ведущему оргтехнику',
@@ -8735,54 +8664,30 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
           );
         }
 
-        /**
-         * ЗАКРЫТИЕ ДЕЛИТСЯ НА ТРИ ВЕТКИ (Р6 плана
-         * `docs/office-equipment-card-and-list-cleanup-plan.md`), и первой стоит внутренний ремонт,
-         * потому что он не делает НИЧЕГО из того, что делают две другие. Ремонт подрядчика ниже
-         * идёт как и шёл — сверка ревизий, факт по строкам, гарантии, скидка, итог и закрывающий
-         * документ; заявка на расходники — списание склада тем же ходом; внутренний ремонт —
-         * только дата и слово исполнителя.
-         *
-         * Ветвление здесь, а не тернарниками внутри общего кода: у внутренней заявки не «нули по
-         * тем же полям», а отсутствие самих полей. Пройди она общий путь, `estimateItems` закрыл бы
-         * фактом её ИСТОРИЧЕСКИЕ строки (у заявок до этого выпуска они есть), сумма выполненного
-         * стала бы стоимостью внутреннего ремонта, а даты гарантий — обещанием, которого свой
-         * сисадмин не давал. Ровно этого заказчик и просил не делать (просьба 08.09.2026, п. 2).
-         *
-         * СОДЕРЖИМОЕ, КОТОРОГО У ВНУТРЕННЕЙ ЗАЯВКИ НЕ БЫВАЕТ, ОТВЕРГАЕТСЯ (Р6, §8 плана,
-         * фаза C). Временная терпимость фазы A снята: пока раздавалась старая сборка портала,
-         * присланные строки, расходники и скидка молча не применялись — «сохранилось, но не
-         * сохранилось» терпели ровно до конца окна совместимости. Теперь такое тело получает
-         * отказ: залежавшаяся вкладка обязана узнать, что её сценария больше нет, а не закрыть
-         * работы наполовину — с датой, но без цифр, которые человек в неё вписал.
+        /*
+         * ЗАКРЫТИЕ ПРИ ОТКРЫТОМ СПОРЕ НЕВОЗМОЖНО, и отдельной проверки здесь нет намеренно (Р9
+         * плана освобождения от согласования): спор останавливает заявку заморозкой, а коридор
+         * пускает в «Решена» только из «В работе» — отложенная упирается в него первой же строкой.
+         * Сказано это комментарием, потому что из кода читается «сработал коридор», а не «спор
+         * запрещает закрытие»: заведись когда-нибудь дуга `on_hold → done`, запрет исчез бы вместе
+         * с коридором молча — и тогда проверку надо ставить тут же, строкой спора (`openDisputeOf`).
          */
-        if (locked.kind === 'repair' && !serviceRequestNeedsEstimate(locked)) {
-          /**
-           * ЗАПРЕЩЕНО СОДЕРЖИМОЕ, А НЕ САМО ПОЛЕ `items` (Н8): массив объявлен схемой
-           * ОБЯЗАТЕЛЬНЫМ, и запрет поля сделал бы внутреннее закрытие невозможным вовсе — законное
-           * тело такой заявки и есть `items: []`. Отвергается поэтому непустой список, непустые
-           * расходники и скидка с причиной: они означают, что клиент собрал тело вокруг сметы,
-           * которой по этой заявке не бывает.
-           *
-           * 422, а не 403: право закрыть работы у исполнителя есть, и он ими же и закроет —
-           * негодно присланное. Одним отказом на все четыре поля, а не четырьмя: человеку
-           * исправлять их нечем — тело собирает окно закрытия, — и разные тексты означали бы, что
-           * у него есть выбор, какое из полей убрать.
-           *
-           * Скидка спрашивается двумя половинами намеренно, хотя порознь их отсекает проверка
-           * пары выше: она стоит СНАРУЖИ транзакции и про вид заявки не знает, и опереться на
-           * порядок двух правил значило бы держать запрет на выводе о соседнем коде.
-           */
-          if (
-            body.items.length > 0 ||
-            (body.consumables?.length ?? 0) > 0 ||
-            body.adjustmentAmount != null ||
-            body.adjustmentReason
-          ) {
-            throw err.unprocessable('По этой заявке стоимость работ не фиксируется', {
-              items: 'Внутренний ремонт закрывают датой',
-            });
-          }
+
+        // Что из присланного устарело и отброшено — для аудита. Считается ДО ветвления: обе ветки
+        // отбрасывают одно и то же (строки и скидку), а расходники отбрасывает только ремонт.
+        const isRepair = locked.kind === 'repair';
+        const ignoredLegacy = {
+          ...(body.items.length > 0 ? { items: body.items.length } : {}),
+          ...(isRepair && (body.consumables?.length ?? 0) > 0
+            ? { consumables: body.consumables!.length }
+            : {}),
+          ...(body.adjustmentAmount != null ? { adjustmentAmount: body.adjustmentAmount } : {}),
+          // Q7: причина без суммы — не ошибка, а остаток снятой галочки; отбрасывается тихо и в
+          // аудит не идёт: сказать там нечего, ничего из неё не применялось и не должно.
+          ...(body.forceWithoutDocument ? { forceWithoutDocument: true } : {}),
+        };
+
+        if (isRepair) {
           await applyTransition(tx, {
             row,
             to: 'done',
@@ -8792,15 +8697,13 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
             patch: {
               completedAt: moscowInstantOf(body.completedOn, '00:00'),
               /**
-               * ИСТОРИЧЕСКОЕ ПРЕДЪЯВЛЕНИЕ ГАСИТСЯ ТЕМ ЖЕ ПАТЧЕМ (Н18). Сегодня закрытой заявки с
-               * непогашенным предъявлением не бывает ни одной: согласование гасит pending, а без
-               * согласования заявка не закрывалась. Внутреннее закрытие создало бы такое состояние
-               * впервые — очереди его уже не увидят (Р7), но колонка остаётся сырым фактом, и
-               * первый же отчёт, прочитавший её напрямую, повторил бы ошибку Н11.
+               * ИСТОРИЧЕСКОЕ ПРЕДЪЯВЛЕНИЕ ГАСИТСЯ ТЕМ ЖЕ ПАТЧЕМ. Заявка, ждавшая подписи в момент
+               * выката (ADR 0257), закрывается этой же ручкой, и её ожидание повисло бы у закрытой
+               * заявки сырой колонкой: очереди его больше не читают, но первый же отчёт, взявший
+               * колонку напрямую, увидел бы «ждёт подписи» там, где подписывать нечего.
                *
-               * СНИМОК СОГЛАСОВАНИЯ ПРИ ЭТОМ НЕ ТРОГАЕТСЯ — ни `approved_estimate_revision`, ни
-               * автор, ни дата: он объясняет, на каком основании работали, и стереть его значило бы
-               * потерять прошлое. Историческую вкладку Р7 оставляет читаемой ровно ради этого.
+               * СНИМОК СОГЛАСОВАНИЯ НЕ ТРОГАЕТСЯ — ни ревизия, ни автор, ни дата: он объясняет, на
+               * каком основании работали, и стереть его значило бы потерять прошлое.
                */
               estimatePendingRevision: null,
               // Вместе с ожиданием — его происхождение (Н4): признак, переживший гашение, открыл бы
@@ -8809,304 +8712,46 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
             },
             mail: mailPlan,
           });
-          // Ни итога, ни движений склада: внутреннее закрытие их не производит, и ноль в аудите был
-          // бы зафиксированной суммой — то есть ответом на вопрос, который по этой заявке не задают.
-          return { mode: 'internal' as const };
-        }
-
-        /*
-         * Закрывают по согласованной ревизии: иначе правка прошла бы между открытием окна
-         * согласования и нажатием кнопки, и работы закрылись бы не по той смете. Проверка переехала
-         * сюда вслед за стороной, и порядок «сторона → состояние» этим как раз СОХРАНЁН: оставь мы
-         * её снаружи, снятый исполнитель получал бы 409 «согласуйте объём работ заново» вместо 403
-         * «это не ваш ход» — переназначение сбрасывает и смету, и подпись, и первым отвечал бы
-         * сброс, а не отсутствие стороны.
-         *
-         * Заодно она стала честнее: ревизия, прочитанная под блокировкой, не разъезжается с
-         * согласованием, прошедшим в это же окно.
-         *
-         * У расходников сметы нет вовсе (§6.2): согласовывать по картриджу со своего склада нечего
-         * и не у кого, ревизия так и остаётся нулевой, а подписи — пустой. Спроси мы равенство и
-         * здесь, ни одна заявка на расходники не закрылась бы никогда.
-         *
-         * Вид заявки в условии больше не назван, и это не потеря: спрашивается признак Р4, а
-         * `kind === 'repair'` — его половина. Второй половиной (есть ли подрядчик) держится Н1:
-         * у внутреннего ремонта `approved_estimate_revision` пуст, `estimate_revision` — ноль, и
-         * `NULL !== 0` истинно, то есть прежнее условие не пускало такую заявку в «Решена» ВООБЩЕ.
-         * До этой строки внутренняя заявка теперь и не доходит (ветка выше), но условие обязано
-         * называть настоящее правило, а не полагаться на порядок веток над собой.
-         */
-        if (
-          serviceRequestNeedsEstimate(locked) &&
-          locked.approvedEstimateRevision !== locked.estimateRevision
-        ) {
-          throw err.conflict(
-            `Согласована ревизия ${locked.approvedEstimateRevision ?? 0}, а в заявке ${locked.estimateRevision} — согласуйте объём работ заново`,
-          );
-        }
-        /**
-         * ФОРМАТ ДЕЙСТВУЮЩЕЙ РЕВИЗИИ ЧИТАЕТСЯ ОДИН РАЗ И ПОД БЛОКИРОВКОЙ, и спрашивают его теперь
-         * двое: планка закрывающего документа (Р5) и сама ветвь закрытия (Р8). Чтение идёт той же
-         * транзакцией, в которой взята блокировка заявки, а не до неё: между открытием окна закрытия
-         * и нажатием кнопки помещается раскладка «Ведения», переводящая документную ревизию в
-         * построчную, — и формат, прочитанный заранее, закрыл бы заявку не тем правилом, по которому
-         * она живёт к моменту `COMMIT`.
-         */
-        const format = await readActiveEstimateFormat(tx, locked.id);
-        if (serviceRequestNeedsClosingDocument(locked)) {
-          /*
-           * У построчной и гарантийной ревизии, как и у заявки без ревизий, перечень сегодняшний:
-           * акт, счёт или гарантийный талон. У документной подачи — только акт: тем же счётом,
-           * которым объём работ предъявлен, заявка закрываться не должна. Перечень называют
-           * контракты (`closingKindsForFormat`), а не этот запрос, — ветвь закрытия ниже своего
-           * перечня видов не держит.
-           */
-          const [closing] = await tx
-            .select({ fileId: serviceRequestFiles.fileId })
-            .from(serviceRequestFiles)
-            .where(
-              and(
-                eq(serviceRequestFiles.requestId, locked.id),
-                // Роль — вторая половина правила (`isServiceClosingFile`): счёт-основание денежного
-                // решения закрывающей бумагой не является, иначе заявка закрывалась бы тем же
-                // документом, которым объём работ предъявлен. Сегодня у всех связей роль одна —
-                // умолчание миграции, — и условие ничего не меняет; без него Э4 открыл бы дыру
-                // молча.
-                eq(serviceRequestFiles.purpose, 'closing_evidence'),
-                inArray(serviceRequestFiles.kind, [...closingKindsForFormat(format)]),
-              ),
-            )
-            .limit(1);
-          if (closing && body.forceWithoutDocument) {
-            throw err.unprocessable(
-              'Закрывающий документ уже подшит — закройте работы обычным способом',
-            );
-          }
-          // Only the explicit, authorised path may record completion without evidence. It must
-          // also be genuinely missing, so the transition history never claims a false bypass.
-          if (!closing && !body.forceWithoutDocument) {
-            // Отказ называет ТЕ бумаги, которые закроют ИМЕННО ЭТУ заявку: перечень наследия у
-            // документной подачи (Э4) был бы прямой неправдой — человек принёс бы счёт, уже
-            // лежащий в заявке основанием, и получил бы тот же отказ второй раз.
-            throw err.unprocessable(
-              format === 'document'
-                ? 'Перевод в «Решена» требует акта о выполненных работах — счёт, которым предъявлен объём работ, заявку не закрывает'
-                : 'Перевод в «Решена» требует закрывающего документа — акта, счёта или гарантийного талона',
-              { files: 'Нет закрывающего документа' },
-            );
-          }
+          // Ни итога, ни движений склада: простое закрытие их не производит, и ноль в аудите был бы
+          // зафиксированной суммой — то есть ответом на вопрос, который по этой заявке не задают.
+          return { mode: 'plain' as const, ignoredLegacy, movements: [] };
         }
 
         /**
-         * ДОКУМЕНТНАЯ ЗАЯВКА ЗАКРЫВАЕТСЯ НАЛИЧИЕМ АКТА, А НЕ ПОЛНОТОЙ ДАННЫХ (Р8, ответ В9): объём
-         * работ предъявлен счётом, содержимое счёта системе до распознавания неизвестно, и требовать
-         * от исполнителя цифры, которых он никуда не вводил, нечем. Остаётся дата и слово
-         * исполнителя — ровно столько же, сколько у внутреннего ремонта, но по другой причине.
-         *
-         * ВЕТВЬ ЯВНАЯ, А НЕ «САМО СОЙДЁТСЯ ПРИ НУЛЕ СТРОК», и это не осторожность ради осторожности:
-         * строки ЧЕРНОВИКА документная подача не удаляет (Р10 — набранное до переключения режима не
-         * теряется), то есть строки в заявке лежать МОГУТ. Пройди она общий путь, проверка «отметка
-         * нужна по каждой строке» потребовала бы факт по черновику, которого никто не предъявлял, а
-         * сумма этого черновика стала бы итогом по акту.
-         *
-         * ПРИСЛАННОЕ СОДЕРЖИМОЕ ОТВЕРГАЕТСЯ, А НЕ ИГНОРИРУЕТСЯ (тот же приём и та же причина, что у
-         * внутреннего ремонта выше): молча отброшенное поле у денежной ручки — это «сохранилось, но
-         * не сохранилось», и один такой случай уже стоил разбора (ADR 0179). 422, а не 403: право
-         * закрыть работы у исполнителя есть, негодно именно тело — его собрала залежавшаяся вкладка,
-         * не знающая, что объём работ предъявлен счётом. Одним отказом на все четыре поля: выбора,
-         * какое из них убрать, у человека нет.
-         *
-         * ОТКАЗ ПО ТЕЛУ СТОИТ ПОСЛЕ ПЛАНКИ БУМАГ, А НЕ ПЕРЕД НЕЙ. Планка — предусловие самого хода и
-         * одна для всех форматов: её человек закрывает одним и тем же действием (принести акт) при
-         * любой версии вкладки, а негодное тело исправляет не он, а обновлённый портал. Отвечать
-         * сперва про формат тела значило бы разбирать версию клиента раньше, чем состояние заявки.
-         *
-         * ГАРАНТИЯ ПО ТАКОЙ ЗАЯВКЕ НЕ ФИКСИРУЕТСЯ ВОВСЕ, и сказано это вслух именно здесь. Гарантия
-         * живёт только на строке объёма работ (`service_request_items.warranty_until` с `CHECK`
-         * «гарантия бывает лишь у выполненной строки»), а предъявленных строк у документной ревизии
-         * нет — записать дату некуда, и второго носителя гарантии ради случая, который закроется
-         * распознаванием, не заводят. В реестр гарантий такая заявка не попадает по той же причине:
-         * он собирается из строк. Нужна гарантия раньше распознавания — раскладка «Ведения»
-         * переиздаёт счёт по графам, и заявка возвращается в обычный порядок.
-         */
-        if (format === 'document') {
-          if (
-            body.items.length > 0 ||
-            (body.consumables?.length ?? 0) > 0 ||
-            body.adjustmentAmount != null ||
-            body.adjustmentReason
-          ) {
-            throw err.unprocessable(
-              'Объём работ по этой заявке предъявлен счётом — стоимости выполненного система ещё не знает: закрывайте работы датой и актом о выполненных работах',
-              { items: 'Объём работ предъявлен счётом' },
-            );
-          }
-          await applyTransition(tx, {
-            row,
-            to: 'done',
-            version: body.version,
-            actor: p,
-            comment: completionComment,
-            patch: {
-              completedAt: moscowInstantOf(body.completedOn, '00:00'),
-              /**
-               * ИТОГ ПО АКТУ — `NULL`, А НЕ НОЛЬ, и разница здесь денежная. `sumAmounts([])` даёт
-               * ноль, а записанный ноль читается как «работы бесплатны» (тот же запрет, что у снимка
-               * суммы ревизии и у итога расходников): карточка показала бы «0,00 ₽», отчёт по
-               * затратам — выполненную задаром работу подрядчика. Пустое поле означает «сумма не
-               * разобрана», и ровно это портал и пишет словами.
-               *
-               * Поля пишутся, а не опускаются: заявка могла быть закрыта прежней ревизией, уехать на
-               * доработку и вернуться документной — оставленный снимок прошлого итога стал бы итогом
-               * по новому акту.
-               */
-              finalTotalAmount: null,
-              finalAdjustmentAmount: null,
-              finalAdjustmentReason: '',
-            },
-            mail: mailPlan,
-          });
-          return { mode: 'document' as const };
-        }
-
-        const rows = await estimateItems(tx, row.id);
-        const sent = new Map(body.items.map((item) => [item.id, item]));
-        if (sent.size !== rows.length) {
-          throw err.unprocessable('Отметка о выполнении нужна по каждой строке объёма работ', {
-            items: 'Заполните все строки',
-          });
-        }
-        // Шаг 1: факт по строкам. Каждая обязана получить `true` или `false` — «не заполнено»
-        // после закрытия означало бы план, выданный за факт.
-        for (const item of rows) {
-          const fact = sent.get(item.id);
-          if (!fact) {
-            throw err.unprocessable(`По строке «${item.name}» нет отметки о выполнении`, {
-              items: 'Заполните все строки',
-            });
-          }
-          if (!fact.performed && fact.actualQuantity != null) {
-            throw err.unprocessable(
-              `Строка «${item.name}» не выполнена — фактического количества у неё быть не может`,
-              { items: 'Уберите количество' },
-            );
-          }
-          if (fact.actualQuantity != null && fact.actualQuantity > Number(item.quantity)) {
-            throw err.unprocessable(
-              `По строке «${item.name}» фактическое количество больше согласованного — это удорожание, его согласуют заново`,
-              { items: 'Количество больше согласованного' },
-            );
-          }
-          if (!fact.performed && fact.warrantyUntil) {
-            throw err.unprocessable(`На невыполненную строку «${item.name}» гарантии не бывает`, {
-              items: 'Уберите гарантию',
-            });
-          }
-          // Гарантия из талона не может кончиться раньше, чем работы сделаны: такая дата — либо
-          // опечатка в году, либо чужой талон. Молча принятая, она означала бы позицию, на которую
-          // гарантия «была», но никогда не действовала.
-          if (fact.warrantyUntil && fact.warrantyUntil < body.completedOn) {
-            throw err.unprocessable(
-              `Гарантия по строке «${item.name}» истекает раньше даты выполнения — проверьте талон`,
-              { items: 'Гарантия раньше выполнения' },
-            );
-          }
-          // Дата из талона побеждает расчёт и помечается как введённая руками: её источник —
-          // бумага, а не «дата выполнения плюс N месяцев».
-          const warrantyUntil = !fact.performed
-            ? null
-            : (fact.warrantyUntil ??
-              (item.warrantyMonths ? addMonths(body.completedOn, item.warrantyMonths) : null));
-          await tx
-            .update(serviceRequestItems)
-            .set({
-              performed: fact.performed,
-              actualQuantity:
-                fact.performed && fact.actualQuantity != null ? money(fact.actualQuantity) : null,
-              warrantyUntil,
-              warrantyUntilManual: !!fact.performed && !!fact.warrantyUntil,
-              updatedAt: new Date(),
-            })
-            .where(eq(serviceRequestItems.id, item.id));
-        }
-
-        // Шаг 2: суммы читаются уже после обновления — `actual_amount` считает БД.
-        const done = await tx
-          .select({ amount: serviceRequestItems.actualAmount })
-          .from(serviceRequestItems)
-          .where(eq(serviceRequestItems.requestId, row.id));
-        // Шаг 3: итог по акту — сумма выполненного плюс скидка.
-        const works = sumAmounts(done);
-        const adjustment = body.adjustmentAmount ?? null;
-        const total = works + (adjustment ?? 0);
-        if (total < 0) {
-          throw err.unprocessable('Скидка больше суммы выполненных работ', {
-            adjustmentAmount: 'Скидка больше итога',
-          });
-        }
-        // Шаг 4: сверка с согласованным — страховка инварианта, а не рабочая проверка: поднять
-        // цену или объём при закрытии нечем (CHECK не даёт), и сработать она может только на
-        // испорченных данных.
-        const approved = num(row.estimatedTotalAmount);
-        if (approved !== null && total > approved) {
-          throw err.conflict(
-            `Итог по акту (${money(total)}) больше согласованного объёма работ (${money(approved)})`,
-          );
-        }
-
-        /**
-         * Шаг 5: списание расходников — **той же транзакцией**, что и смена статуса (Р5), и до
+         * ЗАЯВКА НА РАСХОДНИКИ. Списание — **той же транзакцией**, что и смена статуса (Р5), и до
          * неё: нехватка остатка обязана отменить весь переход, иначе заявка успевала бы стать
-         * решённой при неудавшемся списании. Порядок захвата блокировок — внутри
-         * `applyConsumableFacts`: заявка уже взята `lockRequest` выше, дальше идут карточки склада
-         * по возрастанию `consumable_id`.
+         * решённой при неудавшемся списании. Порядок блокировок — внутри `applyConsumableFacts`:
+         * заявка уже взята `lockRequest` выше, дальше идут карточки склада по возрастанию
+         * `consumable_id`. Списывается **факт**, а не запрошенное (Р3).
          *
-         * Списывается **факт**, а не запрошенное (Р3): заявка на два тонера, из которых поставили
-         * один, оставила бы склад врущим на единицу — и без всякого признака, что это произошло.
-         */
-        /*
-         * A request with a contractor on it does not touch our warehouse at all (workflow-fixes
-         * plan Р8). The closing of such a request writes no facts and demands none — the
-         * contractor does not even see the rows he would have to fill in (Р7) — and a body that
-         * still carries issue rows (a stale tab of a build that predates the rule) is refused with
-         * the sentence of the issue door, not applied and not silently dropped: the person typed
-         * quantities, and «saved but not saved» is the failure the module refuses elsewhere too.
-         * The rows keep whatever fact they had (a write-off made while the request was ours stays a
-         * fact), and the same assertion stands in front of the door of the issue mark.
+         * Заявка с подрядчиком склада не двигает вовсе (Р8 плана workflow-fixes): присланные строки
+         * выдачи — залежавшаяся вкладка прежней сборки, и ответ на них тот же, что у двери отметки
+         * выдачи, а не молчаливое «сохранено, но не сохранилось».
          */
         const shelfIsOurs = serviceRequestConsumablesAreOurs(locked);
-        if (locked.kind === 'consumable' && !shelfIsOurs && (body.consumables?.length ?? 0) > 0) {
+        if (!shelfIsOurs && (body.consumables?.length ?? 0) > 0) {
           assertShelfIsOurs(locked);
         }
-        const movements =
-          locked.kind === 'consumable' && !shelfIsOurs
-            ? []
-            : await applyConsumableFacts(tx, {
-                request: { id: locked.id, num: locked.num, kind: locked.kind },
-                actor: p,
-                facts: body.consumables ?? [],
-                requireEveryLine: true,
-              });
-
-        // Шаг 6: факт закрытия. Дата выполнения — календарные сутки, момент собирается по Москве:
-        // от неё считаются гарантии, и часовой пояс сдвигал бы их на день.
+        const movements = shelfIsOurs
+          ? await applyConsumableFacts(tx, {
+              request: { id: locked.id, num: locked.num, kind: locked.kind },
+              actor: p,
+              facts: body.consumables ?? [],
+              requireEveryLine: true,
+            })
+          : [];
         await applyTransition(tx, {
           row,
           to: 'done',
           version: body.version,
           actor: p,
           comment: completionComment,
-          patch: {
-            completedAt: moscowInstantOf(body.completedOn, '00:00'),
-            // Итога по акту у расходников не бывает: сметы нет, платить не за что, и «0,00 ₽» в
-            // карточке читалось бы как выполненная на ноль работа.
-            finalTotalAmount: locked.kind === 'consumable' ? null : money(total),
-            finalAdjustmentAmount: adjustment === null ? null : money(adjustment),
-            finalAdjustmentReason: adjustment === null ? '' : body.adjustmentReason,
-          },
+          // Итога по акту у расходников не бывает: сметы нет, платить не за что, и «0,00 ₽» в
+          // карточке читалось бы как выполненная на ноль работа.
+          patch: { completedAt: moscowInstantOf(body.completedOn, '00:00') },
           mail: mailPlan,
         });
-        return { mode: 'items' as const, total, works, movements };
+        return { mode: 'consumables' as const, ignoredLegacy, movements };
       });
 
       const after = (await getFullDto(p, row.id))!;
@@ -9116,54 +8761,23 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
         entityType: 'serviceRequest',
         entityId: row.id,
         /**
-         * Аудит внутреннего закрытия НЕ содержит ни `revision`, ни `total`, ни `works`, ни
-         * `changes`, ни `grantedWarranties` (Р6). Ноль в поле суммы — тоже зафиксированная
-         * стоимость, и отчёт, читающий журнал, посчитал бы внутренние работы бесплатными вместо
-         * «стоимость по ним не фиксируется»; ревизия же была бы следом упразднённого шага. Остаётся
-         * то единственное, что человек и вводил, — дата выполнения; автора и слово исполнителя
-         * несут запись действия и переход статуса.
+         * Аудит закрытия НЕ содержит ни `revision`, ни `total`, ни `works`, ни `changes`, ни
+         * `grantedWarranties`: ноль в поле суммы — тоже зафиксированная стоимость, и отчёт, читающий
+         * журнал, посчитал бы работы бесплатными вместо «стоимость не фиксируется». Остаётся то
+         * единственное, что человек и вводил, — дата выполнения; автора и слово исполнителя несут
+         * запись действия и переход статуса.
          *
-         * У ДОКУМЕНТНОГО ЗАКРЫТИЯ ТА ЖЕ ПРИЧИНА ПРИ ДРУГОМ ОСНОВАНИИ (Р8): ревизия в журнале есть —
-         * она названа счётом и по ней разбирают денежное решение, — а итога и корректировки нет,
-         * потому что стоимости система не знает. Посчитанный ноль, который писал здесь общий путь,
-         * читался бы в журнале ценой, и отчёт по затратам на подрядчиков считал бы такую заявку
-         * бесплатной. Ни `movements` (расходники этой ветвью отвергнуты), ни `changes`, ни
-         * `grantedWarranties`: строк, по которым их собирают, у документной ревизии нет.
+         * `ignoredLegacy` — след старого тела (см. описание ручки): по журналу видно, что клиент
+         * прислал строки или скидку, а сервер их не применил. `movements` — только у расходников:
+         * в истории заявки строка «Списано со склада: Тонер Ricoh 201 — 2 шт» берётся отсюда.
          */
-        metadata:
-          outcome.mode === 'internal'
-            ? { completedOn: body.completedOn }
-            : outcome.mode === 'document'
-              ? {
-                  revision: row.estimateRevision,
-                  completedOn: body.completedOn,
-                  ...(body.forceWithoutDocument ? { forceWithoutDocument: true } : {}),
-                }
-              : {
-                  revision: row.estimateRevision,
-                  ...(body.forceWithoutDocument ? { forceWithoutDocument: true } : {}),
-                  total: outcome.total,
-                  works: outcome.works,
-                  adjustment: body.adjustmentAmount ?? null,
-                  // Что уехало со склада этим закрытием (Р10): в истории заявки строка «Списано со
-                  // склада: Тонер Ricoh 201 — 2 шт» берётся отсюда.
-                  movements: outcome.movements,
-                  // Что именно предъявил исполнитель: «тормозную площадку не ставили» иначе осталось бы
-                  // незамеченным, а гарантию на неё искали бы годом позже.
-                  changes: diffServiceCompletion(after.items),
-                  /**
-                   * Выданные гарантии — снимком (Р77). В самой смете живёт только последнее значение:
-                   * возврат на доработку его обнуляет, повторное закрытие перезаписывает, и лента
-                   * истории техники не смогла бы ответить, до какого числа обещали в первый раз.
-                   */
-                  grantedWarranties: after.items
-                    .filter((item) => item.warrantyUntil)
-                    .map((item) => ({
-                      itemId: item.id,
-                      name: item.name,
-                      warrantyUntil: item.warrantyUntil,
-                    })),
-                },
+        metadata: {
+          completedOn: body.completedOn,
+          ...(Object.keys(outcome.ignoredLegacy).length > 0
+            ? { ignoredLegacy: outcome.ignoredLegacy }
+            : {}),
+          ...(outcome.mode === 'consumables' ? { movements: outcome.movements } : {}),
+        },
       });
       // Наружу — в объёме аудитории: полное `after` собрано ради журнала, а не ради ответа.
       return forAudience(p, after);
@@ -9172,16 +8786,15 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
 
   // ── Приёмка ──
   /**
-   * Планки закрывающего документа здесь больше нет: она переехала на «Решена» (Н8) — туда, где
-   * работу предъявляют. Проверять её дважды значило бы держать одно правило в двух местах, а
-   * заявку-наследие, уехавшую в «Решена» без бумаги до выпуска 1, приёмка запирала бы навсегда:
-   * автозакрытие такую заявку не берёт, и снять её с очереди мог бы только человек.
+   * The acceptance asks for no closing document (ADR 0257, section 2): not here, and not at the
+   * closing of the work either — the document is retired from the whole cycle, so a request with no
+   * paper at all is accepted like any other, and nothing guards the last document of an accepted
+   * request from removal. A request that reached «Решена» without a document before the release is
+   * therefore accepted like the rest, and the auto-close takes it by the same clock.
    *
-   * Снятый последним закрывающий документ у принятой заявки по-прежнему не снимает никто
-   * (`DELETE /:id/files/:fileId`): планка удерживается там, где её можно обойти.
-   *
-   * Приёмка человеком — `acceptance_source = 'human'` (Н7). Автоматическая пишет `auto` и пустого
-   * автора, и различает их именно это поле, а не отсутствие имени: имя теряется вместе с учёткой.
+   * A human acceptance writes `acceptance_source = 'human'` (Н7). The automatic one writes `auto`
+   * and an empty author, and the two are told apart by this field, not by a missing name: the name
+   * is lost together with the account.
    */
   /**
    * ПРИЁМКА РАБОТЫ — ЕДИНСТВЕННОЙ ФУНКЦИЕЙ (план массовых действий, Р2, этап Э1): коридор, замок
@@ -9214,67 +8827,48 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
        * помощник отвечает сразу.
        */
       await assertCandidateDecided(tx, locked.equipmentCandidateId);
-      /**
-       * ПРИЁМКА НЕ ЗАКРЫВАЕТ СПОР (Р9, находка Н14). Приёмка — конец разбирательства, и принять
-       * работу по заявке, освобождение которой кто-то оспорил и не закрыл, значило бы разрешить спор
-       * молча и в пользу одной стороны: платёж уходит по сумме, подпись под которой и оспаривали.
+      /*
+       * THE ACCEPTANCE DOES NOT CLOSE A DISPUTE (Р9, finding Н14). Accepting the work of a request
+       * whose exemption somebody disputed and did not close would settle the dispute silently in
+       * favour of one side: the payment goes by the sum whose signature was disputed.
        *
-       * СТРОКОЙ СПОРА, А НЕ ВИДОМ ЗАМОРОЗКИ, в отличие от запрета возврата. Вид живёт ровно пока
-       * заявка отложена — выход из «Отложена» гасит его вместе с остальными полями заморозки, — а
-       * приёмка идёт из «Решена», где вид пуст ВСЕГДА. То есть здесь он не ответил бы ни на что, и
-       * спрашивать надо сам спор.
+       * THE DISPUTE ROW, NOT THE HOLD KIND, unlike the lock of the resume: the kind lives only
+       * while the request is held (leaving the hold clears it with the other hold fields), and the
+       * acceptance comes from «Решена», where the kind is ALWAYS empty. Asking it here would answer
+       * nothing; the dispute itself is asked.
        *
-       * ОТКРЫТЫЙ СПОР В «Решена» СЕГОДНЯ НЕДОСТИЖИМ — спор держит заявку в «Отложена», а оттуда
-       * ведут только возврат (заперт видом выше) и отмена, — и замок стоит именно поэтому: он
-       * страхует не известную дыру, а следующий путь из заморозки, который заведут, не вспомнив про
-       * спор. Цена страховки — один `SELECT` по ключу под уже взятой блокировкой.
+       * AN OPEN DISPUTE IN «Решена» IS UNREACHABLE TODAY: a dispute holds the request in
+       * «Отложена», and every way out of that hold closes the dispute — the resume and «Решена» by
+       * hand with the outcome `keep`, the cancel with `cancel`. The lock stands exactly for that: it
+       * insures against the next path that leaves a request with an open dispute in a closed status
+       * (an administrator's status fix, an old row), not against a known hole. The price is one
+       * `SELECT` by the key under the lock already taken.
        *
-       * 422, А НЕ 409 СОСЕДА НИЖЕ: строка под руками не менялась, и пачка («Принять» бывает
-       * массовой) показала бы у 409 свой текст «обновите список» вместо причины — ровно как у
-       * возврата из заморозки.
+       * THE REFUSAL NAMES THE THREE EXITS THAT EXIST, none of them the retired dispute decision
+       * (its door answers 422 now). They are the exits of the request the dispute STOPPED; a request
+       * already in «Решена» with a dispute left behind has no portal exit but the cancel after a
+       * hold, and nobody can reach that state by a door, so the text does not promise more than the
+       * list of the three.
+       *
+       * 422, NOT THE 409 OF THE NEIGHBOUR BELOW: the row under the hand did not change, and a batch
+       * («Принять» may be a bulk one) would show its own «refresh the list» text at a 409 instead
+       * of the reason — exactly as with the resume out of a hold.
        */
       const dispute = await openDisputeOf(tx, locked.id);
       if (dispute) {
         throw err.unprocessable(
-          `По заявке идёт спор об освобождении от подписи (ревизия ${dispute.revision}) — сначала разрешите спор, приёмка его не закрывает`,
+          `По заявке открыт спор об освобождении от подписи (ревизия ${dispute.revision}), приёмка его не закрывает. Спор закрывают действия над остановленной им заявкой: «Возобновить» оставляет освобождение как есть, «Решена» закрывает заявку, «Отменить» отменяет её`,
           { status: 'По заявке идёт спор' },
         );
       }
       /**
-       * СОГЛАСОВАННАЯ РЕВИЗИЯ ОБЯЗАНА СОВПАДАТЬ С ДЕЙСТВУЮЩЕЙ — и до этой правки приёмка не
-       * спрашивала НИЧЕГО о деньгах и бумагах (Н14): планку закрывающего документа держит переход в
-       * «Решена», а здесь оставались лишь коридор, сторона и решение по непроверенному предмету.
-       * Пока подпись нельзя было снять после закрытия работ, этого хватало.
-       *
-       * Теперь можно: автоподпись освобождения снимается исходом спора «нужна подпись» (Р9) прямо в
-       * «Решена», и без этой проверки заявку принимали бы молча — то есть платёж уходил бы по
-       * объёму работ, подпись под которым только что отозвали. Условие — то же, что у закрытия
-       * работ, и буквально по той же причине: принимают по СОГЛАСОВАННОМУ объёму, а не по
-       * предъявленному. Признак `serviceRequestNeedsEstimate` обязателен — у расходников и
-       * внутреннего ремонта подписи не бывает вовсе, и равенство заперло бы их приёмку навсегда.
-       *
-       * НУЛЕВАЯ РЕВИЗИЯ ИЗ ПРОВЕРКИ ИСКЛЮЧЕНА, И ЭТО НЕ ПОСЛАБЛЕНИЕ, А ТА ЖЕ ЛОВУШКА, О КОТОРОЙ
-       * предупреждает закрытие работ: `NULL !== 0` истинно, и условие без этого слагаемого заперло бы
-       * приёмку заявке, по которой объём работ НЕ ПРЕДЪЯВЛЯЛСЯ ВОВСЕ. Такие в «Решена» есть: наследие
-       * до выпуска планки и административный перевод статуса. Дыры это не открывает — у предъявленной
-       * ревизии номер всегда больше нуля, и все состояния со снятой либо устаревшей подписью остаются
-       * заперты.
-       *
-       * ПОД БЛОКИРОВКОЙ И ПО ПЕРЕЧИТАННОЙ СТРОКЕ: снятие подписи — это `UPDATE` той же заявки, и
-       * прочитанное до транзакции состояние к моменту `COMMIT` устаревает ровно в той гонке, ради
-       * которой проверка и заводится.
-       *
-       * ВТОРОЙ НОВЫЙ ЗАМОК — ЗАПРЕТ ПРИЁМКИ ПРИ ОТКРЫТОМ СПОРЕ — стоит ниже, перед этой проверкой.
+       * ПОДПИСИ ПОД ОБЪЁМОМ РАБОТ ПРИЁМКА НЕ СПРАШИВАЕТ (ADR 0257, section 2). Прежнее равенство
+       * «согласованная ревизия = действующая» держало платёж по объёму, подпись под которым
+       * отозвали (исход спора «нужна подпись»). Объёма работ в портале больше нет, подписать его
+       * некому: ручка согласования отвечает 422, а заявка, которую «Ведение» решило вручную
+       * (`PATCH /:id/resolve` гасит ожидание подписи), иначе упёрлась бы здесь в 409 без выхода.
+       * Автозакрытие читает то же правило, и обе стороны сняты вместе (`internal-service-requests.ts`).
        */
-      if (
-        serviceRequestNeedsEstimate(locked) &&
-        locked.estimateRevision > 0 &&
-        locked.approvedEstimateRevision !== locked.estimateRevision
-      ) {
-        throw err.conflict(
-          `Согласована ревизия ${locked.approvedEstimateRevision ?? 0}, а в заявке ${locked.estimateRevision} — заявку принимают по согласованному объёму работ, дождитесь подписи`,
-        );
-      }
       await applyTransition(tx, {
         // Переход считается по строке, перечитанной под блокировкой: расхождение с прочитанной
         // до транзакции упрётся в сверку версии и вернёт 409, а не молча пройдёт по старой.
@@ -9422,11 +9016,7 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
         // The reason is the person's words, the notes are the system's: what else was closed with
         // the request and what did not happen. The history must be readable without the audit log.
         const notes = [
-          ...(dispute
-            ? [
-                `Спор об освобождении от подписи (ревизия ${dispute.revision}) закрыт: освобождение остаётся`,
-              ]
-            : []),
+          ...(dispute ? [disputeKeptNote(dispute)] : []),
           ...(ourShelf ? ['Расходники со склада этим закрытием не списывались'] : []),
         ];
         const comment = [`Решена: ${body.reason.replace(/[.\s]+$/u, '')}`, ...notes].join('. ');
@@ -9449,27 +9039,7 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
         // AFTER THE TRANSITION, as at a cancel: the transition does the version check, and a dispute
         // closed before it would stay «resolved» on a request that went nowhere. `state = 'open'`
         // keeps the row from being closed a second time.
-        let disputeRevision: number | null = null;
-        if (dispute) {
-          const resolvedAt = new Date();
-          const [closed] = await tx
-            .update(serviceRequestEstimateDisputes)
-            .set({
-              state: 'resolved',
-              outcome: 'keep',
-              resolvedBy: p.id,
-              resolvedAt,
-              updatedAt: resolvedAt,
-            })
-            .where(
-              and(
-                eq(serviceRequestEstimateDisputes.id, dispute.id),
-                eq(serviceRequestEstimateDisputes.state, 'open'),
-              ),
-            )
-            .returning({ revision: serviceRequestEstimateDisputes.revision });
-          disputeRevision = closed?.revision ?? null;
-        }
+        const disputeRevision = dispute ? await closeDisputeAsKept(tx, dispute, p) : null;
         return { ...applied, disputeRevision, ourShelf };
       });
       await writeAudit({
@@ -9965,15 +9535,17 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
   );
 
   /**
-   * Снятие документа. После терминального статуса заявка бумаги только принимает: снять их может
-   * лишь тот, кто распоряжается чужими файлами (`files.manageAny`). Предъявленная смета не
-   * снимается вовсе — её возвращают в диагностику, а не вынимают из карточки. В остальном вложение
-   * снимает тот, кто его приложил.
+   * Removing a document. After a terminal status a request only receives papers: only the one who
+   * disposes of other people's files (`files.manageAny`) removes them. A file of the estimate kind
+   * that an old request carries is not removed by its author either — the estimate circle is
+   * retired (ADR 0257), nobody returns it to editing or submits it again, so only the same
+   * disposer removes it. Otherwise the attachment is removed by the one who attached it.
    *
-   * Все проверки стоят **внутри транзакции, после `FOR UPDATE` по строке заявки** (Р112), и читают
-   * статус, перечитанный под блокировкой. Прежде они решали по строке из `requireEditable` — то
-   * есть по состоянию, которое к моменту удаления уже могло стать «Принята», а приёмка требует
-   * закрывающего документа: заявка осталась бы принятой без единственной бумаги.
+   * Every check stands **inside the transaction, after `FOR UPDATE` on the request row** (Р112) and
+   * reads the status re-read under the lock. They used to decide by the row from `requireEditable`,
+   * which by the time of the deletion could already describe a status the request had left (closed
+   * or accepted by another person in between), and a removal allowed by a stale status is the one
+   * the closed-request refusal below exists to stop.
    */
   r.delete('/:id/files/:fileId', { ...canFiles, schema: { params: fileParams } }, async (req) => {
     const p = requirePrincipal(req);
@@ -10045,13 +9617,16 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
        * загруженный секретный или чужой документ закрывают от доступа, а не выдёргивают из заявки,
        * — «доказательство скрыто по обращению» и «доказательства не было» суть разные факты.
        *
-       * ОТКАЗ НАЗЫВАЕТ ОБА ВЫХОДА, И ЭТО НЕ ВЕЖЛИВОСТЬ. Запрет без выхода читается как поломка: тот,
-       * кто подал не тот счёт, будет искать обход — попросит распорядителя чужими файлами (а тому
-       * замок тоже откажет), потом администратора с доступом к базе, и снимет связь руками, обойдя
-       * и ключ. Поэтому в тексте стоят ровно те два пути, которыми ошибку и исправляют: новое
-       * предъявление, помечающее прежнюю ревизию недействующей (Р6 п. 3), и закрытие доступа по
-       * обращению (Р6 п. 4). Ручка карантина в тексте не называется намеренно: её заводит соседняя
-       * волна, и адрес, соврав один раз, дороже отсутствующего адреса.
+       * THE REFUSAL NAMES THE ONE EXIT THAT REMAINS, and that is not politeness. A prohibition with
+       * no exit reads as a breakage: whoever attached the wrong invoice will look for a way round —
+       * ask the disposer of other people's files (who is refused by the same lock), then an
+       * administrator with access to the database, and detach the link by hand, bypassing the key
+       * as well. So the text names the way a mistake is corrected in the portal: the quarantine
+       * (Р6 п. 4), the closing of access by an appeal to the service. The second exit of the first
+       * edition — a new submission that marks the previous revision as not current (Р6 п. 3) — is
+       * retired with the estimate circle (ADR 0257), and the text says so instead of sending the
+       * person to a door that answers 422. The quarantine door is not named on purpose: a neighbour
+       * wave introduces it, and an address that lied once is dearer than a missing address.
        *
        * СПРАШИВАЮТСЯ ОБЕ ПОЛОВИНЫ ПРИЗНАКА — роль и ревизия, — хотя `service_request_files_basis_check`
        * (миграция 0309) делает их равносильными. Замок, молчащий при расхождении схемы с
@@ -10062,9 +9637,9 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
       if (link.purpose === 'estimate_basis' || link.estimateRevision !== null) {
         throw err.unprocessable(
           'Этим счётом предъявлен объём работ — основание денежного решения из заявки не снимают. ' +
-            'Ошибочный счёт не удаляют, а перестают предъявлять: предъявите объём работ заново с ' +
-            'верным счётом, и прежний станет недействующим. Секретный или чужой документ закрывают ' +
-            'от доступа по обращению в службу, а из заявки он не снимается и так.',
+            'Объём работ в портале больше не составляют, поэтому заменить счёт нечем. Секретный или ' +
+            'чужой документ закрывают от доступа по обращению в службу, а из заявки он не снимается ' +
+            'и так.',
           { kind: 'Основание объёма работ' },
         );
       }
@@ -10096,7 +9671,7 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
       const estimateLocked = status !== 'in_work' || serviceEstimatePending(locked);
       if (link.kind === 'estimate' && estimateLocked && !manageAny) {
         throw err.unprocessable(
-          'Предъявленный объём работ не снимается — верните его в правку и предъявите заново',
+          'Файл объёма работ, предъявленного до снятия сметы, снимает только тот, кто распоряжается чужими файлами: в портале объём работ больше не возвращают в правку и не предъявляют заново',
           { kind: 'Объём работ предъявлен' },
         );
       }
@@ -10104,47 +9679,11 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
         throw err.forbidden('Снять вложение может тот, кто его приложил');
       }
       /*
-       * Последний закрывающий документ у принятой заявки не снимает никто — включая
-       * `files.manageAny` (ADR 0125). Планка Р112 иначе держалась бы **только** в момент приёмки:
-       * принять без бумаги нельзя, а через минуту снять её — можно, и принятая заявка оставалась бы
-       * без подтверждения работы, ничем не отбираясь ни очередью, ни отчётом. Ошибочный акт
-       * меняется в обратном порядке: сначала подшить верный, потом снять неверный.
-       *
-       * Считается здесь же, под блокировкой строки: параллельная приёмка и параллельное снятие
-       * второго документа выстроены в ту же очередь, и «последний» не устареет между проверкой и
-       * удалением.
-       *
-       * ВОПРОСА ЗДЕСЬ ДВА, И ОНИ РАЗНЫЕ. Вид снимаемого файла спрашивается половиной правила
-       * (`isServiceClosingDocument`) — «такую бумагу после приёмки не снимают», про формат ревизии
-       * это условие не знает и знать не должно: бумагу, которая заявку не закрывает, после приёмки
-       * всё равно не выдёргивают. А «остался ли ДРУГОЙ ЗАКРЫВАЮЩИЙ» — уже полное правило, и ему
-       * нужны оба признака: формат действующей ревизии и роль связи. Формат читается той же
-       * транзакцией, которой взята блокировка строки, — «последний» не должен устареть между
-       * проверкой и удалением, и раскладка «Ведения» меняет формат ровно так же, как параллельная
-       * подшивка меняет состав.
+       * Планки «последний закрывающий документ принятой заявки не снимают» больше нет (ADR 0257,
+       * section 2): закрывающего документа никто не обязан иметь, а значит, нечего и охранять от
+       * снятия. Остальные запреты выше (основание объёма работ, закрытая заявка, чужое вложение)
+       * стоят на своих основаниях и не зависят от неё.
        */
-      if (status === 'accepted' && isServiceClosingDocument(link.kind)) {
-        const format = await readActiveEstimateFormat(tx, locked.id);
-        const [other] = await tx
-          .select({ fileId: serviceRequestFiles.fileId })
-          .from(serviceRequestFiles)
-          .where(
-            and(
-              eq(serviceRequestFiles.requestId, locked.id),
-              eq(serviceRequestFiles.purpose, 'closing_evidence'),
-              inArray(serviceRequestFiles.kind, [...closingKindsForFormat(format)]),
-              ne(serviceRequestFiles.fileId, fileId),
-            ),
-          )
-          .limit(1);
-        if (!other) {
-          throw err.unprocessable(
-            'Это единственный документ, по которому заявку приняли — подшейте другой и снимите этот',
-            { kind: 'Последний закрывающий документ' },
-          );
-        }
-      }
-
       await tx
         .delete(serviceRequestFiles)
         .where(

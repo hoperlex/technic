@@ -13,9 +13,11 @@ import type { db as AppDb } from '../src/db/client';
  * `docs/office-equipment-on-site-and-invoice-estimate-plan.md`, этап Э6).
  *
  * ЧТО ЗДЕСЬ ПРОВЕРЯЕТСЯ И ЧЕГО НЕТ В СОСЕДНЕМ ФАЙЛЕ. `service-request-auto-close.db.test.ts`
- * описывает отбор без спора: срок, бумагу, подпись, порог. Этот файл — про три новых состояния,
- * которых до Р9 не существовало вовсе: открытый спор, ожидание подписи с происхождением `dispute`
- * и порог окна приёмки, выставленный разрешением спора либо постспорной подписью. Цена ошибки
+ * описывает отбор без спора: срок и порог. Этот файл — про три состояния, которых до Р9 не
+ * существовало вовсе: открытый спор, ожидание подписи с происхождением `dispute` и порог окна
+ * приёмки, выставленный разрешением спора. С ADR 0257 (section 2) из них держит заявку только
+ * открытый спор: ожидание подписи отбор больше не читает — объёма работ в портале нет, подписать
+ * его некому, и человеческая приёмка той же проверки не делает. Цена ошибки
  * здесь выше обычной: портал закрывает заявку САМ, то есть подтверждает платёж по объёму работ, с
  * которым «Ведение» как раз и не согласилось, и человек об этом узнаёт из закрытой заявки.
  *
@@ -131,7 +133,7 @@ async function makeEquipment(tag: string): Promise<string> {
 }
 
 interface MakeRequest {
-  /** Исполнитель — сервисная компания: только такой заявке закрывающий документ обязателен (Н8). */
+  /** Исполнитель — сервисная компания, а не поимённый сотрудник: с ADR 0257 на срок это не влияет. */
   service?: boolean;
 }
 
@@ -364,66 +366,54 @@ describe.skipIf(!DB_URL)('автозакрытие и спор об освобо
   });
 
   /**
-   * Исход «нужна подпись»: автоподпись снята, ожидание открыто с происхождением `dispute`, порога
-   * нет — его поставит сама подпись. До неё заявка не берётся ВООБЩЕ, и это запрет по состоянию, а
-   * не сдвиг срока: сколько бы времени ни прошло и что бы ни стояло в пороге, без подписи заявка
-   * остаётся в «Решена».
+   * Исход «нужна подпись» ушёл вместе с подписью (ADR 0257, section 2): состояние «автоподпись снята,
+   * ожидание открыто с происхождением `dispute`» осталось только в данных, а новых таких не
+   * создаётся. Прежде такая заявка не бралась ВООБЩЕ, сколько бы времени ни прошло, — запрет по
+   * состоянию. Теперь отбор ожидания не читает: подписать нечем, и запрет запер бы заявку, которую
+   * некому разблокировать. Закрывается она обычным сроком от «Решена» — как и приёмка человеком,
+   * которая сняла ту же проверку, — а порог окна, если он поставлен, по-прежнему держит свои сутки.
    */
-  it('исход «нужна подпись»: до подписи не берётся вовсе, после подписи сутки идут от подписи', async () => {
+  it('ожидание подписи после спора закрытию больше не мешает, порог окна держит свои сутки', async () => {
     const id = await makeRequest('require-sign', { service: true });
     await applyExemption(id);
     await openDispute(id);
     await resolveDispute(id, 'require_signature', '7 days');
-    // Снимок подписи погашен целиком, ожидание открыто по текущей ревизии — как это делает ручка
-    // разрешения спора.
+    // Снимок подписи погашен целиком, ожидание открыто по текущей ревизии — как это делала ручка
+    // разрешения спора, которой больше нет.
     await ctx.db.execute(sql`
       UPDATE service_requests
          SET approved_estimate_revision = NULL, estimate_approved_at = NULL,
              estimate_approved_by = NULL, estimate_approval_source = NULL,
-             estimate_pending_revision = 1, estimate_pending_source = 'dispute'
-       WHERE id = ${id}`);
-
-    await autoClose();
-    expect(await statusOf(id)).toBe('done');
-
-    // Порог в далёком прошлом ничего не меняет: «ждём подпись» — не «ещё рано». Случай собран
-    // нарочно негодным состоянием (ручки такого не ставят), чтобы запрет не держался на одном лишь
-    // пустом пороге.
-    await setThreshold(id, '30 days');
-    await autoClose();
-    expect(await statusOf(id)).toBe('done');
-
-    // Подпись поставлена человеком: ожидание погашено, порог пришёл вместе с ней.
-    await ctx.db.execute(sql`
-      UPDATE service_requests
-         SET approved_estimate_revision = 1, estimate_approved_at = now(),
-             estimate_approved_by = ${ctx.adminId}, estimate_approval_source = 'human',
-             estimate_pending_revision = NULL, estimate_pending_source = NULL,
+             estimate_pending_revision = 1, estimate_pending_source = 'dispute',
              auto_close_not_before = now()
        WHERE id = ${id}`);
 
+    // Ожидание есть, а порог поставлен только что: стоит порог, а не ожидание.
     await autoClose();
-    // Сутки считаются от подписи, а не от разрешения спора: разреши мы отсчёт от разбора, заявка
-    // закрылась бы в ту же минуту, в которую её подписали.
     expect(await statusOf(id)).toBe('done');
 
     await setThreshold(id, '25 hours');
     await autoClose();
     expect(await statusOf(id)).toBe('accepted');
+
+    // Без порога то же состояние закрывается сразу: ожидание само ничего не держит.
+    const noThreshold = await makeRequest('require-sign-bare', { service: true });
+    await ctx.db.execute(sql`
+      UPDATE service_requests
+         SET estimate_pending_revision = 1, estimate_pending_source = 'dispute'
+       WHERE id = ${noThreshold}`);
+    await autoClose();
+    expect(await statusOf(noThreshold)).toBe('accepted');
   });
 
   /**
-   * A wait with the origin `dispute` locks a request that needs no closing document too (an
-   * in-house repair without a contractor). The case is separate because the neighbouring term
-   * `ESTIMATE_SIGNED` does not ask such a request at all: drop the lock by origin and the hole opens
-   * exactly here, at requests without paper.
-   *
-   * The control is a request with an ORDINARY wait (`submit`), not one without a wait: the term
-   * under test asks for the origin only under a wait, and only a wait with the other origin proves
-   * that the lock is the origin and not the wait itself. Since release B a wait always carries its
-   * origin (`service_requests_estimate_pending_source_check`), so the seed names it.
+   * Ожидание подписи не держит заявку ни по какому происхождению (ADR 0257, section 2). Прежде у
+   * заявки без обязательного документа его держало слагаемое `NO_DISPUTE_SIGNATURE_PENDING` — ровно
+   * по происхождению `dispute`; обычное ожидание (`submit`) не держало никогда. Теперь слагаемого
+   * нет, и обе заявки закрываются: контроль «ordinary» остаётся, чтобы расхождение по происхождению
+   * не вернулось молча.
    */
-  it('постспорное ожидание запирает заявку без документа, а обычное ожидание — нет', async () => {
+  it('ожидание подписи не держит заявку без документа: ни постспорное, ни обычное', async () => {
     const afterDispute = await makeRequest('inhouse-dispute');
     await ctx.db.execute(sql`
       UPDATE service_requests
@@ -437,8 +427,7 @@ describe.skipIf(!DB_URL)('автозакрытие и спор об освобо
 
     await autoClose();
 
-    expect(await statusOf(afterDispute)).toBe('done');
-    // Поведение заявок без спора обязано остаться ровно прежним — до волны такая закрывалась.
+    expect(await statusOf(afterDispute)).toBe('accepted');
     expect(await statusOf(ordinary)).toBe('accepted');
   });
 

@@ -314,7 +314,7 @@ The executors' module permissions are listed by a matrix of their own —
 | `serviceRequests.read`           |              —              |                 —                 |             ✅              |                  —                   |
 | `serviceRequests.estimate`³      |              —              |                 —                 |             ✅              |                  —                   |
 | `serviceRequests.status`         |              —              |                 —                 |             ✅              |                  —                   |
-| `serviceRequests.files`          |              —              |                 —                 |             ✅              |                  —                   |
+| `serviceRequests.files`⁹         |              —              |                 —                 |              —              |                  —                   |
 | `serviceRequests.finance`⁶       |              —              |                 —                 |             ✅              |                  —                   |
 | `mechRequests.read`              |              —              |                 —                 |              —              |                  ✅                  |
 | `mechRequests.lessorReceipt`⁸    |              —              |                 —                 |              —              |                  ✅                  |
@@ -324,6 +324,12 @@ The executors' module permissions are listed by a matrix of their own —
 иначе согласование стало бы подписью под собственной работой. Справочника оргтехники у сервисной
 компании нет вовсе: «её» техника в справочнике ничем не отмечена, а реквизиты нужной единицы
 приходят снимком в самой заявке.
+
+⁹ The service company holds no upload right since ADR 0257 (section 2): it writes by email, and the
+documents reach the card through the operator («Документы» or a chat attachment). The row stays in
+the table so that the absence is a visible decision, not an omission; `POST /:id/files` and
+`DELETE /:id/files/:fileId` answer 403 to it, which closes upload and removal of its own files at
+once. The line is code (`COUNTERPARTY_TYPE_PERMISSIONS`), not a database grant.
 
 ⁴ Примечание исполнителя в заявке вывоза (ADR 0053) — не правка заявки: предмет и ход её оно не
 меняет, а сказать площадке «будем после 15:00» исполнитель должен. Это одно из двух мест, где наборы

@@ -527,32 +527,66 @@ describe.skipIf(!DB_URL)('карточка заявки на обслужива�
       expect(res.statusCode, res.body).toBe(200);
     };
 
-    const putEstimate = async (id: string, items: Record<string, unknown>[]): Promise<void> => {
-      const res = await inject('PUT', `/api/v1/service-requests/${id}/estimate`, ctx.service.auth, {
-        items,
-        version: await version(id),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-    };
-
-    const submitEstimate = async (id: string): Promise<void> => {
-      const res = await inject(
-        'PATCH',
-        `/api/v1/service-requests/${id}/estimate/submit`,
-        ctx.service.auth,
-        { version: await version(id) },
-      );
-      expect(res.statusCode, res.body).toBe(200);
-    };
-
-    const approveEstimate = async (id: string): Promise<void> => {
-      const res = await inject(
-        'PATCH',
-        `/api/v1/service-requests/${id}/estimate/approval`,
-        ctx.operator.auth,
-        { approved: true, version: await version(id) },
-      );
-      expect(res.statusCode, res.body).toBe(200);
+    /**
+     * The estimate as the retired doors left it (ADR 0257, section 2: they answer 422): the rows,
+     * the revision, the total, the signature of «Ведение» (or the wait for it) and the two audit
+     * rows the history is built from — the edit with its list of added lines and the submission.
+     * Written by SQL, because requests in exactly this state live in the database, and what this
+     * file proves is what each audience is shown of them.
+     */
+    const seedEstimate = async (
+      id: string,
+      items: { kind: 'part' | 'service'; name: string; quantity: number; unitPrice: number }[],
+      options: { approved?: boolean } = {},
+    ): Promise<void> => {
+      let order = 0;
+      let total = 0;
+      for (const item of items) {
+        order += 1;
+        total += item.quantity * item.unitPrice;
+        await ctx.db.execute(sql`
+          INSERT INTO service_request_items (request_id, kind, name, quantity, unit_price,
+                                             sort_order)
+          VALUES (${id}, ${item.kind}, ${item.name}, ${item.quantity}, ${item.unitPrice},
+                  ${order * 100})`);
+      }
+      await ctx.db.execute(sql`
+        INSERT INTO service_request_estimate_revisions (request_id, revision, format, state,
+                                                        submitted_by, total_amount)
+        VALUES (${id}, 1, 'items', 'active', ${ctx.service.id}, ${total.toFixed(2)})`);
+      if (options.approved === false) {
+        await ctx.db.execute(sql`
+          UPDATE service_requests
+             SET estimate_revision = 1, estimated_total_amount = ${total.toFixed(2)},
+                 estimate_submitted_at = now(), estimate_pending_revision = 1,
+                 estimate_pending_source = 'submit', version = version + 1
+           WHERE id = ${id}`);
+      } else {
+        await ctx.db.execute(sql`
+          UPDATE service_requests
+             SET estimate_revision = 1, estimated_total_amount = ${total.toFixed(2)},
+                 estimate_submitted_at = now(), approved_estimate_revision = 1,
+                 estimate_approved_at = now(), estimate_approved_by = ${ctx.operator.id},
+                 estimate_approval_source = 'human', version = version + 1
+           WHERE id = ${id}`);
+      }
+      const line = (item: (typeof items)[number]): string =>
+        `${item.kind === 'part' ? 'Запчасть' : 'Услуга'} «${item.name}», ${item.quantity} × ${item.unitPrice.toFixed(2)} ₽`;
+      await ctx.db.execute(sql`
+        INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, metadata)
+        VALUES (${ctx.service.id}, 'serviceRequest.estimate_update', 'serviceRequest', ${id},
+                ${JSON.stringify({
+                  changes: [
+                    { field: 'estimateItemsAdded', from: null, to: items.map(line).join('; ') },
+                  ],
+                })}::jsonb),
+               (${ctx.service.id}, 'serviceRequest.estimate_submit', 'serviceRequest', ${id},
+                ${JSON.stringify({
+                  revision: 1,
+                  total,
+                  warrantyRepair: false,
+                  format: 'items',
+                })}::jsonb)`);
     };
 
     const attach = async (
@@ -582,28 +616,30 @@ describe.skipIf(!DB_URL)('карточка заявки на обслужива�
     state.repair = { id: repair.id, num: repair.num };
     await assign(repair.id, { userIds: [], serviceCounterpartyId });
     await start(repair.id, ctx.service.auth);
-    await putEstimate(repair.id, [
+    await seedEstimate(repair.id, [
       { kind: 'part', name: 'Термоузел', quantity: 1, unitPrice: 5000 },
       { kind: 'service', name: 'Замена термоузла', quantity: 2, unitPrice: 1050 },
     ]);
-    await submitEstimate(repair.id);
-    await approveEstimate(repair.id);
-    // Акт — до закрытия: без закрывающего документа заявка сервиса в «Решена» не уходит.
-    state.files.act = await attach(repair.id, 'act', 'акт.pdf', ctx.service);
+    // Акт кладёт «Ведение»: подрядчик в заявку не загружает (ADR 0257, section 2).
+    state.files.act = await attach(repair.id, 'act', 'акт.pdf', ctx.operator);
     const before = await card(repair.id, ctx.operator.auth);
     const completed = await inject(
       'PATCH',
       `/api/v1/service-requests/${repair.id}/complete`,
       ctx.service.auth,
-      {
-        completedOn: TODAY,
-        items: before.items.map((item) => ({ id: item.id, performed: true })),
-        version: before.version,
-      },
+      { completedOn: TODAY, items: [], version: before.version },
     );
     expect(completed.statusCode, completed.body).toBe(200);
-    state.files.invoice = await attach(repair.id, 'invoice', 'счёт.pdf', ctx.service);
-    state.files.warranty = await attach(repair.id, 'warranty_card', 'талон.pdf', ctx.service);
+    // The completion is plain now (it writes no facts and no total, ADR 0257, section 2); the fact
+    // of the rows and the total are what the completions of the previous releases left, and the
+    // reference cards below are built on them.
+    await ctx.db.execute(sql`
+      UPDATE service_request_items SET performed = true WHERE request_id = ${repair.id}`);
+    await ctx.db.execute(sql`
+      UPDATE service_requests SET final_total_amount = ${ESTIMATE_TOTAL.toFixed(2)}
+       WHERE id = ${repair.id}`);
+    state.files.invoice = await attach(repair.id, 'invoice', 'счёт.pdf', ctx.operator);
+    state.files.warranty = await attach(repair.id, 'warranty_card', 'талон.pdf', ctx.operator);
 
     /**
      * Строка истории «прикреплены файлы» кладётся ПРЯМОЙ ЗАПИСЬЮ в аудит, и это единственная
@@ -634,13 +670,9 @@ describe.skipIf(!DB_URL)('карточка заявки на обслужива�
     state.assigned = { id: assigned.id, num: assigned.num };
     await assign(assigned.id, { userIds: [executor.id], serviceCounterpartyId });
     await start(assigned.id, ctx.service.auth);
-    await putEstimate(assigned.id, [
+    await seedEstimate(assigned.id, [
       { kind: 'service', name: 'Чистка тракта подачи', quantity: 1, unitPrice: 3000 },
     ]);
-    await submitEstimate(assigned.id);
-    // Согласование гасит предъявление: под висящим заявку не переназначают, а снимать назначение
-    // файл будет именно переназначением.
-    await approveEstimate(assigned.id);
 
     // ── Заявка 3: без исполнителей, но со счётом ──
     //
@@ -651,7 +683,7 @@ describe.skipIf(!DB_URL)('карточка заявки на обслужива�
     state.plain = { id: plain.id, num: plain.num };
     await assign(plain.id, { userIds: [], serviceCounterpartyId });
     await start(plain.id, ctx.service.auth);
-    state.files.plainInvoice = await attach(plain.id, 'invoice', 'счёт-2.pdf', ctx.service);
+    state.files.plainInvoice = await attach(plain.id, 'invoice', 'счёт-2.pdf', ctx.operator);
     // Заявку передают своему сотруднику, затем он от неё отказывается — и она снова правится
     // заказчиком, сохранив подшитый счёт.
     //
@@ -704,10 +736,11 @@ describe.skipIf(!DB_URL)('карточка заявки на обслужива�
     state.archived = { id: archived.id, num: archived.num };
     await assign(archived.id, { userIds: [], serviceCounterpartyId });
     await start(archived.id, ctx.service.auth);
-    await putEstimate(archived.id, [
-      { kind: 'part', name: 'Ролик захвата', quantity: 1, unitPrice: 4200 },
-    ]);
-    await submitEstimate(archived.id);
+    await seedEstimate(
+      archived.id,
+      [{ kind: 'part', name: 'Ролик захвата', quantity: 1, unitPrice: 4200 }],
+      { approved: false },
+    );
     // Удаляет администратор: площадочной роли «В работе» уже не отдают, а предмет проверки —
     // архивная заявка со сметой, а не правило удаления.
     const removed = await inject(

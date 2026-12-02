@@ -1491,99 +1491,12 @@ describe.skipIf(!DB_URL)('письма службе по заявке (жива�
     expect(letters.map((l) => l.to_email)).not.toContain(ctx.people.admin.email);
   });
 
-  /**
-   * У объёма работ письмо меняет направление по действию, а не по событию: предъявление читает
-   * тот, кто отвечает (служба), согласие — тот, кто работал (сервис). Одна цель на оба случая
-   * означала бы, что исполнитель получает собственное предъявление, а служба — собственный ответ.
-   *
-   * Сумма при этом уходит не всем: копия видит факт, но не цену — у адреса из настройки нет права
-   * `serviceRequests.finance`, и раскрывать ему стоимость ремонта не на основании чего (§5.6).
+  /*
+   * The case «the estimate letter changes direction by the action» (the submission to the service,
+   * the approval to the executor, the sum not to everyone) is gone with the doors that wrote the
+   * events (ADR 0257, section 2: the estimate answers 422). The planner of the letters stays in
+   * the code; a letter of that event can no longer be produced by a request of the portal.
    */
-  it('объём работ: предъявление — службе, согласие — исполнителю, сумма не всем', async () => {
-    const copy = await inject('POST', '/api/v1/admin/mail/recipients', ctx.admin, {
-      event: 'service_request_estimate',
-      toEmail: COPY_MAILBOX,
-      replyToMode: 'portal',
-    });
-    expect(copy.statusCode, copy.body).toBe(201);
-    const copyId = (copy.json() as { id: string }).id;
-    ownRecipients.add(copyId);
-
-    const { request } = await createRequest(await ctx.newEquipment('est'), 'Не берёт бумагу');
-    const assigned = await inject(
-      'PUT',
-      `/api/v1/service-requests/${request.id}/executors`,
-      ctx.admin,
-      { userIds: [], serviceCounterpartyId: ctx.serviceCounterpartyId, version: request.version },
-    );
-    expect(assigned.statusCode, assigned.body).toBe(200);
-    const started = await inject(
-      'PATCH',
-      `/api/v1/service-requests/${request.id}/start`,
-      ctx.admin,
-      { version: (assigned.json() as { request: ServiceRequestDto }).request.version },
-    );
-    expect(started.statusCode, started.body).toBe(200);
-
-    await withEvent('service_request_estimate', async () => {
-      const items = await inject(
-        'PUT',
-        `/api/v1/service-requests/${request.id}/estimate`,
-        ctx.admin,
-        {
-          items: [{ kind: 'part', name: 'Ролик подачи', quantity: 1, unitPrice: 2500 }],
-          version: (started.json() as ServiceRequestDto).version,
-        },
-      );
-      expect(items.statusCode, items.body).toBe(200);
-      const submitted = await inject(
-        'PATCH',
-        `/api/v1/service-requests/${request.id}/estimate/submit`,
-        ctx.admin,
-        { warrantyRepair: false, version: (items.json() as ServiceRequestDto).version },
-      );
-      expect(submitted.statusCode, submitted.body).toBe(200);
-
-      const afterSubmit = (await mailsOf(request.id)).filter(
-        (l) => l.kind === 'service_request_estimate',
-      );
-      // Предъявление — службе и копии; исполнителю собственные числа не пересылают.
-      expect(afterSubmit.map((l) => l.to_email).sort()).toEqual(
-        [SERVICE_MAILBOX, COPY_MAILBOX].sort(),
-      );
-      const toService = afterSubmit.find((l) => l.to_email === SERVICE_MAILBOX)!;
-      expect(toService.body_text).toContain('Объём работ: предъявлен, ревизия 1');
-      // Пробел в сумме неразрывный (`toLocaleString('ru-RU')`) — сравниваем по образцу.
-      expect(toService.body_text).toMatch(/2\s500,00\s₽/u);
-      // Копия — редактированная аудитория: факт видит, цену нет.
-      const toCopy = afterSubmit.find((l) => l.to_email === COPY_MAILBOX)!;
-      expect(toCopy.body_text).toContain('Объём работ: предъявлен, ревизия 1');
-      expect(toCopy.body_text).not.toMatch(/2\s500,00\s₽/u);
-
-      const approved = await inject(
-        'PATCH',
-        `/api/v1/service-requests/${request.id}/estimate/approval`,
-        ctx.admin,
-        {
-          approved: true,
-          replacementRecommended: false,
-          version: (submitted.json() as ServiceRequestDto).version,
-        },
-      );
-      expect(approved.statusCode, approved.body).toBe(200);
-    });
-
-    const afterApproval = (await mailsOf(request.id)).filter(
-      (l) => l.kind === 'service_request_estimate' && l.body_text.includes('согласован'),
-    );
-    // Согласие адресовано тому, кто работал: компании и её оператору (плюс копия наблюдателя).
-    expect(afterApproval.map((l) => l.to_email).sort()).toEqual(
-      [CONTRACTOR_MAILBOX, ctx.people.operator.email, COPY_MAILBOX].sort(),
-    );
-
-    const removed = await inject('DELETE', `/api/v1/admin/mail/recipients/${copyId}`, ctx.admin);
-    expect(removed.statusCode).toBe(204);
-  });
   /**
    * Документ адресован противоположной стороне (§ 3, № 6). Служба подшила акт — читает подрядчик:
    * он ждёт закрывающих бумаг и в портал не заходит. Ящику службы это письмо не нужно — она его и

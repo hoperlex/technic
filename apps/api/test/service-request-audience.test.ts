@@ -550,14 +550,17 @@ describe('видимость и подшивка документов', () => {
   it('перечень статусов финансовой аудитории — прежняя таблица маршрута', () => {
     const before: Record<ServiceFileKind, string[]> = {
       attachment: ['new', 'in_work', 'done'],
-      estimate: ['in_work'],
+      // ADR 0257, section 2: the estimate kind is retired — no status attaches it, even for the
+      // contractor assigned to a contractor repair, who used to be its only author.
+      estimate: [],
       act: ['in_work', 'done', 'accepted', 'cancelled'],
       invoice: ['in_work', 'done', 'accepted', 'cancelled'],
       warranty_card: ['in_work', 'done', 'accepted', 'cancelled'],
     };
     for (const kind of SERVICE_FILE_KINDS) {
-      // The estimate document is attached by its author, the assigned contractor (Р6); every
-      // other kind by the assigned executor, as before.
+      // The estimate document used to be attached by its author, the assigned contractor (Р6);
+      // it is still asked of him, and the empty answer above is the retirement. Every other kind is
+      // attached by the assigned executor, as before.
       const [who, how] =
         kind === 'estimate' ? [SERVICE_COMPANY, ASSIGNED_COUNTERPARTY] : [EXECUTOR, NAMED];
       const allowed = SERVICE_REQUEST_STATUSES.filter((status) =>
@@ -658,7 +661,8 @@ describe('видимость и подшивка документов', () => {
         CONTRACTOR_REPAIR,
       ),
     ).toBe(false);
-    // Сервисная компания — сторона исполнителя ровно на назначенной ей заявке (`isServiceExecutor`).
+    // Сервисная компания была стороной объёма работ на назначенной ей заявке, но вид снят целиком
+    // (ADR 0257, section 2): ответ «нет» и на назначенной, и на чужой.
     expect(
       canAttachServiceFile(
         'estimate',
@@ -668,7 +672,7 @@ describe('видимость и подшивка документов', () => {
         ASSIGNED_COUNTERPARTY,
         CONTRACTOR_REPAIR,
       ),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       canAttachServiceFile(
         'estimate',
@@ -694,9 +698,10 @@ describe('видимость и подшивка документов', () => {
    * по внутренней заявке тоже не появятся, но не появятся они по другой причине (её нечем
    * оплачивать), и запрещать их этим правилом было бы вторым правилом под одним именем.
    */
-  it('объём работ не подшивают к заявке, которую ведёт свой сотрудник', () => {
-    // The subject is the administrator: his side (the estimate permission) holds on both requests,
-    // so the only difference left between the two answers is the request itself.
+  it('объём работ не подшивают ни к заявке подрядчика, ни к заявке своего сотрудника', () => {
+    // The subject is the administrator: his side (the estimate permission) holds on every request.
+    // Before ADR 0257 the contractor's repair was the one «да»; now the request pair answers «нет»
+    // for both, and the form's list drops the kind with it.
     expect(
       canAttachServiceFile(
         'estimate',
@@ -706,7 +711,7 @@ describe('видимость и подшивка документов', () => {
         NOT_ASSIGNED,
         CONTRACTOR_REPAIR,
       ),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       canAttachServiceFile('estimate', 'in_work', 'finance', ADMIN, NOT_ASSIGNED, INTERNAL_REPAIR),
     ).toBe(false);
@@ -717,7 +722,7 @@ describe('видимость и подшивка документов', () => {
     ).not.toContain('estimate');
     expect(
       attachableServiceFileKinds('in_work', 'finance', ADMIN, NOT_ASSIGNED, CONTRACTOR_REPAIR),
-    ).toContain('estimate');
+    ).not.toContain('estimate');
     // Остальные виды признак Р4 не спрашивают: перечни внутренней и подрядной заявки различаются
     // ровно на «Объём работ», и ни на что больше.
     expect(
