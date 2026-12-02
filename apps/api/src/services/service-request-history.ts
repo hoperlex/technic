@@ -4,6 +4,8 @@ import {
   projectHistoryForAudience,
   projectHistoryForConsumablesReader,
   serviceChatSideLabels,
+  splitChatAttachments,
+  type ChatAttachmentReader,
   type RequestChangeDto,
   type RequestHistoryEntryDto,
   type RequestHistoryKind,
@@ -30,6 +32,7 @@ import {
   loadAuditEvents,
 } from './request-history';
 import { short } from './request-diff';
+import { chatAttachmentsOf } from './service-request-chat';
 
 // История заявки на обслуживание оргтехники (ADR 0012, ADR 0085). Источников четыре, и все они уже
 // пишутся своими таблицами: переходы статусов (там есть переход, причина и ревизия сметы), общий
@@ -372,6 +375,29 @@ function revisionOf(metadata: unknown): number | null {
 }
 
 /**
+ * The attachments of a message as a tail of its history line: the names the reader may open, and for
+ * the requester a count of the ones «доступны службе». The names are shown by the rule of the feed
+ * (`splitChatAttachments`) — the history is a second door to the same files, and the file name of a
+ * mail-born document tells the requester exactly what the feed hides from him.
+ *
+ * A quarantined file arrives with an empty name (`attachedFileView`) and is counted without one.
+ */
+function attachmentsNote(
+  files: readonly { filename: string; audience: 'all' | 'service' }[],
+  reader: ChatAttachmentReader,
+): string {
+  if (files.length === 0) return '';
+  const { visible, hidden } = splitChatAttachments(files, reader);
+  const parts: string[] = [];
+  if (visible.length > 0) {
+    const names = visible.map((file) => file.filename).filter((name) => name !== '');
+    parts.push(`вложения: ${names.length > 0 ? names.join(', ') : visible.length}`);
+  }
+  if (hidden > 0) parts.push(`вложений, доступных службе: ${hidden}`);
+  return parts.length > 0 ? ` · ${parts.join(' · ')}` : '';
+}
+
+/**
  * Реплики обсуждения — третий источник истории (ADR 0141, §3.8).
  *
  * Живёт по правилам первых двух: свой `.limit(HISTORY_LIMIT)`, и только потом общий список
@@ -386,7 +412,10 @@ function revisionOf(metadata: unknown): number | null {
  * номером не согласовано, а общий список всё равно сшивается по времени с двумя другими
  * источниками.
  */
-async function loadChatEvents(requestId: string): Promise<ServiceRequestHistoryEntryDto[]> {
+async function loadChatEvents(
+  requestId: string,
+  reader: ChatAttachmentReader,
+): Promise<ServiceRequestHistoryEntryDto[]> {
   const rows = await db
     .select({
       id: serviceRequestMessages.id,
@@ -419,6 +448,7 @@ async function loadChatEvents(requestId: string): Promise<ServiceRequestHistoryE
         rows.map((row) => row.id),
       ),
     );
+  const attachments = await chatAttachmentsOf(rows.map((row) => row.id));
   const targets = new Map<string, string[]>();
   for (const row of addressees) {
     const list = targets.get(row.messageId) ?? [];
@@ -444,7 +474,7 @@ async function loadChatEvents(requestId: string): Promise<ServiceRequestHistoryE
     // потому что вместе они и читаются; `changes` тут нечем заполнить — у реплики нет «было».
     comment: `сообщение ${(targets.get(row.id) ?? []).join(', ') || 'без адресата'}: «${short(
       row.body,
-    )}»`,
+    )}»${attachmentsNote(attachments.get(row.id) ?? [], reader)}`,
     changes: [],
   }));
 }
@@ -610,7 +640,7 @@ export async function loadServiceRequestHistory(
       .orderBy(desc(serviceRequestStatusHistory.changedAt))
       .limit(HISTORY_LIMIT),
     loadAuditEvents('serviceRequest', requestId, AUDIT_ACTIONS),
-    loadChatEvents(requestId),
+    loadChatEvents(requestId, { audience, consumablesHidden: nomenclatureHidden }),
     loadMovementEvents(requestId),
   ]);
 

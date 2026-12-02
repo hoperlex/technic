@@ -5,16 +5,26 @@ import {
   audienceMatches,
   canWriteChat,
   participantSidesOf,
+  SERVICE_CHAT_MAX_FILES,
   SERVICE_CHAT_SIDES,
   serviceChatSideLabels,
+  serviceConsumablesHiddenFrom,
+  serviceConsumablesHiddenFromContractors,
+  serviceRequestAudienceOf,
   serviceRequestStatusLabels,
+  splitChatAttachments,
+  type ChatAttachmentReader,
   type SendServiceChatMessageInput,
+  type ServiceChatAttachmentDto,
   type ServiceChatFacts,
+  type ServiceChatFileAudience,
   type ServiceChatMessageDto,
+  type ServiceChatOrigin,
   type ServiceChatPageDto,
   type ServiceChatPageQuery,
   type ServiceChatSide,
   type ServiceRequestChatSummaryDto,
+  type ServiceRequestKind,
   type ServiceRequestStatus,
 } from '@technic/contracts';
 import { db } from '../db/client';
@@ -28,14 +38,18 @@ import {
 import { readServiceMailEventEnabled } from './service-request-mail-audience';
 import { queueRequesterMail, requesterCommentMailEnabled } from './service-request-requester-mail';
 import {
+  files,
   officeEquipment,
   serviceRequestExecutors,
   serviceRequestMessageAddressees,
+  serviceRequestMessageFiles,
   serviceRequestMessageReads,
   serviceRequestMessages,
   serviceRequests,
   users,
 } from '../db/schema';
+import { attachedFileView } from './file-view';
+import { assertFilesAttachable } from './request-files';
 import type { Principal } from '../auth/principal';
 import { err } from '../lib/errors';
 import { inServiceRequestCustomerScope, serviceRequestCustomerScopeWhere } from '../lib/access';
@@ -101,6 +115,30 @@ export function chatFactsFor(
       row.serviceCounterpartyId !== null &&
       row.serviceCounterpartyId === p.counterpartyId,
     isNamedExecutor: executorIds.includes(p.id),
+  };
+}
+
+/**
+ * Who is reading, for the attachments of a message (ADR 0254): the audience of THIS request and the
+ * consumables cut — the two answers `isChatAttachmentVisible` needs, computed from the same rows the
+ * rest of the card uses (`serviceRequestAudienceOf` with the assignment, `serviceConsumablesHiddenFrom`).
+ *
+ * The assignment is read as the card reads it: the assigned counterparty AND the named rows. Taking
+ * the audience from `chatFactsFor` instead would repeat the executor condition a third time, and a
+ * file visible in the card but not in the feed (or the other way round) is the silent kind of bug.
+ */
+export function chatAttachmentReaderFor(
+  p: Principal,
+  row: { kind: ServiceRequestKind; serviceCounterpartyId: string | null },
+  executorIds: readonly string[],
+): ChatAttachmentReader {
+  return {
+    audience: serviceRequestAudienceOf(p, {
+      actsForAssignedCounterparty:
+        row.serviceCounterpartyId !== null && row.serviceCounterpartyId === p.counterpartyId,
+      isNamedExecutor: executorIds.includes(p.id),
+    }),
+    consumablesHidden: serviceConsumablesHiddenFrom(row, p),
   };
 }
 
@@ -419,7 +457,50 @@ interface MessageRow {
   createdAt: Date;
 }
 
-function toMessageDto(row: MessageRow, addressees: AddresseeRow[]): ServiceChatMessageDto {
+/** A file of a message as the database has it: nobody's visibility decision is applied yet. */
+type ChatFileView = ServiceChatAttachmentDto;
+
+/**
+ * Files of the given messages, in the order the sender attached them — ONE query for the page, like
+ * the addressees: a message carries up to ten, and a query per message would be N+1 on every poll of
+ * an open window. The name goes through the shared quarantine rule (`attachedFileView`), so a file
+ * locked by an incident reaches the feed as a flag without a name.
+ */
+export async function chatAttachmentsOf(
+  messageIds: readonly string[],
+  exec: Pick<typeof db, 'select'> = db,
+): Promise<Map<string, ChatFileView[]>> {
+  const map = new Map<string, ChatFileView[]>();
+  if (messageIds.length === 0) return map;
+  const rows = await exec
+    .select({
+      messageId: serviceRequestMessageFiles.messageId,
+      audience: serviceRequestMessageFiles.audience,
+      id: files.id,
+      filename: files.filename,
+      contentType: files.contentType,
+      size: files.size,
+      quarantinedAt: files.quarantinedAt,
+    })
+    .from(serviceRequestMessageFiles)
+    .innerJoin(files, eq(serviceRequestMessageFiles.fileId, files.id))
+    .where(inArray(serviceRequestMessageFiles.messageId, [...messageIds]))
+    .orderBy(asc(serviceRequestMessageFiles.messageId), asc(serviceRequestMessageFiles.ordinal));
+  for (const row of rows) {
+    const list = map.get(row.messageId) ?? [];
+    list.push({ ...attachedFileView(row), audience: row.audience });
+    map.set(row.messageId, list);
+  }
+  return map;
+}
+
+function toMessageDto(
+  row: MessageRow,
+  addressees: AddresseeRow[],
+  attachments: readonly ChatFileView[],
+  reader: ChatAttachmentReader,
+): ServiceChatMessageDto {
+  const { visible, hidden } = splitChatAttachments(attachments, reader);
   return {
     id: row.id,
     seq: row.seq,
@@ -436,6 +517,8 @@ function toMessageDto(row: MessageRow, addressees: AddresseeRow[]): ServiceChatM
         .filter((a) => a.userId !== null)
         .map((a) => ({ id: a.userId!, fullName: a.fullName ?? '' })),
     },
+    attachments: visible,
+    hiddenAttachments: hidden,
   };
 }
 
@@ -480,6 +563,11 @@ export async function readChatPage(
   p: Principal,
   requestId: string,
   q: ServiceChatPageQuery,
+  /**
+   * Who is reading, for the attachments (`chatAttachmentReaderFor`). Required, with no default: a
+   * caller that forgot the question would show a mail-born file to the requester through the feed.
+   */
+  reader: ChatAttachmentReader,
 ): Promise<ServiceChatPageDto> {
   const [lastSeq, readThroughSeq] = await Promise.all([
     lastSeqOf(requestId),
@@ -528,10 +616,13 @@ export async function readChatPage(
   const hasMore = rows.length > q.limit;
   const taken = hasMore ? rows.slice(0, q.limit) : rows;
   const ordered = forward ? taken : [...taken].reverse();
-  const addressees = await addresseesOf(ordered.map((row) => row.id));
+  const ids = ordered.map((row) => row.id);
+  const [addressees, attachments] = await Promise.all([addresseesOf(ids), chatAttachmentsOf(ids)]);
 
   return {
-    items: ordered.map((row) => toMessageDto(row, addressees.get(row.id) ?? [])),
+    items: ordered.map((row) =>
+      toMessageDto(row, addressees.get(row.id) ?? [], attachments.get(row.id) ?? [], reader),
+    ),
     hasMore,
     lastSeq,
     readThroughSeq,
@@ -540,9 +631,16 @@ export async function readChatPage(
 
 // ── Отправка ──
 
-/** Кто назначен на заявку поимённо — читается под блокировкой: адресат сверяется «на момент отправки». */
-async function executorIdsOf(tx: Tx, requestId: string): Promise<string[]> {
-  const rows = await tx
+/**
+ * Кто назначен на заявку поимённо — читается под блокировкой: адресат сверяется «на момент отправки».
+ * Принимает и транзакцию, и `db`: ленту читает маршрут без транзакции, и читателю вложений
+ * (`chatAttachmentReaderFor`) нужен тот же список, а не второй запрос с собственным условием.
+ */
+export async function executorIdsOf(
+  executor: Pick<typeof db, 'select'>,
+  requestId: string,
+): Promise<string[]> {
+  const rows = await executor
     .select({ userId: serviceRequestExecutors.userId })
     .from(serviceRequestExecutors)
     .where(eq(serviceRequestExecutors.requestId, requestId));
@@ -565,11 +663,11 @@ async function executorIdsOf(tx: Tx, requestId: string): Promise<string[]> {
  * несовместимое с состоянием записи».
  */
 function checkedAddressees(
-  input: SendServiceChatMessageInput,
+  addressees: { sides: readonly ServiceChatSide[]; users: readonly string[] },
   executorIds: readonly string[],
 ): { sides: ServiceChatSide[]; users: string[] } {
-  const sides = [...new Set(input.addressees.sides)];
-  const userIds = [...new Set(input.addressees.users)];
+  const sides = [...new Set(addressees.sides)];
+  const userIds = [...new Set(addressees.users)];
   if (sides.length === 0 && userIds.length === 0) {
     throw err.unprocessable('Выберите хотя бы одного адресата');
   }
@@ -592,8 +690,230 @@ export interface PostedChatMessage {
   lastSeq: number;
 }
 
+/** The transaction type `insertServiceChatMessage` takes: always the caller's top-level one. */
+export type ServiceChatTx = Tx;
+
 /**
- * Отправка реплики.
+ * The origins this function writes. Only `chat` today, and the narrowing is the point: the schema
+ * ties the author to the origin (`origin <> 'chat' OR author_id IS NOT NULL`), so a new origin is
+ * not a new string but a new row of the vocabulary, of that check and of the origin check, added in
+ * ONE migration together with the value here and in `SERVICE_CHAT_ORIGINS`. `import` stays out for
+ * good: those rows are written by the one-off transfer of the executor's note, with a hash this
+ * function does not take.
+ */
+export type ServiceChatInsertOrigin = Exclude<ServiceChatOrigin, 'import'>;
+
+/**
+ * What a message carries besides its text. A union, so that a caller who attaches files MUST say
+ * who may open them: a default would fail open for exactly the caller that matters (a mail intake
+ * forgetting `service` would show the service's documents to the requester), and a forgotten
+ * argument is not a decision. The runtime repeats the check for callers the types do not reach.
+ */
+type ServiceChatFilesInput =
+  | { files?: undefined; fileAudience?: undefined; uploaderId?: undefined }
+  | {
+      /** Ids of uploaded files, in the order they are shown. At most `SERVICE_CHAT_MAX_FILES`. */
+      files: readonly string[];
+      /**
+       * Who may open the files: `all` for a portal upload, `service` for a file that came by mail —
+       * hidden from the requester audience (`isChatAttachmentVisible`). One value for the whole
+       * message: the audience is a property of the message, not of a file in it.
+       */
+      fileAudience: ServiceChatFileAudience;
+      /**
+       * Whose uploads the files must be (`files.uploaded_by`).
+       *
+       * - omitted: the author's, which is the portal's case (so it is an error to omit it for a
+       *   message with no author);
+       * - a user id: that account's, for a message whose author is someone else;
+       * - `null`: nobody's — the rows have `uploaded_by IS NULL` AND were inserted by this very
+       *   transaction. That is the case of a message that arrives by mail from a sender with no
+       *   portal account: the intake stores the attachments and the message in one transaction.
+       *   The second half is what stops an author-less message from picking up another path's
+       *   orphan (see `assertFilesAttachable`).
+       */
+      uploaderId?: string | null;
+    };
+
+export type InsertServiceChatMessageInput = {
+  requestId: string;
+  /**
+   * `author_id` of the message. `null` is lawful only for an origin whose schema check allows it
+   * (none today: `chat` demands an author, and the database refuses the pair).
+   */
+  authorId: string | null;
+  /** Required, never defaulted: the caller states where the message comes from. */
+  origin: ServiceChatInsertOrigin;
+  /**
+   * The text. May be blank ONLY when `files` is not empty: the column keeps its not-empty check, so
+   * the function then writes a neutral line with the NUMBER of files («Файлы: 2») — never names, the
+   * body is shown to every reader, and a name belongs to the readers who may see the file.
+   */
+  body: string;
+  /** Raw addressees; checked here, under the lock, against the request's named executors. */
+  addressees: { sides: readonly ServiceChatSide[]; users: readonly string[] };
+} & ServiceChatFilesInput;
+
+export interface InsertedChatMessage {
+  id: string;
+  seq: number;
+  createdAt: Date;
+  /** The text as stored: the sender's, or the neutral line of a file-only message. */
+  body: string;
+  addressees: { sides: ServiceChatSide[]; users: { id: string; fullName: string }[] };
+  /**
+   * Every attached file in order, hidden ones included: who may see which is the reader's business
+   * (`splitChatAttachments`), and this function does not know the reader.
+   */
+  files: ServiceChatAttachmentDto[];
+}
+
+/**
+ * THE ONE PLACE A DISCUSSION MESSAGE IS WRITTEN: the portal route and the mail intake both go
+ * through here, so the numbering, the addressee rules and the file rules cannot diverge between
+ * them. The signature is a contract with the code that calls it from outside this module.
+ *
+ * WHAT THE CALLER OWES. The invariants below are not checked here, and each one has a reason:
+ *
+ * - `tx` is the TOP-LEVEL transaction, never a nested `tx.transaction`. The schema guards of the
+ *   addressees and of the files compare the message row's `xmin` with `pg_current_xact_id()`, which
+ *   is the id of the top transaction; a row inserted inside a savepoint carries the subtransaction's
+ *   id, and the link rows are then refused. A caller that wants a savepoint around this call cannot
+ *   have one.
+ * - The right to WRITE is the caller's decision (`canWriteChat` for a portal user; for the mail
+ *   intake — its own sender matching). This function writes what it is told: asking the right here
+ *   would need the principal, and a message that arrives by mail has none.
+ * - Letters are not queued here: who is mailed depends on the origin, and the portal route and the
+ *   intake differ in exactly that.
+ *
+ * WHAT THE SIGNATURE FIXES FOR THE MAIL INTAKE (wave 2). `authorId` may be `null`, `origin` is
+ * explicit, and `uploaderId` names whose uploads the files are — `null` meaning files with no portal
+ * account behind them, written by this same transaction. Files come only with an explicit
+ * `fileAudience`; there is no default, because a forgotten argument would fail open for the caller
+ * that matters most (the intake's files are hidden from the requester), and the types enforce it
+ * with the runtime repeating the check. A message with no author needs an origin
+ * the schema allows without one (`origin <> 'chat' OR author_id IS NOT NULL`): that origin and the
+ * widening of both checks are the intake's migration, and the union `ServiceChatInsertOrigin` is
+ * the only line here that changes with it. Until then an author-less `chat` message is refused by
+ * the database, and the refusal surfaces from this function as an error, not as a quiet row.
+ *
+ * WHAT THIS FUNCTION DOES ITSELF, under the request's row lock, which it takes (re-locking the same
+ * row inside the caller's transaction is free, and relying on the caller's lock would make the
+ * numbering depend on a comment): numbers the message, checks the addressees against the named
+ * executors, checks and links the files — `active`, uploaded by the account the rule above names
+ * (the author's by default, `null` = nobody's and written by this transaction), linked nowhere
+ * else, not quarantined (`assertFilesAttachable`, `FOR UPDATE` on the file rows, the lock order of
+ * every other attach path: request first, files second) — and writes the message, its addressees
+ * and its file links in that order. Sending does not touch the request itself.
+ */
+export async function insertServiceChatMessage(
+  tx: Tx,
+  input: InsertServiceChatMessageInput,
+): Promise<InsertedChatMessage> {
+  const fileIds = [...(input.files ?? [])];
+  // Programmer errors, checked before anything is locked: a plain `Error` (a 500, not a refusal the
+  // portal would show) because no user input can make these true. The types forbid both, but a
+  // spread or a cast gets past types, and these two omissions fail open or claim a stranger's file.
+  const fileAudience = input.fileAudience;
+  if (fileIds.length > 0 && fileAudience === undefined) {
+    throw new Error('insertServiceChatMessage: fileAudience is required when files are attached');
+  }
+  const uploaderId = input.uploaderId === undefined ? input.authorId : input.uploaderId;
+  if (fileIds.length > 0 && input.uploaderId === undefined && input.authorId === null) {
+    throw new Error(
+      'insertServiceChatMessage: a message with no author must name uploaderId (null = no portal account)',
+    );
+  }
+
+  const [row] = await tx
+    .select({ id: serviceRequests.id, deletedAt: serviceRequests.deletedAt })
+    .from(serviceRequests)
+    .where(eq(serviceRequests.id, input.requestId))
+    .for('update');
+  if (!row || row.deletedAt) throw err.notFound('Заявка не найдена');
+
+  const executorIds = await executorIdsOf(tx, row.id);
+  const addressees = checkedAddressees(input.addressees, executorIds);
+
+  if (fileIds.length > SERVICE_CHAT_MAX_FILES) {
+    throw err.badRequest(`Не более ${SERVICE_CHAT_MAX_FILES} файлов в сообщении`);
+  }
+  if (new Set(fileIds).size !== fileIds.length) throw err.badRequest('Один файл приложен дважды');
+  const text = input.body.trim();
+  if (text === '' && fileIds.length === 0) throw err.unprocessable('Напишите текст сообщения');
+  if (text.length > 2000) throw err.unprocessable('Сообщение длиннее 2000 символов');
+  const body = text === '' ? `Файлы: ${fileIds.length}` : text;
+  if (fileIds.length > 0) {
+    await assertFilesAttachable(tx, fileIds, uploaderId, { requireActive: true });
+  }
+
+  const [seqRow] = await tx
+    .select({ seq: sql<number>`COALESCE(max(${serviceRequestMessages.seq}), 0)::int` })
+    .from(serviceRequestMessages)
+    .where(eq(serviceRequestMessages.requestId, row.id));
+  const seq = Number(seqRow?.seq ?? 0) + 1;
+
+  // Время передаётся явно: у колонки нет `DEFAULT` — умолчание превратило бы пропущенное поле
+  // перенесённой реплики в «перенесено сегодня» (§3.9).
+  const createdAt = new Date();
+  const [message] = await tx
+    .insert(serviceRequestMessages)
+    .values({
+      requestId: row.id,
+      seq,
+      authorId: input.authorId,
+      origin: input.origin,
+      importedHash: null,
+      body,
+      createdAt,
+    })
+    .returning({ id: serviceRequestMessages.id });
+
+  await tx
+    .insert(serviceRequestMessageAddressees)
+    .values([
+      ...addressees.sides.map((side) => ({ messageId: message!.id, side, userId: null })),
+      ...addressees.users.map((userId) => ({ messageId: message!.id, side: null, userId })),
+    ]);
+
+  if (fileIds.length > 0) {
+    await tx.insert(serviceRequestMessageFiles).values(
+      fileIds.map((fileId, index) => ({
+        messageId: message!.id,
+        fileId,
+        ordinal: index + 1,
+        audience: fileAudience!,
+      })),
+    );
+  }
+
+  const names =
+    addressees.users.length > 0
+      ? await tx
+          .select({ id: users.id, fullName: users.fullName })
+          .from(users)
+          .where(inArray(users.id, addressees.users))
+      : [];
+  const attached = (await chatAttachmentsOf([message!.id], tx)).get(message!.id) ?? [];
+
+  return {
+    id: message!.id,
+    seq,
+    createdAt,
+    body,
+    addressees: {
+      sides: addressees.sides,
+      users: addressees.users.map((id) => ({
+        id,
+        fullName: names.find((n) => n.id === id)?.fullName ?? '',
+      })),
+    },
+    files: attached,
+  };
+}
+
+/**
+ * Отправка реплики из портала.
  *
  * ОТПРАВКА НЕ ТРОГАЕТ ЗАЯВКУ — ни `version`, ни `updated_at`, ни `updated_by`. Реплика не является
  * правкой заявки: подними она версию, всякая открытая форма получала бы конфликт на каждое чужое
@@ -605,11 +925,17 @@ export interface PostedChatMessage {
  * `identity` для этого не годится: номер выдавался бы до коммита, и реплика с меньшим номером могла
  * бы стать видимой ПОСЛЕ большего — ровно та потеря, от которой уходит курсор чтения.
  *
- * РЕПЛИКА И АДРЕСАТЫ — ОДНОЙ ВЕРХНЕУРОВНЕВОЙ ТРАНЗАКЦИЕЙ. Триггер `..._same_xact` сверяет `xmin`
- * строки реплики с `pg_current_xact_id()`, а тот возвращает идентификатор ВЕРХНЕЙ транзакции:
- * строка, вставленная внутри savepoint (вложенный `tx.transaction`, блок с `EXCEPTION`), несёт в
- * `xmin` идентификатор подтранзакции, и вставка адресата будет отбита. Проверено на dev-базе.
- * Поэтому `db.transaction` здесь — не удобство, а требование схемы.
+ * РЕПЛИКА, АДРЕСАТЫ И ФАЙЛЫ — ОДНОЙ ВЕРХНЕУРОВНЕВОЙ ТРАНЗАКЦИЕЙ (`insertServiceChatMessage`).
+ * Триггеры `..._same_xact` сверяют `xmin` строки реплики с `pg_current_xact_id()`, а тот возвращает
+ * идентификатор ВЕРХНЕЙ транзакции: строка, вставленная внутри savepoint (вложенный
+ * `tx.transaction`, блок с `EXCEPTION`), несёт в `xmin` идентификатор подтранзакции, и вставка
+ * адресата или файла будет отбита. Проверено на dev-базе. Поэтому `db.transaction` здесь — не
+ * удобство, а требование схемы.
+ *
+ * ФАЙЛЫ ИЗ ПОРТАЛА ВИДНЫ ВСЕМ ЧИТАТЕЛЯМ ЛЕНТЫ (`audience = 'all'`), а право их приложить — то же, что
+ * право писать: `canWriteChat`, а не `serviceRequests.files` (ADR 0254). Подрядчику на заявке про
+ * расходники прикладывать нечего: он не увидел бы собственный файл (Р7), и отказ ему — честнее
+ * сообщения, которое он отправил и не может открыть.
  */
 export async function postChatMessage(
   p: Principal,
@@ -649,44 +975,24 @@ export async function postChatMessage(
         { code: 'chat_frozen' },
       );
     }
+    const reader = chatAttachmentReaderFor(p, row, executorIds);
+    if (input.fileIds.length > 0 && reader.consumablesHidden) {
+      throw err.forbidden('К сообщениям в этой заявке файлы не прикладываются');
+    }
 
-    const addressees = checkedAddressees(input, executorIds);
-    const [seqRow] = await tx
-      .select({ seq: sql<number>`COALESCE(max(${serviceRequestMessages.seq}), 0)::int` })
-      .from(serviceRequestMessages)
-      .where(eq(serviceRequestMessages.requestId, row.id));
-    const seq = Number(seqRow?.seq ?? 0) + 1;
-
-    // Время передаётся явно: у колонки нет `DEFAULT` — умолчание превратило бы пропущенное поле
-    // перенесённой реплики в «перенесено сегодня» (§3.9).
-    const createdAt = new Date();
-    const [message] = await tx
-      .insert(serviceRequestMessages)
-      .values({
-        requestId: row.id,
-        seq,
-        authorId: p.id,
-        origin: 'chat',
-        importedHash: null,
-        body: input.body,
-        createdAt,
-      })
-      .returning({ id: serviceRequestMessages.id });
-
-    await tx
-      .insert(serviceRequestMessageAddressees)
-      .values([
-        ...addressees.sides.map((side) => ({ messageId: message!.id, side, userId: null })),
-        ...addressees.users.map((userId) => ({ messageId: message!.id, side: null, userId })),
-      ]);
-
-    const names =
-      addressees.users.length > 0
-        ? await tx
-            .select({ id: users.id, fullName: users.fullName })
-            .from(users)
-            .where(inArray(users.id, addressees.users))
-        : [];
+    const posted = await insertServiceChatMessage(tx, {
+      requestId: row.id,
+      authorId: p.id,
+      origin: 'chat',
+      body: input.body,
+      addressees: input.addressees,
+      files: input.fileIds,
+      fileAudience: 'all',
+    });
+    const addressees = {
+      sides: posted.addressees.sides,
+      users: posted.addressees.users.map((u) => u.id),
+    };
 
     /**
      * Письмо ставится ТОЙ ЖЕ транзакцией, что и реплика: письмо о сообщении, которого нет в ленте,
@@ -699,16 +1005,20 @@ export async function postChatMessage(
         authorName: p.fullName,
         addressees: [
           ...addressees.sides.map((side) => serviceChatSideLabels[side]),
-          ...names.map((n) => n.fullName),
+          ...posted.addressees.users.map((u) => u.fullName),
         ].join(', '),
-        body: input.body,
+        body: posted.body,
+        // Names and audiences only: a letter never carries a file (ADR 0254), and each letter
+        // decides per recipient which names it may show (`chatLetterFileLines`).
+        files: posted.files.map((f) => ({ name: f.filename, audience: f.audience })),
+        contractorBlind: serviceConsumablesHiddenFromContractors(row),
       },
     };
     const serviceMail = await queueServiceMailForIntent(tx, {
       prepared: mailPlan,
       side: await readServiceSide(tx, row.id),
       requestId: row.id,
-      anchor: message!.id,
+      anchor: posted.id,
       comment: { targets: mailTargets.targets, userIds: mailTargets.userIds },
       extra,
     });
@@ -722,31 +1032,28 @@ export async function postChatMessage(
       await queueRequesterMail(tx, {
         event: 'service_request_requester_comment',
         requestId: row.id,
-        anchor: message!.id,
+        anchor: posted.id,
         actorId: p.id,
         serviceRecipients: serviceMail.recipients,
         extra,
       });
     }
 
+    const { visible, hidden } = splitChatAttachments(posted.files, reader);
     return {
       message: {
-        id: message!.id,
-        seq,
+        id: posted.id,
+        seq: posted.seq,
         authorId: p.id,
         authorName: p.fullName,
         origin: 'chat',
-        body: input.body,
-        createdAt: createdAt.toISOString(),
-        addressees: {
-          sides: addressees.sides,
-          users: addressees.users.map((id) => ({
-            id,
-            fullName: names.find((n) => n.id === id)?.fullName ?? '',
-          })),
-        },
+        body: posted.body,
+        createdAt: posted.createdAt.toISOString(),
+        addressees: posted.addressees,
+        attachments: visible,
+        hiddenAttachments: hidden,
       },
-      lastSeq: seq,
+      lastSeq: posted.seq,
     };
   });
 }

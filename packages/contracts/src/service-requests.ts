@@ -32,6 +32,7 @@ import { equipmentCandidateInputSchema } from './office-equipment-candidates';
 import type { OfficeEquipmentCandidateStatus } from './office-equipment-candidates';
 // Type-only: `office-equipment` imports this module at runtime, so a value import would be a cycle.
 import type { OfficeEquipmentState } from './office-equipment';
+import type { AttachedFileDto } from './files';
 import type { ModuleMailOutcome } from './module-mail';
 import type { RequestChangeDto } from './request-history';
 
@@ -6147,8 +6148,30 @@ export function canWriteChat(
 }
 
 /**
- * Отправка реплики. Текст обязателен и ограничен теми же 2000 символами, что и снятое примечание
- * исполнителя: длиннее — это уже документ, и его подшивают вложением.
+ * Files per discussion message. The schema of the link table keeps its own copy of this number (a
+ * `BEFORE INSERT` guard), because the route is not the only path to the table; a database test
+ * pins the two equal.
+ */
+export const SERVICE_CHAT_MAX_FILES = 10;
+
+/**
+ * Who may open a file attached to a message (ADR 0254). `all` — a portal upload, every reader of
+ * the discussion; `service` — a file that came by mail, readers of the finance audience only. The
+ * value is the MESSAGE'S property, fixed when it is written, and the portal never sets it: the
+ * send route writes `all`, the mail intake writes `service`.
+ */
+export const SERVICE_CHAT_FILE_AUDIENCES = ['all', 'service'] as const;
+export type ServiceChatFileAudience = (typeof SERVICE_CHAT_FILE_AUDIENCES)[number];
+
+/**
+ * Отправка реплики. Текст ограничен теми же 2000 символами, что и снятое примечание исполнителя:
+ * длиннее — это уже документ, и его подшивают вложением.
+ *
+ * Text is required unless the message carries files (ADR 0254): a file-only message is legal, and
+ * the server writes a neutral line for it («Файлы: N»), because the column keeps its not-empty
+ * check — a message without any text would be an empty row in every consumer of the feed (history,
+ * letters). The line carries the NUMBER of files and never their names: a name is shown to the
+ * readers who may see the file, and the body is shown to all.
  *
  * Адресаты приходят двумя списками — сторонами и учётками, — потому что двумя списками они и
  * хранятся (§3.3): сторона это слово словаря, поимённый адресат — ссылка на учётку с проверкой «он
@@ -6157,7 +6180,7 @@ export function canWriteChat(
  */
 export const sendServiceChatMessageSchema = z
   .object({
-    body: z.string().trim().min(1, 'Напишите текст сообщения').max(2000),
+    body: z.string().trim().max(2000).default(''),
     addressees: z.object({
       sides: z.array(serviceChatSideSchema).max(SERVICE_CHAT_SIDES.length).default([]),
       /**
@@ -6167,8 +6190,29 @@ export const sendServiceChatMessageSchema = z
        */
       users: z.array(uuidSchema).max(50).default([]),
     }),
+    /**
+     * Uploaded files (`POST /files/upload-session` and `/complete` first). Optional and empty by
+     * default: a body of the previous release has no such field and stays valid (client floor).
+     * The server checks every id again under the request lock — `active`, uploaded by the sender,
+     * linked nowhere else.
+     */
+    fileIds: z.array(uuidSchema).max(SERVICE_CHAT_MAX_FILES).default([]),
   })
   .superRefine((value, ctx) => {
+    if (value.body === '' && value.fileIds.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Напишите текст сообщения',
+        path: ['body'],
+      });
+    }
+    if (new Set(value.fileIds).size !== value.fileIds.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Один файл приложен дважды',
+        path: ['fileIds'],
+      });
+    }
     const { sides, users } = value.addressees;
     // Реплика без адресата не бывает: у ленты нет «просто сообщений» — на пометке держатся и
     // подсветка, и состав получателей будущего письма. Умолчание портала — «Всем участникам».
@@ -6225,6 +6269,67 @@ export const serviceChatPageQuerySchema = z.object({
 export type ServiceChatPageQuery = z.infer<typeof serviceChatPageQuerySchema>;
 
 /**
+ * Who is reading, as far as the attachments of a message are concerned: the two answers the server
+ * computes per request and per principal, and nothing else (ADR 0254).
+ *
+ * - `audience` — `serviceRequestAudienceOf` of the reader on THIS request: `finance` for «Ведение»,
+ *   IT, the executors and the contractor's operators, `requester` for everyone else who sees the
+ *   request (the author, his department, an archive holder);
+ * - `consumablesHidden` — `serviceConsumablesHiddenFrom` of the reader on this request: the
+ *   contractor's side on a consumables request (workflow-fixes plan Р7).
+ */
+export interface ChatAttachmentReader {
+  audience: ServiceRequestAudience;
+  consumablesHidden: boolean;
+}
+
+/**
+ * Is the file of a message open to this reader — the ONE rule behind the attachments of the feed,
+ * the history line, the letters and the direct download link (`routes/files.ts`). Four copies of
+ * «who sees a chat file» diverge silently, and the divergence is a hidden file that still downloads.
+ *
+ * The contractor on a consumables request sees no chat file at all, whatever its audience: what
+ * exactly is taken from the shelf is the company's own business (Р7), and a file in the discussion
+ * of such a request is the same document by another door. The requester audience sees `all` and
+ * never `service`; the finance audience sees both. The request's own visibility (scope, archive)
+ * is asked before this rule, by the caller: a reader who does not see the request does not reach it.
+ */
+export function isChatAttachmentVisible(
+  fileAudience: ServiceChatFileAudience,
+  reader: ChatAttachmentReader,
+): boolean {
+  if (reader.consumablesHidden) return false;
+  return fileAudience === 'all' || reader.audience === 'finance';
+}
+
+/**
+ * The files of one message split for a reader: the ones he opens, and HOW MANY are hidden from him.
+ *
+ * The count exists for the requester, who is told that an attachment exists and that it is «доступно
+ * службе». It is 0 for the contractor on a consumables request: his whole side is cut off from the
+ * nomenclature, and telling the service «the service has a file» would only invite a question the
+ * portal has no honest answer to. One function for the feed, the history and the letters, so the
+ * three never count differently.
+ */
+export function splitChatAttachments<T extends { audience: ServiceChatFileAudience }>(
+  files: readonly T[],
+  reader: ChatAttachmentReader,
+): { visible: T[]; hidden: number } {
+  const visible = files.filter((file) => isChatAttachmentVisible(file.audience, reader));
+  return { visible, hidden: reader.consumablesHidden ? 0 : files.length - visible.length };
+}
+
+/**
+ * A file of a message in the feed: the common attached-file view (name — or the quarantine flag
+ * instead of it — type, size) plus the audience the message fixed for it. The audience is shown to
+ * the reader who sees the file, so the portal can mark «получено по почте» files for the service
+ * side; a hidden file is not in this list at all — only counted (`hiddenAttachments`).
+ */
+export interface ServiceChatAttachmentDto extends AttachedFileDto {
+  audience: ServiceChatFileAudience;
+}
+
+/**
  * Реплика в ленте. Автор пустой только у перенесённых (§3.9) — там его действительно не
  * восстановить; `authorName` при этом непустой всегда: имя показывает лента, а «—» вместо имени
  * решает портал, а не сервер.
@@ -6244,6 +6349,19 @@ export interface ServiceChatMessageDto {
     /** Поимённые адресаты с именами: ярлык в ленте рисуется без второго запроса за учётками. */
     users: { id: string; fullName: string }[];
   };
+  /**
+   * Files of the message that THIS reader may open (`isChatAttachmentVisible`), in the order the
+   * sender attached them. Filtered on the server: a thing hidden by markup stays in the response.
+   * An old bundle ignores the field.
+   */
+  attachments: ServiceChatAttachmentDto[];
+  /**
+   * How many files of the message are hidden from this reader. The requester sees that an
+   * attachment exists and that it is «доступно службе», and nothing about it; the contractor on a
+   * consumables request is told nothing at all (the field is 0 there: the service itself cannot be
+   * told that «the service has a file»). Counted by the same rule, never by a second query.
+   */
+  hiddenAttachments: number;
 }
 
 /**

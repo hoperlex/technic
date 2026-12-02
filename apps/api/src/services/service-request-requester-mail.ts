@@ -15,6 +15,7 @@ import { renderMail, type MailContent } from './mail-templates';
 import { queuePreparedMail } from './mail';
 import {
   assigneesOf,
+  chatLetterFileLines,
   currentHour,
   loadServiceLetterData,
   logServiceMailFailure,
@@ -484,7 +485,13 @@ function buildRequesterLetter(
   const assignees = fields.assignees ? assigneesOf(data) : '';
   const lines = [
     ...(comment && fields.description && extra.message
-      ? [`Написал: ${extra.message.authorName}`, `Кому: ${extra.message.addressees}`]
+      ? [
+          `Написал: ${extra.message.authorName}`,
+          `Кому: ${extra.message.addressees}`,
+          // The same rule as the service bodies (`chatLetterFileLines`): names of what the author
+          // may open, and only a count of what is «доступно службе».
+          ...chatLetterFileLines(extra.message, 'requester'),
+        ]
       : []),
     `Статус: ${serviceRequestStatusLabels[status]}`,
     ...(assignees ? [`Исполнитель: ${assignees}`] : []),

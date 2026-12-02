@@ -7,6 +7,7 @@ import {
 } from '@technic/contracts';
 import { formatDateTime } from '@shared/lib';
 import type { ServiceChatFeedState } from '../model/useServiceChatFeed';
+import { ServiceChatAttachments } from './ServiceChatAttachments';
 
 /** Ярлыки адресатов реплики: сторонами и людьми — ровно теми списками, какими они и хранятся. */
 function AddresseeTags({ addressees }: { addressees: ServiceChatMessageDto['addressees'] }) {
@@ -56,6 +57,7 @@ function ChatMessage({ message }: { message: ServiceChatMessageDto }) {
       </Space>
       {/* Переносы строк сохраняются: списком «что проверили» реплику пишут не реже, чем фразой. */}
       <div style={{ whiteSpace: 'pre-wrap' }}>{message.body}</div>
+      <ServiceChatAttachments message={message} />
     </div>
   );
 }

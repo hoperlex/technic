@@ -140,6 +140,7 @@ const NOWHERE = {
   visibleWaste: false,
   visibleVehicle: false,
   visibleService: false,
+  visibleChat: false,
   visibleWaybill: false,
   visibleMech: false,
   visibleMechLessorReceipt: false,
@@ -152,6 +153,12 @@ const NOWHERE = {
 const IN_WASTE = { ...NOWHERE, visibleWaste: true, linkedAnywhere: true };
 const IN_VEHICLE = { ...NOWHERE, visibleVehicle: true, linkedAnywhere: true };
 const IN_SERVICE = { ...NOWHERE, visibleService: true, linkedAnywhere: true };
+/**
+ * An attachment of a discussion message of a service request (ADR 0254). The flag already carries
+ * the request's visibility, the consumables cut and the message audience (`canAccessFile`, db cases
+ * in `service-request-chat-files.db.test.ts`); the decision asks only «is the module his at all».
+ */
+const IN_CHAT = { ...NOWHERE, visibleChat: true, linkedAnywhere: true };
 /** Скан, подшитый к путевому листу (миграция 0087): у журнала листов своей области нет. */
 const IN_WAYBILL = { ...NOWHERE, visibleWaybill: true, linkedAnywhere: true };
 /** Скан акта, подшитый к записи ТО (миграция 0147): у журнала ТО своей области нет. */
@@ -226,6 +233,23 @@ describe('привязанный файл живёт по правилам св�
       expect(decideFileAccess(principal(role, 'other'), UPLOADER, IN_SERVICE), role).toBe(true);
     }
     expect(decideFileAccess(serviceExecutor(), UPLOADER, IN_SERVICE)).toBe(true);
+  });
+
+  it('a chat attachment opens under the same module right as a document of the request', () => {
+    for (const role of ['admin', 'manager', 'shtab', 'department', 'observer'] as Role[]) {
+      expect(decideFileAccess(principal(role, 'other'), UPLOADER, IN_CHAT), role).toBe(true);
+    }
+    expect(decideFileAccess(serviceExecutor(), UPLOADER, IN_CHAT)).toBe(true);
+    // The module is the gate: a contractor of another type and a role without the module get nothing.
+    expect(decideFileAccess(wasteOperator(), UPLOADER, IN_CHAT)).toBe(false);
+    expect(decideFileAccess(vehicleLessor(), UPLOADER, IN_CHAT)).toBe(false);
+    expect(decideFileAccess(principal('dispatcher', 'other'), UPLOADER, IN_CHAT)).toBe(false);
+  });
+
+  it('the uploader of a chat file keeps no key of his own once it is linked', () => {
+    expect(decideFileAccess(principal('shtab', UPLOADER), UPLOADER, IN_INVISIBLE_REQUEST)).toBe(
+      false,
+    );
   });
 
   it('роль без модуля обслуживания документа не получает, даже ведя справочник оргтехники', () => {

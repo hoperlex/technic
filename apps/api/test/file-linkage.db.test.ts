@@ -424,6 +424,36 @@ const LINK_CASES: { table: string; link: (fileId: string) => Promise<void> }[] =
     },
   },
   {
+    // A message and its link are written by ONE top-level transaction: the schema refuses a link
+    // under an older message (the same `xmin` guard as the addressees).
+    table: 'service_request_message_files',
+    link: async (fileId) => {
+      await ctx.db.transaction(async (tx) => {
+        const [last] = await tx
+          .select({ n: sql<number>`coalesce(max(seq), 0)::int` })
+          .from(ctx.schema.serviceRequestMessages)
+          .where(eq(ctx.schema.serviceRequestMessages.requestId, ctx.parents.serviceRequestId));
+        const [message] = await tx
+          .insert(ctx.schema.serviceRequestMessages)
+          .values({
+            requestId: ctx.parents.serviceRequestId,
+            seq: last!.n + 1,
+            authorId: ctx.adminId,
+            origin: 'chat',
+            body: 'Файл к реплике',
+            createdAt: new Date(),
+          })
+          .returning({ id: ctx.schema.serviceRequestMessages.id });
+        await tx
+          .insert(ctx.schema.serviceRequestMessageAddressees)
+          .values({ messageId: message!.id, side: 'all', userId: null });
+        await tx
+          .insert(ctx.schema.serviceRequestMessageFiles)
+          .values({ messageId: message!.id, fileId, ordinal: 1, audience: 'all' });
+      });
+    },
+  },
+  {
     table: 'vehicle_reading_files',
     link: async (fileId) => {
       await ctx.db

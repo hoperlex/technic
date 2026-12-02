@@ -183,6 +183,8 @@ import {
   serviceRequestExecutors,
   serviceRequestFiles,
   serviceRequestItems,
+  serviceRequestMessageFiles,
+  serviceRequestMessages,
   serviceRequestPastExecutors,
   serviceRequests,
   serviceRequestStatusHistory,
@@ -304,8 +306,10 @@ import {
   serviceHasClosingDocumentSql,
 } from '../services/service-estimate-revision';
 import {
+  chatAttachmentReaderFor,
   chatSummaryByRequest,
   chatUnreadCount,
+  executorIdsOf,
   markAllChatRead,
   markChatRead,
   postChatMessage,
@@ -4404,7 +4408,15 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
       const row = await loadRow(req.params.id);
       assertArchiveVisible(p, row.deletedAt, NOT_FOUND);
       await assertScope(p, row);
-      return readChatPage(p, row.id, req.query);
+      // The attachments of a message are cut for the reader on the server (ADR 0254). The reader is
+      // built by the helper the send route uses, not inline: two builders of "who is reading" would
+      // let the feed and the answer to a send cut the same file differently.
+      return readChatPage(
+        p,
+        row.id,
+        req.query,
+        chatAttachmentReaderFor(p, row, await executorIdsOf(db, row.id)),
+      );
     },
   );
 
@@ -10007,8 +10019,19 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
         .from(serviceRequestFiles)
         .innerJoin(files, eq(serviceRequestFiles.fileId, files.id))
         .where(eq(serviceRequestFiles.requestId, row.id));
+      // The files of the discussion go with the request as well (ADR 0254): their links vanish by
+      // the cascade from the messages, and a file left behind would wait for the orphan sweep.
+      const chatLinked = await tx
+        .select({ id: files.id, objectKey: files.objectKey })
+        .from(serviceRequestMessageFiles)
+        .innerJoin(
+          serviceRequestMessages,
+          eq(serviceRequestMessageFiles.messageId, serviceRequestMessages.id),
+        )
+        .innerJoin(files, eq(serviceRequestMessageFiles.fileId, files.id))
+        .where(eq(serviceRequestMessages.requestId, row.id));
       await tx.delete(serviceRequests).where(eq(serviceRequests.id, row.id));
-      await hardDeleteFiles(tx, linked);
+      await hardDeleteFiles(tx, [...linked, ...chatLinked]);
     },
     notFound: NOT_FOUND,
     stillLive: 'Заявка не в архиве — сначала удалите её',

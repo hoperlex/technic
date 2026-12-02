@@ -11,7 +11,12 @@ import { apiError, json, mockHttp, type HttpMock, type RouteMap } from './http';
 import { renderWithUser } from './render';
 import { authUser } from './factories/auth';
 import { emptyList, list } from './factories/common';
-import { serviceOperator, serviceRequest } from './factories/service';
+import {
+  SERVICE_COUNTERPARTY,
+  serviceExecutor,
+  serviceOperator,
+  serviceRequest,
+} from './factories/service';
 import { objectDto } from './factories/waste';
 import { openSelectOptions } from './antd';
 import { RequestsTab } from '../src/pages/service/RequestsTab';
@@ -69,6 +74,8 @@ function chatMessage(over: Partial<ServiceChatMessageDto> = {}): ServiceChatMess
     body: 'ждём запчасть от поставщика',
     createdAt: '2026-08-27T10:00:00.000Z',
     addressees: { sides: ['all'], users: [] },
+    attachments: [],
+    hiddenAttachments: 0,
     ...over,
   };
 }
@@ -111,12 +118,16 @@ async function openChatFromRow(): Promise<void> {
 }
 
 /** Окно обсуждения: заголовок один на весь файл, и по нему же ищется его содержимое. */
-function chatWindow() {
+function chatWrap(): HTMLElement {
   const wrap = [...document.querySelectorAll<HTMLElement>('.ant-modal-wrap')]
     .filter((el) => el.style.display !== 'none')
     .find((el) => el.querySelector('.ant-modal-title')?.textContent === 'Обсуждение СО-14');
   if (!wrap) throw new Error('окна обсуждения на экране нет');
-  return within(wrap);
+  return wrap;
+}
+
+function chatWindow() {
+  return within(chatWrap());
 }
 
 describe('лента обсуждения', () => {
@@ -461,6 +472,8 @@ describe('отправка реплики', () => {
     expect(sent.mock.calls[0]![0]).toEqual({
       body: 'мастер выедет 3-го',
       addressees: { sides: ['all'], users: [] },
+      // A message of the previous kind carries no files: the field is there, and empty.
+      fileIds: [],
     });
     // Своя реплика показывается сразу: ответ несёт её целиком, ждать следующего опроса незачем.
     expect(chatWindow().getByText('мастер выедет 3-го')).toBeDefined();
@@ -525,6 +538,162 @@ describe('отправка реплики', () => {
         }),
       ).toHaveLength(0),
     );
+  });
+});
+
+describe('вложения реплики (ADR 0254)', () => {
+  const FILE = {
+    id: 'f-1',
+    filename: 'foto-polomki.jpg',
+    contentType: 'image/jpeg',
+    size: 2048,
+    audience: 'all' as const,
+  };
+
+  it('файл прикладывается, заменяет текст и уходит идентификатором', async () => {
+    const sent = vi.fn();
+    renderTab([serviceRequest({ status: 'in_work', chat: chatSummary() })], {
+      [MESSAGES]: () => json(chatPage([chatMessage()])),
+      [READ]: () => json({ readThroughSeq: 1, lastSeq: 1 }),
+      'POST /files/upload-session': () =>
+        json({
+          fileId: 'f-1',
+          uploadUrl: 'https://storage.test/put/f-1',
+          objectKey: 'k',
+          expiresIn: 60,
+        }),
+      'POST /files/f-1/complete': () =>
+        json({
+          id: 'f-1',
+          filename: 'foto-polomki.jpg',
+          contentType: 'image/jpeg',
+          size: 2048,
+          status: 'active',
+          createdAt: '2026-12-02T10:00:00.000Z',
+        }),
+      [SEND]: ({ body }) => {
+        sent(body);
+        return json({
+          message: chatMessage({
+            id: 'm-2',
+            seq: 2,
+            body: 'Файлы: 1',
+            attachments: [FILE],
+          }),
+          lastSeq: 2,
+        });
+      },
+    });
+    await screen.findByText('СО-14');
+    await openChatFromRow();
+    await screen.findByText('ждём запчасть от поставщика');
+
+    const send = chatWindow().getByRole('button', { name: 'Отправить' });
+    // Neither text nor file: nothing to send.
+    expect((send as HTMLButtonElement).disabled).toBe(true);
+
+    const input = chatWrap().querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(['x'], 'foto-polomki.jpg', { type: 'image/jpeg' })] },
+    });
+    await chatWindow().findByText(/foto-polomki\.jpg · /);
+    // The file stands for the text: the button is on without a word.
+    await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
+
+    fireEvent.click(send);
+    await waitFor(() => expect(sent).toHaveBeenCalled());
+    expect(sent.mock.calls[0]![0]).toEqual({
+      body: '',
+      addressees: { sides: ['all'], users: [] },
+      fileIds: ['f-1'],
+    });
+    // The sent message shows its file at once, and the staged chip is gone.
+    expect((await chatWindow().findAllByText('foto-polomki.jpg')).length).toBeGreaterThan(0);
+    expect(chatWindow().queryByText(/foto-polomki\.jpg · /)).toBeNull();
+  });
+
+  it('лента показывает файлы по правилу сервера: свои — ссылкой, чужие — одной строкой', async () => {
+    renderTab([serviceRequest({ status: 'in_work', chat: chatSummary() })], {
+      [MESSAGES]: () =>
+        json(
+          chatPage([
+            chatMessage({ attachments: [FILE] }),
+            chatMessage({
+              id: 'm-2',
+              seq: 2,
+              body: 'письмо от сервиса',
+              attachments: [
+                { ...FILE, id: 'f-2', filename: 'schet-4412.pdf', audience: 'service' },
+              ],
+            }),
+            // What the requester gets: no names at all, a count in words.
+            chatMessage({ id: 'm-3', seq: 3, body: 'акт во вложении', hiddenAttachments: 2 }),
+          ]),
+        ),
+      [READ]: () => json({ readThroughSeq: 3, lastSeq: 3 }),
+    });
+    await screen.findByText('СО-14');
+    await openChatFromRow();
+    await screen.findByText('письмо от сервиса');
+
+    expect(chatWindow().getByText('foto-polomki.jpg')).toBeDefined();
+    expect(chatWindow().getByText('schet-4412.pdf')).toBeDefined();
+    expect(chatWindow().getByText('Только службе (получено по почте):')).toBeDefined();
+    expect(chatWindow().getByText('Вложения доступны службе: 2')).toBeDefined();
+  });
+
+  /** The chat window of a request of the given kind, opened by the given reader. */
+  async function openChatAs(user: AuthUser, kind: ServiceRequestDto['kind']): Promise<void> {
+    renderTab(
+      [
+        serviceRequest({
+          kind,
+          status: 'in_work',
+          service: { ...SERVICE_COUNTERPARTY },
+          chat: chatSummary({ participantSides: ['service'] }),
+        }),
+      ],
+      {
+        [MESSAGES]: () => json(chatPage([chatMessage()])),
+        [READ]: () => json({ readThroughSeq: 1, lastSeq: 1 }),
+      },
+      user,
+    );
+    await screen.findByText('СО-14');
+    await openChatFromRow();
+    await screen.findByText('ждём запчасть от поставщика');
+  }
+
+  it('подрядчику на заявке про расходники скрепки нет — сервер ответил бы 403, портал не предлагает', async () => {
+    // The same pair of contracts the card uses for its tabs: `serviceConsumablesHiddenFrom`.
+    await openChatAs(serviceExecutor(), 'consumable');
+    // He may write; only the picker is gone, and with it the input the picker owns.
+    expect(chatWindow().getByRole('button', { name: 'Отправить' })).toBeDefined();
+    expect(chatWindow().queryByRole('button', { name: /Прикрепить файл/ })).toBeNull();
+    expect(chatWrap().querySelector('input[type="file"]')).toBeNull();
+  });
+
+  it('подрядчику на ремонте скрепка остаётся: правило про расходники, а не про подрядчика', async () => {
+    await openChatAs(serviceExecutor(), 'repair');
+    expect(chatWindow().getByRole('button', { name: /Прикрепить файл/ })).toBeDefined();
+  });
+
+  it('«Ведению» на заявке про расходники скрепка остаётся: сам срез — только для стороны подрядчика', async () => {
+    await openChatAs(OPERATOR, 'consumable');
+    expect(chatWindow().getByRole('button', { name: /Прикрепить файл/ })).toBeDefined();
+  });
+
+  it('файл в карантине называется словами, а не пустой ссылкой', async () => {
+    renderTab([serviceRequest({ status: 'in_work', chat: chatSummary() })], {
+      [MESSAGES]: () =>
+        json(
+          chatPage([chatMessage({ attachments: [{ ...FILE, filename: '', quarantined: true }] })]),
+        ),
+      [READ]: () => json({ readThroughSeq: 1, lastSeq: 1 }),
+    });
+    await screen.findByText('СО-14');
+    await openChatFromRow();
+    expect(await chatWindow().findByText('Файл скрыт по обращению')).toBeDefined();
   });
 });
 

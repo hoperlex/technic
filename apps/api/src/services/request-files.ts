@@ -63,7 +63,18 @@ async function linkedFileIds(tx: Tx, fileIds: string[]): Promise<Set<string>> {
 export async function assertFilesAttachable(
   tx: Tx,
   fileIds: string[],
-  uploaderId: string,
+  /**
+   * The account whose uploads the files must be (`files.uploaded_by`). `null` is the one other
+   * lawful answer: the files have NO portal account behind them (a mail intake stores what a
+   * stranger sent), and then the rule is "uploaded_by IS NULL AND the row was written by THIS
+   * transaction" — the row's own `xmin` against `pg_current_xact_id()`, the idiom of the
+   * schema guards of the discussion. The second half is what keeps an author-less message from
+   * claiming a stranger's orphan: without it any older file with no uploader, a leftover of
+   * another path, would satisfy "no uploader" and could be attached by whoever knows its id. The
+   * limit of the idiom is theirs too: the file rows must be inserted at the TOP level of the
+   * transaction, not inside a savepoint (a subtransaction's rows carry its own id).
+   */
+  uploaderId: string | null,
   options: {
     requireActive?: boolean;
     /**
@@ -89,7 +100,13 @@ export async function assertFilesAttachable(
     })
     .from(files)
     .where(
-      and(inArray(files.id, fileIds), eq(files.uploadedBy, uploaderId), isNull(files.deletedAt)),
+      and(
+        inArray(files.id, fileIds),
+        uploaderId === null
+          ? and(isNull(files.uploadedBy), sql`${files}.xmin = pg_current_xact_id()::xid`)
+          : eq(files.uploadedBy, uploaderId),
+        isNull(files.deletedAt),
+      ),
     )
     .for('update');
   if (rows.length !== fileIds.length) {

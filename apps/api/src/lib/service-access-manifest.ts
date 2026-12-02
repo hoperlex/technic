@@ -295,6 +295,13 @@ export const SERVICE_ACCESS_MANIFEST = {
   // (автор заявки, область заказчика, назначенный подрядчик, поимённый исполнитель), а это не
   // сторона цикла: писать вправе каждая из них, и закрыт разговор только наблюдателю. Единственное
   // место модуля, где сторона считается внутри транзакции, под блокировкой, — эталон для Р4.
+  //
+  // FILES (ADR 0254, decision 4). A message may carry `fileIds`, and the right to attach is the
+  // right to write — `canWriteChat`, not `serviceRequests.files`. One more refusal sits behind the
+  // `state` below and is not a manifest state: the contractor's side on a `consumable` request
+  // (`serviceConsumablesHiddenFrom`) gets 403 for a message WITH files, because he could not open
+  // the file he sent (Р7); a text-only message from him goes through. The portal hides the paperclip
+  // for the same pair, so the refusal is the server's own answer to a direct call.
   'POST /api/v1/service-requests/:id/messages': {
     scope: 'visibility',
     side: 'any',

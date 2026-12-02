@@ -1082,6 +1082,23 @@ return !linkage.linkedAnywhere && !!uploadedBy && uploadedBy === p.id;
   stay closed; for the lessor only the versions of the current deal of his rental «В работе».
 - Отдельного права на скачивание в модели нет: видит заявку — видит и её вложения. Наблюдателю,
   соответственно, доступны и вложения, и суммы в карточке.
+- **Office equipment, files of the discussion (ADR 0254)** — a door of their own, beside the
+  request's documents and under a different rule. Who opens a file is three conditions, asked in the
+  one SQL of the download (`visibleChat`, with `serviceChatAudienceWhere`) and by one contract
+  function in the feed, the history and the letters (`isChatAttachmentVisible`); who attaches one is
+  the fourth line:
+  - the **request is visible** to the reader — the call the list uses (`serviceRequestVisibilityWhere`),
+    the archive opening to `archive.read` exactly as for documents; a reader who does not see the
+    request does not reach its files by a known id;
+  - the **audience of the message** cuts the file: `all` (a portal upload) is open to every reader of
+    the discussion, `service` (a file that came by mail) only to the finance audience — «Ведение», IT,
+    an assigned contractor, a named executor — never to the requester audience, who is told only
+    how many files are hidden;
+  - the **consumables rule (Р7)**: the contractor's side on a `consumable` request sees no file of the
+    discussion at all, whatever its audience, and cannot attach one (403 on `POST …/:id/messages`
+    with `fileIds`);
+  - the **right to attach** is the right to write (`canWriteChat`), not `serviceRequests.files`; the
+    document-kind policy of the request is not consulted. A refusal on download is the usual `404`.
 - **У вложений парка условие одно — связь, потому что области у их модулей нет.** Скан акта ТО
   открывает `vehicleMaintenance.read`, фотографию приборной панели — `vehicleReadings.read`, и это
   разные ветки, а не одна ([ADR 0110](adr/0110-readings-intake-stats-maintenance.md)): на первой

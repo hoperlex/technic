@@ -43,6 +43,8 @@ import {
   requestFiles,
   serviceRequestExecutors,
   serviceRequestFiles,
+  serviceRequestMessageFiles,
+  serviceRequestMessages,
   serviceRequests,
   vehicleMaintenanceFiles,
   vehicleReadingFiles,
@@ -220,6 +222,18 @@ export interface FileLinkage {
   /** Файл связан с видимой пользователю заявкой на обслуживание оргтехники (ADR 0084). */
   visibleService: boolean;
   /**
+   * The file is an attachment of a DISCUSSION MESSAGE of a service request visible to the principal
+   * (ADR 0254). A branch of its own, not a kind of `service_request_files`: the file lives by the
+   * message's audience and not by a document kind, and the document-kind policy of the request
+   * (`SERVICE_FILE_KIND_POLICY`) knows nothing about the discussion.
+   *
+   * The condition is the request's visibility (scope, archive for a holder of `archive.read`), the
+   * consumables cut of the contractor's side (Р7), and the message audience: a file the message
+   * fixed as `service` is not the requester audience's. All three are in the SQL of the branch
+   * (`serviceChatFileWhere`), the answer is the SQL twin of `isChatAttachmentVisible`.
+   */
+  visibleChat: boolean;
+  /**
    * Файл подшит к путевому листу (миграция 0087). Своей области у журнала листов нет — его
    * закрывает одно право `waybills.read`, — поэтому «видим» здесь означает ровно «связь нашлась»,
    * а не «лист попал в область». Аннулированный лист вложения не теряет: испорченный бланк
@@ -320,6 +334,7 @@ export function decideFileAccess(
   if (linkage.visibleWaste && can(p, 'wasteRequests.read')) return true;
   if (linkage.visibleVehicle && can(p, 'vehicleRequests.read')) return true;
   if (linkage.visibleService && can(p, 'serviceRequests.read')) return true;
+  if (linkage.visibleChat && can(p, 'serviceRequests.read')) return true;
   if (linkage.visibleWaybill && can(p, 'waybills.read')) return true;
   if (linkage.visibleMech && can(p, 'mechRequests.read')) return true;
   if (linkage.visibleMechLessorReceipt && can(p, 'mechRequests.read')) return true;
@@ -476,6 +491,25 @@ function serviceNomenclatureWhere(p: Principal): SQL | undefined {
   return serviceConsumablesHiddenFrom({ kind: 'consumable' }, p)
     ? ne(serviceRequests.kind, 'consumable')
     : undefined;
+}
+
+/**
+ * The audience cut of a chat attachment, as SQL over `service_request_message_files` joined to its
+ * request: `all` for every reader, `service` for the finance audience only. The SQL twin of
+ * `isChatAttachmentVisible` (the consumables half of that function is `serviceNomenclatureWhere`,
+ * asked beside it).
+ *
+ * The rule is not rewritten: the audience of the reader is `serviceFinanceAudienceWhere`, the same
+ * three answers the document kinds use (`finance` right, assigned counterparty, named executor), and
+ * a copy of them here would drift from the card silently — as a file visible in the feed that does
+ * not download, or one hidden in the feed that does. A db test runs the contract function against
+ * the real link for every reader and both audiences.
+ */
+function serviceChatAudienceWhere(p: Principal): SQL | undefined {
+  const finance = serviceFinanceAudienceWhere(p);
+  if (finance === 'always') return undefined;
+  const open = eq(serviceRequestMessageFiles.audience, 'all');
+  return finance === 'never' ? open : or(open, finance)!;
 }
 
 /**
@@ -658,8 +692,40 @@ async function canAccessFile(
     visibleService = service.length > 0;
   }
 
+  let visibleChat = false;
+  if (!visibleWaste && !visibleVehicle && !visibleService && canReadService) {
+    // A file attached to a discussion message (ADR 0254). The request
+    // is visible by the SAME call the list and the card ask (`serviceRequestVisibilityWhere`), the
+    // archive opens to a holder of `archive.read` exactly as it does for the documents above, and
+    // the contractor's side never opens a file of a consumables request (Р7: the discussion is the
+    // same nomenclature by another door). The audience of the message is the last condition of the
+    // same query: the question is «is there a VISIBLE link», not «is the first found link visible».
+    //
+    // Deliberately NOT a document kind: the chat's files do not enter `serviceFileKindWhere`, and
+    // the kind policy of the request's documents is not consulted here.
+    const chat = await db
+      .select({ id: serviceRequests.id })
+      .from(serviceRequestMessageFiles)
+      .innerJoin(
+        serviceRequestMessages,
+        eq(serviceRequestMessageFiles.messageId, serviceRequestMessages.id),
+      )
+      .innerJoin(serviceRequests, eq(serviceRequestMessages.requestId, serviceRequests.id))
+      .where(
+        and(
+          eq(serviceRequestMessageFiles.fileId, fileId),
+          can(p, 'archive.read') ? undefined : isNull(serviceRequests.deletedAt),
+          serviceRequestVisibilityWhere(p),
+          serviceChatAudienceWhere(p),
+          serviceNomenclatureWhere(p),
+        ),
+      )
+      .limit(1);
+    visibleChat = chat.length > 0;
+  }
+
   let visibleWaybill = false;
-  if (!visibleWaste && !visibleVehicle && !visibleService && canReadWaybills) {
+  if (!visibleWaste && !visibleVehicle && !visibleService && !visibleChat && canReadWaybills) {
     // Скан, подшитый к бланку строгой отчётности (миграция 0087): оборот, заполненный заказчиком,
     // отметки, акт.
     //
@@ -681,7 +747,8 @@ async function canAccessFile(
 
   // Механизация идёт за уже перебранными модулями заявок, а её признак — тем же приёмом, что ниже
   // у парка: цепочка отрицаний, свёрнутая в имя, вместо ещё одного слагаемого в каждом условии.
-  const foundBeforeMech = visibleWaste || visibleVehicle || visibleService || visibleWaybill;
+  const foundBeforeMech =
+    visibleWaste || visibleVehicle || visibleService || visibleChat || visibleWaybill;
 
   let visibleMech = false;
   if (!foundBeforeMech && can(p, 'mechRequests.read') && !isMechLessorSubject(p)) {
@@ -798,6 +865,7 @@ async function canAccessFile(
     visibleWaste,
     visibleVehicle,
     visibleService,
+    visibleChat,
     visibleWaybill,
     visibleMech,
     visibleMechLessorReceipt,

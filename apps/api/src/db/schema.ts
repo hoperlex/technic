@@ -4653,6 +4653,53 @@ export const serviceRequestMessageAddressees = pgTable(
 );
 
 /**
+ * Files attached to a discussion message (ADR 0254, ADR 0141 amended: a message may carry files).
+ *
+ * The link table follows the addressees' guards, enforced by the schema and not by the route: no
+ * update, no stand-alone delete (only the cascade from deleting the request for good), a file joins
+ * a message only in the transaction that created it (the same `xmin` check — so the message must be
+ * inserted at the top level of the transaction, no savepoint around it) and at most ten per message.
+ * The file row is `restrict`: a file held by a message is never deleted from underneath it.
+ *
+ * `audience` is the MESSAGE'S property, fixed at write time: `all` — a portal upload, every reader of
+ * the discussion; `service` — a file that came by mail, readers of the finance audience only
+ * (`isChatAttachmentVisible` in the contracts). The same function decides the DTO and the direct
+ * download link, so a file hidden in the feed cannot be fetched by its id.
+ */
+export const serviceRequestMessageFiles = pgTable(
+  'service_request_message_files',
+  {
+    messageId: uuid('message_id')
+      .notNull()
+      .references(() => serviceRequestMessages.id, { onDelete: 'cascade' }),
+    fileId: uuid('file_id')
+      .notNull()
+      .references(() => files.id, { onDelete: 'restrict' }),
+    /** Display order inside the message: the order the sender attached them. */
+    ordinal: integer('ordinal').notNull(),
+    audience: text('audience').$type<'all' | 'service'>().notNull().default('all'),
+    createdAt: createdAt(),
+  },
+  (t) => ({
+    pk: primaryKey({
+      name: 'service_request_message_files_pkey',
+      columns: [t.messageId, t.fileId],
+    }),
+    audienceCheck: check(
+      'service_request_message_files_audience_check',
+      sql`${t.audience} IN ('all','service')`,
+    ),
+    ordinalCheck: check('service_request_message_files_ordinal_check', sql`${t.ordinal} > 0`),
+    // A file belongs to at most one message; the lookup behind the download decision.
+    fileUnique: uniqueIndex('service_request_message_files_file_unique').on(t.fileId),
+    ordinalUnique: uniqueIndex('service_request_message_files_ordinal_unique').on(
+      t.messageId,
+      t.ordinal,
+    ),
+  }),
+);
+
+/**
  * Докуда человек дочитал ленту заявки (миграция 0216).
  *
  * КУРСОР, А НЕ ОТМЕТКА ВРЕМЕНИ (§3.4), и это не вкус. `readAt = now()` теряет реплику двумя
@@ -10011,6 +10058,7 @@ export type ServiceRequestStatusHistoryRow = typeof serviceRequestStatusHistory.
 export type ServiceRequestMessageRow = typeof serviceRequestMessages.$inferSelect;
 export type ServiceRequestMessageAddresseeRow = typeof serviceRequestMessageAddressees.$inferSelect;
 export type ServiceRequestMessageReadRow = typeof serviceRequestMessageReads.$inferSelect;
+export type ServiceRequestMessageFileRow = typeof serviceRequestMessageFiles.$inferSelect;
 export type ObjectOperatorRow = typeof constructionObjectOperators.$inferSelect;
 export type PersonRow = typeof persons.$inferSelect;
 export type PersonEmploymentRow = typeof personEmployments.$inferSelect;

@@ -8,9 +8,11 @@ import {
   SERVICE_REQUEST_NO_EQUIPMENT,
   serviceFileKindLabels,
   serviceRequestStatusLabels,
+  splitChatAttachments,
   type ChatMailTarget,
   type ModuleMailEvent,
   type ModuleMailOutcome,
+  type ServiceChatFileAudience,
   type ServiceMailTargets,
   type ServiceFileKind,
   type ServiceRequestCurrentPlaceDto,
@@ -1131,6 +1133,58 @@ export function assigneesOf(data: ServiceLetterData): string {
 }
 
 /**
+ * The message of a chat letter. Files travel as NAMES with their audience, never as attachments
+ * (ADR 0254, «Files in letters»): a letter is mail, and a file that mail delivered must not go back
+ * out by mail to readers who may not open it. Each letter decides per recipient what it may show
+ * (`chatLetterFileLines`).
+ */
+export interface ServiceLetterMessage {
+  authorName: string;
+  addressees: string;
+  body: string;
+  files?: { name: string; audience: ServiceChatFileAudience }[];
+  /**
+   * The request is a consumables one and the contractor's side is cut off from its nomenclature
+   * (`serviceConsumablesHiddenFromContractors`, Р7): his letter says nothing about the files, not
+   * even their number. The message text stays — the same text is in his feed.
+   */
+  contractorBlind?: boolean;
+}
+
+/**
+ * The file lines of a chat letter for ONE audience: names for the readers who may open the files,
+ * and for the requester a count of the ones that are «доступны службе». The rule is not repeated
+ * here: it is `splitChatAttachments`, the function behind the feed, the history and the download.
+ *
+ * `copy` gets nothing — it does not get the message either (`description` is closed to it). The
+ * line says where to find the files: the portal for those who have it, a reply to the letter for the
+ * contractor, who has no account and writes to the service by mail.
+ */
+export function chatLetterFileLines(
+  message: ServiceLetterMessage,
+  audience: ServiceMailAudience,
+): string[] {
+  const files = message.files ?? [];
+  if (files.length === 0 || audience === 'copy') return [];
+  const contractor = audience === 'contractor' || audience === 'contractor_withdrawn';
+  const { visible, hidden } = splitChatAttachments(files, {
+    audience: audience === 'requester' ? 'requester' : 'finance',
+    consumablesHidden: contractor && message.contractorBlind === true,
+  });
+  const lines: string[] = [];
+  if (visible.length > 0) {
+    const names = visible.map((file) => file.name).filter((name) => name !== '');
+    lines.push(
+      `Вложения: ${names.length > 0 ? names.join(', ') : visible.length} ${
+        contractor ? '(запросите их ответом на письмо)' : '(см. в портале)'
+      }`,
+    );
+  }
+  if (hidden > 0) lines.push(`Вложения, доступные службе: ${hidden}`);
+  return lines;
+}
+
+/**
  * Контекст факта: то, чего в строке заявки уже нет к моменту письма.
  *
  * Прежний статус после перехода не прочитать ниоткуда, кроме истории, а письмо о переходе без «было»
@@ -1146,7 +1200,7 @@ export interface ServiceLetterExtra {
    * Реплика целиком: у подрядчика без учётки письмо — единственный носитель, и «вам написали» без
    * текста заставило бы его звонить, чтобы узнать что.
    */
-  message?: { authorName: string; addressees: string; body: string };
+  message?: ServiceLetterMessage;
   /**
    * The status the request entered. Production letters are built after the transition, so it
    * equals `data.status`; it travels explicitly because the requester letter's wording depends on
@@ -1402,7 +1456,11 @@ function buildServiceLetter(
     ...(fields.description && extra?.comment ? [`Причина: ${extra.comment}`] : []),
     // Автор и адресаты реплики — те же данные переписки, что и её текст: копии их не показываем.
     ...(fields.description && extra?.message
-      ? [`Написал: ${extra.message.authorName}`, `Кому: ${extra.message.addressees}`]
+      ? [
+          `Написал: ${extra.message.authorName}`,
+          `Кому: ${extra.message.addressees}`,
+          ...chatLetterFileLines(extra.message, audience),
+        ]
       : []),
     /**
      * Документы: вид и имена файлов — только тем, кому разрешены вложения. Копия видит сам факт

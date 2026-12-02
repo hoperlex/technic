@@ -7,14 +7,18 @@ import {
   canWriteChat,
   chatMailNotice,
   chatMailTargets,
+  isChatAttachmentVisible,
   isServiceRequestClosed,
   markServiceChatReadSchema,
   MODULE_GRANTS,
   participantSidesOf,
   profilesWith,
+  SERVICE_CHAT_FILE_AUDIENCES,
+  SERVICE_CHAT_MAX_FILES,
   SERVICE_CHAT_SIDES,
   SERVICE_REQUEST_STATUSES,
   sendServiceChatMessageSchema,
+  splitChatAttachments,
   type ServiceChatFacts,
   serviceChatPageQuerySchema,
   type ServiceChatSide,
@@ -434,5 +438,82 @@ describe('Письмо по реплике: цели и подпись под «
     expect(chatMailNotice(all, reader({ mailEnabled: false, requesterMailEnabled: false }))).toBe(
       'Письма по этому сообщению сейчас не отправляются — его увидят только в портале.',
     );
+  });
+});
+
+describe('Вложения реплики (ADR 0254)', () => {
+  const FILE = '5f0c5b5e-7f55-4b0e-9a55-0a6a8a3b7e11';
+  const FILE_2 = '8b6d1d58-6a0c-4a43-8d3f-3c1c2f0f4b22';
+  const base = { addressees: { sides: ['all'] } };
+
+  it('текст по-прежнему обязателен, пока нет файлов; с файлом реплика без текста допустима', () => {
+    expect(sendServiceChatMessageSchema.safeParse({ ...base, body: '' }).success).toBe(false);
+    expect(sendServiceChatMessageSchema.safeParse({ ...base }).success).toBe(false);
+    const fileOnly = sendServiceChatMessageSchema.parse({ ...base, fileIds: [FILE] });
+    expect(fileOnly.body).toBe('');
+    expect(fileOnly.fileIds).toEqual([FILE]);
+  });
+
+  it('тело предыдущего выпуска (без fileIds) остаётся допустимым и получает пустой список', () => {
+    const parsed = sendServiceChatMessageSchema.parse({ ...base, body: 'Ждём запчасть' });
+    expect(parsed.fileIds).toEqual([]);
+  });
+
+  it('файлов не больше предела, дубли и не-uuid отбиваются', () => {
+    const many = Array.from(
+      { length: SERVICE_CHAT_MAX_FILES + 1 },
+      (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    );
+    expect(sendServiceChatMessageSchema.safeParse({ ...base, fileIds: many }).success).toBe(false);
+    expect(
+      sendServiceChatMessageSchema.safeParse({
+        ...base,
+        fileIds: many.slice(0, SERVICE_CHAT_MAX_FILES),
+      }).success,
+    ).toBe(true);
+    expect(sendServiceChatMessageSchema.safeParse({ ...base, fileIds: [FILE, FILE] }).success).toBe(
+      false,
+    );
+    expect(sendServiceChatMessageSchema.safeParse({ ...base, fileIds: ['x'] }).success).toBe(false);
+    expect(
+      sendServiceChatMessageSchema.safeParse({ ...base, body: 'a', fileIds: [FILE, FILE_2] })
+        .success,
+    ).toBe(true);
+  });
+
+  /**
+   * The rule behind the feed, the history, the letters and the download, over every reader it can
+   * meet: the cut is by the audience of the request and by the consumables cut, nothing else.
+   */
+  it('видимость файла: заявитель не видит файл службы, финансовая аудитория видит оба, подрядчик на расходниках — никакой', () => {
+    for (const audience of SERVICE_CHAT_FILE_AUDIENCES) {
+      const consumables = { audience: 'finance', consumablesHidden: true } as const;
+      expect(isChatAttachmentVisible(audience, consumables), `consumables ${audience}`).toBe(false);
+      const finance = { audience: 'finance', consumablesHidden: false } as const;
+      expect(isChatAttachmentVisible(audience, finance), `finance ${audience}`).toBe(true);
+    }
+    const requester = { audience: 'requester', consumablesHidden: false } as const;
+    expect(isChatAttachmentVisible('all', requester)).toBe(true);
+    expect(isChatAttachmentVisible('service', requester)).toBe(false);
+  });
+
+  it('разбиение: заявитель узнаёт, сколько файлов скрыто, подрядчик на расходниках — нет', () => {
+    const files = [
+      { id: 'a', audience: 'all' as const },
+      { id: 'b', audience: 'service' as const },
+      { id: 'c', audience: 'service' as const },
+    ];
+    const asRequester = splitChatAttachments(files, {
+      audience: 'requester',
+      consumablesHidden: false,
+    });
+    expect(asRequester.visible.map((f) => f.id)).toEqual(['a']);
+    expect(asRequester.hidden).toBe(2);
+    const asOffice = splitChatAttachments(files, { audience: 'finance', consumablesHidden: false });
+    expect(asOffice.visible.map((f) => f.id)).toEqual(['a', 'b', 'c']);
+    expect(asOffice.hidden).toBe(0);
+    // His side is cut off from the nomenclature: the count would tell the service about its own file.
+    const blind = splitChatAttachments(files, { audience: 'finance', consumablesHidden: true });
+    expect(blind).toEqual({ visible: [], hidden: 0 });
   });
 });

@@ -1822,6 +1822,53 @@ describe.skipIf(!DB_URL)('письма службе по заявке (жива�
     expect(letters.every((l) => !l.body_text.includes('Внутренняя пометка'))).toBe(true);
   });
   /**
+   * A message with a file goes by mail as NAMES and a pointer, never as an attachment (ADR 0254): the
+   * contractor without an account is told to ask for the file by reply, the office to open the portal.
+   * The path is the real one — the route, the lock, the planner and the bodies — and the letter is the
+   * stored row, not a builder call.
+   */
+  it('реплика с файлом называет его в письме и не прикладывает', async () => {
+    const { request } = await createRequest(
+      await ctx.newEquipment('chat-file'),
+      'Не тянет из лотка',
+    );
+    const assigned = await inject(
+      'PUT',
+      `/api/v1/service-requests/${request.id}/executors`,
+      ctx.admin,
+      { userIds: [], serviceCounterpartyId: ctx.serviceCounterpartyId, version: request.version },
+    );
+    expect(assigned.statusCode, assigned.body).toBe(200);
+    const file = await ctx.db.execute<{ id: string }>(sql`
+      INSERT INTO files (bucket, object_key, filename, content_type, size, status, uploaded_by)
+      VALUES ('test', ${`oe/${RUN}/${randomUUID()}`}, 'foto-roliks.jpg', 'image/jpeg', 2048,
+              'active', ${ctx.people.admin.id})
+      RETURNING id`);
+
+    await withEvent('service_request_comment', async () => {
+      const sent = await inject(
+        'POST',
+        `/api/v1/service-requests/${request.id}/messages`,
+        ctx.admin,
+        {
+          body: 'Вот что с роликом',
+          addressees: { sides: ['operator', 'service'] },
+          fileIds: [file.rows[0]!.id],
+        },
+      );
+      expect(sent.statusCode, sent.body).toBe(200);
+    });
+
+    const letters = (await mailsOf(request.id)).filter((l) => l.kind === 'service_request_comment');
+    const toContractor = letters.find((l) => l.to_email === CONTRACTOR_MAILBOX)!;
+    expect(toContractor.body_text).toContain(
+      'Вложения: foto-roliks.jpg (запросите их ответом на письмо)',
+    );
+    // The office reads in the portal: its body points there, not at a reply.
+    const toOffice = letters.find((l) => l.to_email === SERVICE_MAILBOX)!;
+    expect(toOffice.body_text).toContain('Вложения: foto-roliks.jpg (см. в портале)');
+  });
+  /**
    * Потолок частоты (§5.11): активная заявка не должна превращать почту подрядчика в поток. Но и
    * тишина не годится — сверх потолка уходит ОДНА сводка на окно, а не молчание: адресат обязан
    * узнать, что письма по шагам прекратились, и куда идти за подробностями.
