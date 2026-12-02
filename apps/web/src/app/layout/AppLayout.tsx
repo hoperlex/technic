@@ -87,15 +87,23 @@ export function AppLayout() {
 
   const waitingServiceCount = useServiceWaitingCount();
   const unreadChatCount = useServiceChatUnreadCount();
-  /**
-   * Бейдж ведёт не в раздел, а в саму очередь «Требуют решения» — тот же пресет списка, что и
-   * кнопка на вкладке заявок. Обработчик гасит всплытие: нажатие мимо бейджа остаётся нажатием на
-   * пункт меню и открывает раздел целиком. Ставится он только на зажжённый бейдж — у погасшего
-   * иконка обязана вести туда же, куда весь пункт.
+  /*
+   * The badge leads into the «Требуют решения» queue, not into the section at large. On the desktop
+   * the link carries `waitingOnMe=true`, which `useServiceQueue` reads once on arrival: it switches
+   * the list to the same preset as the queue switch on the tab and then drops the parameter from the
+   * address. On the phone the list has no queues and no «Ждут меня» filter (customer remark 6,
+   * ADR 0252), so the link names no queue and opens the whole list: one that named a queue the screen
+   * cannot show would land on a list narrowed by a filter nobody can see or clear. The handler stops
+   * the click from bubbling: a press beside the badge stays a press on the menu item and opens the
+   * section whole. It is set only on a lit badge — an unlit icon must lead where the whole item does.
    */
   const openWaitingQueue = (e: MouseEvent) => {
     e.stopPropagation();
-    navigate('/office-equipment?tab=requests&waitingOnMe=true');
+    navigate(
+      isMobile
+        ? '/office-equipment?tab=requests'
+        : '/office-equipment?tab=requests&waitingOnMe=true',
+    );
   };
 
   const waitingBadge =

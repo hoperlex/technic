@@ -10,6 +10,7 @@ import {
   eq,
   exists,
   gte,
+  ilike,
   inArray,
   isNotNull,
   isNull,
@@ -3439,6 +3440,112 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
   }
 
   /**
+   * The status filter of the list: a set of statuses where «Назначена» and «Новая» are the two
+   * halves of the stored `new` (ADR 0252, customer remark 1).
+   *
+   * `assigned` → `new` that HAS executors, `new` → `new` that has none — the SQL twin of
+   * `serviceRequestDisplayStatus`, built from the same `hasExecutorsHere` the work queues use, so the
+   * word on the tag and the word in the filter cannot disagree. Asking for both is just `new`: the
+   * two conditions are complementary, and writing the disjunction would only make the planner read
+   * the executor table for nothing.
+   *
+   * The stored `assigned` value is dead (`service_requests_dead_status_check`), so mapping it to the
+   * derived meaning cannot shadow a real row. The other retired values are passed through as plain
+   * column values and answer with an empty page, exactly as before the filter took a set.
+   *
+   * Every condition here is self-contained: the count query and `markAllChatRead` reuse `listWhere`
+   * and join nothing but `office_equipment`.
+   */
+  function statusFilterWhere(asked: readonly ServiceRequestStatus[]): SQL | undefined {
+    const wantsNew = asked.includes('new');
+    const wantsAssigned = asked.includes('assigned');
+    const stored = asked.filter((s) => s !== 'new' && s !== 'assigned');
+    const derived =
+      wantsNew && wantsAssigned
+        ? eq(serviceRequests.status, 'new')
+        : wantsNew
+          ? and(eq(serviceRequests.status, 'new'), notAssigned())
+          : wantsAssigned
+            ? and(eq(serviceRequests.status, 'new'), hasExecutorsHere())
+            : undefined;
+    return or(stored.length > 0 ? inArray(serviceRequests.status, stored) : undefined, derived);
+  }
+
+  /**
+   * One free-text box over everything a person recognises a request by (ADR 0252, customer remark 1):
+   * the request number, the unit (model, both numbers), the requester, the author, the named
+   * executors, the service company and the object (code and name).
+   *
+   * NUMBER AND TEXT ARE A DISJUNCTION, NOT A CHOICE. Bare digits used to search the request number
+   * only, so a purely numeric inventory number — the usual kind — was unfindable. Now «1042» finds
+   * request 1042 and every unit whose inventory or serial number contains it; the number comes
+   * first in the reader's eye anyway, as it is the first column.
+   *
+   * EVERY SOURCE OUTSIDE `service_requests` IS ITS OWN `EXISTS`, correlated in the `WHERE`. The page
+   * query joins authors, objects and companies, but the count query of the same page and the
+   * «Отметить все прочитанными» button (`markAllChatRead`) join only the equipment card: a condition
+   * written against a join the others lack would fail them with «missing FROM-clause entry», or
+   * worse, make the count disagree with the page. A correlated subquery in `WHERE` is also the safe
+   * form with the driver (`office-equipment-sql-correlation.test.ts`).
+   *
+   * Named executors are matched by their account names only; a contractor company is matched by the
+   * company name, the same pair the executors column of the list shows.
+   */
+  function searchWhere(term: string): SQL | undefined {
+    const like = `%${term}%`;
+    const num = parseServiceRequestNumberSearch(term);
+    const text = or(
+      searchCondition(term, [
+        serviceRequests.equipmentName,
+        serviceRequests.equipmentSerialNumber,
+        serviceRequests.equipmentInventoryNumber,
+        serviceRequests.responsibleName,
+      ]),
+      exists(
+        db
+          .select({ x: sql`1` })
+          .from(users)
+          .where(and(eq(users.id, serviceRequests.createdBy), ilike(users.fullName, like))),
+      ),
+      exists(
+        db
+          .select({ x: sql`1` })
+          .from(serviceRequestExecutors)
+          .innerJoin(users, eq(users.id, serviceRequestExecutors.userId))
+          .where(
+            and(
+              eq(serviceRequestExecutors.requestId, serviceRequests.id),
+              ilike(users.fullName, like),
+            ),
+          ),
+      ),
+      exists(
+        db
+          .select({ x: sql`1` })
+          .from(counterparties)
+          .where(
+            and(
+              eq(counterparties.id, serviceRequests.serviceCounterpartyId),
+              ilike(counterparties.name, like),
+            ),
+          ),
+      ),
+      exists(
+        db
+          .select({ x: sql`1` })
+          .from(constructionObjects)
+          .where(
+            and(
+              eq(constructionObjects.id, serviceRequests.equipmentObjectId),
+              or(ilike(constructionObjects.code, like), ilike(constructionObjects.name, like)),
+            ),
+          ),
+      ),
+    );
+    return num !== null ? or(eq(serviceRequests.num, num), text) : text;
+  }
+
+  /**
    * Условие отбора списка — своей функцией, потому что читателей у него теперь двое: сам список и
    * кнопка «Отметить все прочитанными» (ADR 0141, §3.4). Кнопка обязана гасить РОВНО то, что человек
    * видит на экране; собери она свой отбор — однажды съела бы заявку, которой в списке не было, и
@@ -3463,11 +3570,10 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
     // читается подзапросом на каждую строку: у заявки без ревизий перечень остаётся сегодняшним,
     // поэтому очередь ведёт себя ровно как до волны.
     const hasClosingDocument = serviceHasClosingDocumentSql(serviceRequests.id);
-    const searchNum = q.search ? parseServiceRequestNumberSearch(q.search) : null;
     const where = and(
       archiveWhere(p, q.archive, serviceRequests.deletedAt),
       visibility(p),
-      q.status ? eq(serviceRequests.status, q.status) : undefined,
+      q.status ? statusFilterWhere(q.status) : undefined,
       q.objectId ? eq(serviceRequests.equipmentObjectId, q.objectId) : undefined,
       // Отдел спрашивают одним фильтром, а отвечают им две колонки: заявку ведёт и тот, кто её
       // подал, и отдел, за которым числится техника.
@@ -3592,15 +3698,8 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
       q.createdTo
         ? lte(serviceRequests.createdAt, new Date(`${q.createdTo}T23:59:59Z`))
         : undefined,
-      // Ищут либо по номеру заявки («СО-14» и «14» — одно и то же), либо по тому, как технику
-      // называют: бухгалтерия по инвентарному номеру, сервис по серийному, остальные по модели.
-      searchNum !== null
-        ? eq(serviceRequests.num, searchNum)
-        : searchCondition(q.search, [
-            serviceRequests.equipmentName,
-            serviceRequests.equipmentSerialNumber,
-            serviceRequests.equipmentInventoryNumber,
-          ]),
+      // One box for the number («СО-14» and «14» are the same), the unit, the people and the place.
+      q.search ? searchWhere(q.search) : undefined,
     );
     return where;
   }
@@ -3648,6 +3747,10 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
 
     const sortColumns = {
       num: serviceRequests.num,
+      // The STORED status, in the database's enum order — not the word the portal shows. «Назначена»
+      // is derived (`serviceRequestDisplayStatus`), so assigned and unassigned `new` requests sort
+      // as one group. Sorting by the derived word would put the executor lookup into the `ORDER BY`
+      // of every page for a gain the customer did not ask for; ADR 0252 records the choice.
       status: serviceRequests.status,
       equipment: serviceRequests.equipmentName,
       object: constructionObjects.name,

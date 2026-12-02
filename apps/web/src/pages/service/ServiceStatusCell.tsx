@@ -7,7 +7,11 @@ import {
   type AuthUser,
   type ServiceRequestDto,
 } from '@technic/contracts';
-import { ServiceStatusTag, serviceStatusLine } from '@entities/service-request';
+import {
+  ServiceStatusTag,
+  serviceRequestDisplayStatusOf,
+  serviceStatusLine,
+} from '@entities/service-request';
 import { actionMenuItems, ActionSheet } from '@shared/ui';
 import { useIsMobile } from '@shared/lib';
 import { serviceStatusChoices, type ServiceMenuItem } from './serviceStatusChoices';
@@ -65,7 +69,7 @@ export function ServiceStatusCell({
 
   const tag = (
     <ServiceStatusTag
-      status={request.status}
+      request={request}
       statusChangedAt={showAge ? request.statusChangedAt : undefined}
     />
   );
@@ -79,9 +83,10 @@ export function ServiceStatusCell({
    */
   const chevron = pending ? <LoadingOutlined style={CHEVRON} /> : <DownOutlined style={CHEVRON} />;
 
-  // Подпись называет и действие, и текущее состояние: «Изменить статус» без него заставляет
-  // читателя экранного диктора искать значение в соседней ячейке.
-  const label = `Изменить статус: ${serviceRequestStatusLabels[request.status]}`;
+  // The label names both the action and the current state: «Изменить статус» alone would make a
+  // screen-reader user hunt for the value in the neighbouring cell. The state is the word shown on the
+  // tag, not the stored one: the reader must not say «Новая» where the eye reads «Назначена».
+  const label = `Изменить статус: ${serviceRequestStatusLabels[serviceRequestDisplayStatusOf(request)]}`;
 
   // На телефоне переходы показываются списком снизу: выпадающее меню у тега в карточке
   // открывается под палец мимо цели, а подписи в нём — те же (ADR 0030).

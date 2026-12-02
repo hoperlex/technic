@@ -15,6 +15,7 @@ export function ListToolbar({
   search,
   filters,
   filterDraftControls,
+  checkboxControls,
   sort,
   secondaryActions,
 }: MobileListControls) {
@@ -58,6 +59,7 @@ export function ListToolbar({
           onClose={() => setFiltersOpen(false)}
           filters={filters}
           draftControls={filterDraftControls}
+          checkboxes={checkboxControls}
         />
       )}
       {sort && (

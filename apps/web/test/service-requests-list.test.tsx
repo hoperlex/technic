@@ -599,18 +599,26 @@ describe('очереди-пресеты', () => {
     await screen.findByText('СО-14');
     const last = http.lastCall('GET /service-requests');
     expect(last?.query.get('waitingOnMe')).toBe('true');
-    // Порядок по умолчанию — возраст в статусе: список открывают вопросом «что стоит дольше всех».
-    expect(last?.query.get('sortBy')).toBe('statusChangedAt');
-    expect(last?.query.get('sortOrder')).toBe('asc');
+    // The default order is the request number, descending (customer remark 2, ADR 0252): the newest
+    // on top; the former «wait age ascending» went with the question «what has stood longest».
+    expect(last?.query.get('sortBy')).toBe('num');
+    expect(last?.query.get('sortOrder')).toBe('desc');
   });
 
-  it('«Ожидаются документы» спрашивает ровно то, что нельзя принять (Р114)', async () => {
+  it('очередей две: «Ожидаются документы» ушла вместе с признаком в запросе (ADR 0252)', async () => {
     const http = renderTab(OPERATOR, [serviceRequest({ status: 'done' })]);
     await screen.findByText('СО-14');
-    openQueue('Ожидаются документы');
-    expect(http.lastCall('GET /service-requests')?.query.get('awaitingDocuments')).toBe('true');
-    // Прежний признак «просрочена» на сервер больше не уходит ни при каком наборе фильтров.
-    expect(http.lastCall('GET /service-requests')?.query.get('overdue')).toBeNull();
+    expect(
+      document.querySelector('.ant-segmented-item-label[title="Ожидаются документы"]'),
+    ).toBeNull();
+    expect(screen.queryByLabelText('Ожидаются документы')).toBeNull();
+    for (const call of http.calls.filter(
+      (c) => c.method === 'GET' && c.path.endsWith('/service-requests'),
+    )) {
+      expect(call.query.get('awaitingDocuments')).toBeNull();
+      // The former «overdue» flag no longer goes to the server under any set of filters.
+      expect(call.query.get('overdue')).toBeNull();
+    }
   });
 });
 /**

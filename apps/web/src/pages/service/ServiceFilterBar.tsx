@@ -1,27 +1,27 @@
 import type { ReactNode } from 'react';
 import { Checkbox, DatePicker, Input, Select, Space } from 'antd';
 import dayjs from 'dayjs';
-import { FilterReset, type FilterDefinition } from '@shared/ui';
+import { FILTER_OPTION_SEARCH_PROPS, FilterReset, type FilterDefinition } from '@shared/ui';
 
 const DATE = 'YYYY-MM-DD';
 
 /**
- * ПАНЕЛЬ ОТБОРОВ ДЕСКТОПА — рисование по тем же описаниям, что уходят в шит телефона (§9.2).
+ * THE DESKTOP FILTER STRIP — drawing from the same descriptors that go into the phone sheet (§9.2).
  *
- * ОТДЕЛЬНЫМ ФАЙЛОМ ОТ САМИХ ОПИСАНИЙ, и это не деление ради числа строк. Здесь нет ни одного
- * решения о том, КАКИЕ отборы у списка заявок бывают и кому какой положен: файл не знает ни про
- * права, ни про справочники, ни про заявки вовсе — он умеет нарисовать четыре вида описания и
- * кнопку сброса. Решения живут в `serviceRequestFilters.tsx`, и именно поэтому «одно описание на
- * десктоп и телефон» осталось целым: расходятся не рисование и рисование, а описание и описание,
- * а описание здесь по-прежнему одно.
+ * A SEPARATE FILE FROM THE DESCRIPTORS THEMSELVES, and not to split lines. There is not one decision
+ * here about WHICH filters the request list has and who is entitled to which: the file knows nothing
+ * about permissions, directories or requests — it can draw five kinds of descriptor and the reset
+ * button. The decisions live in `serviceRequestFilters.tsx`, which is exactly why «one description for
+ * desktop and phone» stayed whole: what can diverge is no longer drawing against drawing, but
+ * description against description, and the description is still one.
  *
- * Оба читателя (`RequestsTab`, `WarrantiesTab`) берут отсюда готовую панель и ничего не собирают
- * разметкой сами.
+ * Both readers (`RequestsTab`, `WarrantiesTab`) take a ready strip from here and assemble nothing in
+ * markup themselves.
  */
 /**
- * Один фильтр в панели десктопа. Обычная функция, а не компонент: она вызывается прямо из
- * разметки панели и своего состояния не имеет — объявленный внутри компонент пересоздавался бы
- * на каждый рендер и терял бы фокус поля при вводе.
+ * One filter in the desktop strip. A plain function, not a component: it is called straight from the
+ * strip's markup and has no state of its own — a component declared inside would be recreated on
+ * every render and lose the field's focus while typing.
  */
 function renderFilter(filter: FilterDefinition): ReactNode {
   switch (filter.kind) {
@@ -31,7 +31,7 @@ function renderFilter(filter: FilterDefinition): ReactNode {
           key={filter.key}
           allowClear
           showSearch
-          optionFilterProp="label"
+          optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
           style={{ width: 200 }}
           placeholder={filter.placeholder ?? filter.label}
           options={filter.options}
@@ -40,6 +40,28 @@ function renderFilter(filter: FilterDefinition): ReactNode {
           value={filter.value}
           onOpenChange={(open) => open && filter.onOpen?.()}
           onChange={(v) => filter.onChange(v)}
+        />
+      );
+    case 'multiSelect':
+      return (
+        <Select
+          key={filter.key}
+          mode="multiple"
+          allowClear
+          showSearch
+          optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
+          // Wider than a single select: the chosen statuses show as tags, and `responsive` folds the
+          // overflow into «+N» by the room the strip really has instead of a fixed count.
+          style={{ width: 260 }}
+          maxTagCount="responsive"
+          maxCount={filter.maxCount}
+          placeholder={filter.placeholder ?? filter.label}
+          options={filter.options}
+          loading={filter.loading}
+          disabled={filter.disabled}
+          value={filter.value}
+          onOpenChange={(open) => open && filter.onOpen?.()}
+          onChange={(v: string[]) => filter.onChange(v)}
         />
       );
     case 'text':
@@ -83,10 +105,10 @@ function renderFilter(filter: FilterDefinition): ReactNode {
 }
 
 /**
- * Панель фильтров десктопа из тех же описаний, что уходят в шит телефона.
+ * The desktop filter strip from the same descriptors that go into the phone sheet.
  *
- * `reset` — выход из набора одним движением (ADR 0139). Не передан — кнопки нет: список, отборы
- * которого живут один сеанс, разбирается теми же крестиками, что и собран.
+ * `reset` is the one-motion way out of a set (ADR 0139). Absent — no button: a list whose filters
+ * live for one session is unpicked with the same crosses it was assembled with.
  */
 export function ServiceFilterBar({
   filters,

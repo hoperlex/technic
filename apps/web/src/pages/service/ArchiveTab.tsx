@@ -62,9 +62,10 @@ export function ServiceArchiveTab() {
   );
 
   /**
-   * Поиск один на номер и на технику: «СО-14», «со-14» и просто «14» сервер разбирает как номер
-   * (`parseServiceRequestNumberSearch`), остальное ищет по модели и номерам единицы. Отдельного
-   * фильтра по номеру у списка нет намеренно — два поля, отвечающие на один вопрос, расходятся.
+   * One search for everything a request is recognised by, the same as in the live list: the server
+   * reads «СО-14», «со-14» and a bare «14» as a number AND searches the text of the unit, the
+   * requester, the author, the executors, the service company and the object (ADR 0252). There is
+   * deliberately no separate number filter: two fields answering one question drift apart.
    */
   const applySearch = (raw: string) =>
     setParams((p) => ({ ...p, search: raw.trim() || undefined, page: 1 }));
@@ -152,7 +153,7 @@ export function ServiceArchiveTab() {
       dataIndex: 'status',
       width: 190,
       sorter: true,
-      render: (_v: unknown, r: ServiceRequestDto) => <ServiceStatusTag status={r.status} />,
+      render: (_v: unknown, r: ServiceRequestDto) => <ServiceStatusTag request={r} />,
     },
     {
       key: 'deletedAt',
@@ -194,7 +195,7 @@ export function ServiceArchiveTab() {
 
   const card: CardConfig<ServiceRequestDto> = {
     title: (r) => r.displayNumber,
-    badge: (r) => <ServiceStatusTag status={r.status} />,
+    badge: (r) => <ServiceStatusTag request={r} />,
     primary: (r) => serviceRequestEquipmentName(r),
     lines: [
       // Пустых строк карточка не рисует: у заявки «от отдела» площадки нет, и вместо неё встаёт
@@ -241,7 +242,7 @@ export function ServiceArchiveTab() {
           <DeferredSearchInput
             allowClear
             style={{ width: 260 }}
-            placeholder="СО-14, модель или номер техники"
+            placeholder="Что ищем?"
             value={params.search ?? ''}
             onChange={(value) => applySearch(value ?? '')}
           />
@@ -250,7 +251,7 @@ export function ServiceArchiveTab() {
       mobile={{
         search: {
           value: params.search,
-          placeholder: 'СО-14, модель или номер техники',
+          placeholder: 'Номер, модель, инв. номер, заявитель, исполнитель, объект',
           onChange: (v) => applySearch(v ?? ''),
         },
         sort: {

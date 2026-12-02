@@ -8,6 +8,7 @@ import {
   type ServiceRequestBulkOperation,
   type ServiceRequestDto,
 } from '@technic/contracts';
+import { serviceRequestDisplayStatusOf } from '@entities/service-request';
 import type { ServiceMenuItem } from './serviceStatusChoices';
 
 /**
@@ -109,7 +110,7 @@ function refusalOf(
    * действий — сторона, область, состав исполнителей или статус. Статус называется в скобках как
    * обстоятельство, а не как причина: «недоступно, потому что „Решена“» бывало бы неправдой.
    */
-  return `Действие этой заявке недоступно (статус «${serviceRequestStatusLabels[request.status]}»)`;
+  return `Действие этой заявке недоступно (статус «${serviceRequestStatusLabels[serviceRequestDisplayStatusOf(request)]}»)`;
 }
 
 /**

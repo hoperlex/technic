@@ -423,20 +423,26 @@ describe('столбец «Сумма» и денежная строка кар�
   });
 });
 
-describe('отбор «Ожидаются документы» (§7.4.5)', () => {
+describe('отбор «Ожидаются документы» ушёл из портала (§7.4.5, ADR 0252)', () => {
+  // The queue and its toggle were removed from the list (ADR 0252, decision 6), so a reader of any
+  // audience must see neither. Both audiences are pinned on the same data: a test for the requester
+  // alone would stay green on a list that dropped the toggle only for him.
   it('заявителю не показывается ни отбором, ни очередью', async () => {
     renderTab([REQUESTER], serviceCustomer());
     await screen.findByText('СО-14');
 
-    // Сервер этот параметр такому читателю молча игнорирует, и галочка, которая ставится и ничего
-    // не меняет, читалась бы как поломка списка.
     expect(screen.queryByText('Ожидаются документы')).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: 'Ожидаются документы' })).toBeNull();
   });
 
-  it('«Ведению» отбор доступен', async () => {
+  it('«Ведению» его тоже нет: ни галочки, ни очереди', async () => {
     renderTab([FINANCE], serviceOperator());
     await screen.findByText('СО-14');
 
-    expect(screen.getByRole('checkbox', { name: 'Ожидаются документы' })).toBeDefined();
+    expect(screen.queryByRole('checkbox', { name: 'Ожидаются документы' })).toBeNull();
+    expect(
+      document.querySelector('.ant-segmented-item-label[title="Ожидаются документы"]'),
+    ).toBeNull();
+    expect(screen.queryByText('Ожидаются документы')).toBeNull();
   });
 });

@@ -32,7 +32,10 @@ import { RequestsTab } from '../src/pages/service/RequestsTab';
 
 const EXECUTOR: AuthUser = serviceExecutor();
 
-/** Назначенная «Новая»: исполнителю из неё открыт ровно один ход — принять в работу. */
+/**
+ * An assigned «Новая»: the executor has exactly one move from it — take it into work. The list calls
+ * it «Назначена» (ADR 0252), and the status trigger's label follows that word, not the stored status.
+ */
 const ASSIGNED = assignedServiceRequest({ version: 4 });
 
 function renderTab(
@@ -105,7 +108,7 @@ describe('переход зовёт доменную команду, а не о�
         json(assignedServiceRequest({ status: 'in_work', version: 5 })),
     });
 
-    await openTransitions('Новая');
+    await openTransitions('Назначена');
     await chooseTransition('«В работе» · принять в работу');
 
     await waitFor(() => expect(http.countOf('PATCH /service-requests/:id/start')).toBe(1));
@@ -138,7 +141,7 @@ describe('устаревшая строка и отказ (ADR 0161, решен�
     });
     const before = http.countOf('GET /service-requests');
 
-    await openTransitions('Новая');
+    await openTransitions('Назначена');
     await chooseTransition('«В работе» · принять в работу');
 
     expect(await screen.findByText(/Заявку изменили в другом окне/)).toBeDefined();
@@ -160,7 +163,7 @@ describe('телефон: список переходов шитом снизу 
     setViewport(MOBILE_VIEWPORT);
     renderTab(EXECUTOR, [ASSIGNED]);
 
-    fireEvent.click(await screen.findByLabelText('Изменить статус: Новая'));
+    fireEvent.click(await screen.findByLabelText('Изменить статус: Назначена'));
 
     // Шит переходов открыт…
     expect(await screen.findByText('«В работе» · принять в работу')).toBeDefined();
@@ -195,7 +198,7 @@ describe('карточка заявки: тот же вход в поле «Ст
     expect(await screen.findByText('Заявка СО-14')).toBeDefined();
 
     // Тегов статуса на экране теперь два — строки списка и карточки: берётся карточкин.
-    const triggers = await screen.findAllByLabelText('Изменить статус: Новая');
+    const triggers = await screen.findAllByLabelText('Изменить статус: Назначена');
     fireEvent.click(triggers[triggers.length - 1]!);
 
     expect(await screen.findByText('«В работе» · принять в работу')).toBeDefined();
@@ -291,7 +294,7 @@ describe('отказ сервера и кэши (ADR 0161, решение 6)', (
     );
     const requests = http.countOf('GET /service-requests');
 
-    await openTransitions('Новая');
+    await openTransitions('Назначена');
     await chooseTransition('«В работе» · принять в работу');
 
     expect(await screen.findByText('Оператор не принимает заявку в работу')).toBeDefined();
@@ -312,11 +315,11 @@ describe('ожидание — по строке, а не по экрану (Р1
       'PATCH /service-requests/:id/start': () => new Promise(() => {}),
     });
 
-    await openTransitions('Новая');
+    await openTransitions('Назначена');
     await chooseTransition('«В работе» · принять в работу');
 
     await waitFor(() => {
-      const triggers = screen.getAllByLabelText('Изменить статус: Новая');
+      const triggers = screen.getAllByLabelText('Изменить статус: Назначена');
       expect(triggers.filter((el) => el.hasAttribute('disabled'))).toHaveLength(1);
     });
   });
@@ -326,7 +329,7 @@ describe('доступность с клавиатуры (Р13)', () => {
   it('список открывается с клавиатуры, Esc закрывает и возвращает фокус', async () => {
     renderTab(EXECUTOR, [ASSIGNED]);
 
-    const trigger = await screen.findByLabelText('Изменить статус: Новая');
+    const trigger = await screen.findByLabelText('Изменить статус: Назначена');
     expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
 

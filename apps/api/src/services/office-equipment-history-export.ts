@@ -5,6 +5,7 @@ import {
   equipmentHistoryKindLabels,
   officeEquipmentStateLabels,
   officeEquipmentTitle,
+  serviceRequestDisplayStatus,
   serviceRequestKindLabels,
   serviceRequestStatusLabels,
   type EquipmentChangeRowDto,
@@ -266,10 +267,21 @@ function requestsSheet(
     rows.push(noticeRow(REQUESTS_HEADER.length, 0, REQUESTS_FORBIDDEN));
   } else {
     for (const row of block.rows) {
+      /*
+       * The same word as the status tag of the unit's request tab (ADR 0252): the row carries the
+       * executors as names — the contractor company first, then the named ones — so «has executors»
+       * is «the list is not empty». The stored status here would print «Новая» for a request the
+       * screen, from which the file is exported, calls «Назначена».
+       */
+      const status = serviceRequestDisplayStatus({
+        status: row.status,
+        serviceCounterpartyId: null,
+        executorCount: row.executors.length,
+      });
       rows.push([
         joined([
           row.displayNumber,
-          serviceRequestStatusLabels[row.status],
+          serviceRequestStatusLabels[status],
           serviceRequestKindLabels[row.kind],
         ]),
         joined([

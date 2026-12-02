@@ -226,12 +226,14 @@ export function serviceRequestColumns(
         />
       ),
     },
-    // Поиск живёт лупой этого столбца: сервер ищет и по модели, и по обоим номерам, и по номеру
-    // самой заявки («СО-14») — то есть ровно по тому, чем заявку и опознают.
+    // No loupe on this column: the list has one search — the «Что ищем?» box above the table (ADR 0252).
+    // A loupe here would promise a search by the unit alone while the server searches wider, and two
+    // doors into one parameter would erase each other on every sort.
     textColumn<ServiceRequestDto>({
       key: 'equipment',
       title: 'Техника',
       dataIndex: 'equipment',
+      searchable: false,
       width: 260,
       // Гарантия приезжает внутри самой строки (Ф3), и ячейке больше нечего передавать: срок лежит
       // в блоке предмета, а у заявки без аппарата блока нет вовсе — спрашивать не у чего.

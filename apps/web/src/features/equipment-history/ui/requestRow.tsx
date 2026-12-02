@@ -1,6 +1,7 @@
 import { Space, Tag, Typography } from 'antd';
 import { Link } from 'react-router';
 import {
+  serviceRequestDisplayStatus,
   serviceRequestKindLabels,
   serviceRequestStatusColors,
   serviceRequestStatusLabels,
@@ -80,11 +81,20 @@ export function EquipmentRequestExecutors({ executors }: { executors: string[] }
 
 /** Статус заявки и вид работ — тем же тегом и словами, что в реестре заявок. */
 export function EquipmentRequestStatus({ row }: { row: EquipmentRequestRowDto }) {
+  /*
+   * The row carries executors as names (the contractor company first, then the named ones), so
+   * «has executors» is «the list is not empty» — the same fact `serviceRequestDisplayStatus` reads,
+   * fed through its executor count (ADR 0252). Left on the stored status, a request the register
+   * calls «Назначена» would read «Новая» in the history of its unit.
+   */
+  const status = serviceRequestDisplayStatus({
+    status: row.status,
+    serviceCounterpartyId: null,
+    executorCount: row.executors.length,
+  });
   return (
     <Space size={6} wrap>
-      <Tag color={serviceRequestStatusColors[row.status]}>
-        {serviceRequestStatusLabels[row.status]}
-      </Tag>
+      <Tag color={serviceRequestStatusColors[status]}>{serviceRequestStatusLabels[status]}</Tag>
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
         {serviceRequestKindLabels[row.kind]}
       </Typography.Text>

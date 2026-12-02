@@ -1,17 +1,19 @@
 import { serviceCompanyOptionsQuery } from '@entities/counterparty';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import {
-  SERVICE_REQUEST_STATUSES,
-  serviceRequestStatusLabels,
-  type ServiceRequestDto,
-} from '@technic/contracts';
+import { type ServiceRequestDto } from '@technic/contracts';
 import { officeEquipmentTypeOptionsQuery } from '@entities/office-equipment';
-import { objectOptionsQuery } from '@entities/object';
+import { objectRecordsQuery } from '@entities/object';
 import { departmentOptionsQuery } from '@entities/department';
 import { useAuth } from '@entities/session';
 import { type FilterDefinition } from '@shared/ui';
-import { usePruneMissingFilters } from '@shared/lib';
+import { useIsMobile, usePruneMissingFilters } from '@shared/lib';
+import {
+  parseStatusSet,
+  serializeStatusSet,
+  serviceStatusOptions,
+  useStatusSetPrune,
+} from './serviceStatusFilter';
 
 /**
  * Фильтры списка заявок на обслуживание — **одним описанием** на десктоп и телефон (§9.2).
@@ -28,6 +30,7 @@ import { usePruneMissingFilters } from '@shared/lib';
  */
 
 export interface ServiceListFilters {
+  /** A set of statuses, comma-joined (ADR 0252); one value is a set of one. */
   status?: string;
   objectId?: string;
   departmentId?: string;
@@ -36,7 +39,6 @@ export interface ServiceListFilters {
   /** Признаки-очереди: сервер ждёт строку `'true'`, отсутствие значит «не спрашивали». */
   waitingOnMe?: string;
   mine?: string;
-  awaitingDocuments?: string;
   warrantyClaim?: string;
   urgent?: string;
   /**
@@ -93,7 +95,6 @@ export const SERVICE_FILTER_FIELDS = [
   'equipmentTypeId',
   'waitingOnMe',
   'mine',
-  'awaitingDocuments',
   'warrantyClaim',
   'urgent',
   'repeat',
@@ -104,13 +105,26 @@ export const SERVICE_FILTER_FIELDS = [
 ] as const satisfies readonly (keyof ServiceListFilters)[];
 
 /**
- * Отбор по статусу перечисляет коридор целиком, а не избранные значения: заведённая в контрактах
- * «Отложена» (Р103) появилась здесь сама, и следующий статус появится так же.
+ * Filters the phone does not have (customer remark 6, ADR 0252): «Ждут меня» (a queue is an entry
+ * into work, and the phone list is one), «Тип техники» and «Предмет заявки». The filter set of the
+ * desktop and the phone is ONE and the same (ADR 0139: the storage key has no mode), so hiding the
+ * field in the sheet is not enough: a value set at the desk would ride along in the phone's query
+ * INVISIBLY, and the person would get a narrowed list with no sign of why.
  */
-const statusOptions = SERVICE_REQUEST_STATUSES.map((value) => ({
-  value,
-  label: serviceRequestStatusLabels[value],
-}));
+const PHONE_HIDDEN_PARAMS = ['waitingOnMe', 'equipmentTypeId', 'candidateStatus'] as const;
+
+/**
+ * The phone's list query: the hidden filters are removed. REMOVED FROM THE QUERY, NOT FROM THE
+ * STORAGE — the set is shared, and erasing a value from the phone would lose the slice the person
+ * set up at the desk. Called before the «предыдущие» mode (`serviceRepeatQuery`): that one counts any
+ * set filter as busy, and a hidden `waitingOnMe` would silently switch the mode off.
+ */
+export function withoutPhoneHiddenParams<T extends ServiceListFilters>(params: T): T {
+  if (PHONE_HIDDEN_PARAMS.every((key) => params[key] === undefined)) return params;
+  const next = { ...params };
+  for (const key of PHONE_HIDDEN_PARAMS) next[key] = undefined;
+  return next;
+}
 
 /** Признак включён — уходит строкой; выключен — не уходит вовсе, а не приходит `'false'`. */
 const flag = (checked: boolean) => (checked ? 'true' : undefined);
@@ -130,6 +144,18 @@ const candidateStatusOptions = [
   { value: 'rejected', label: 'Предмет отклонён' },
 ];
 
+/**
+ * Object choices of this list: the NAME in the label, the code searchable but not shown (customer
+ * remark 2, ADR 0252). Mapped here from the raw records instead of changing the shared
+ * `objectOptionsQuery`, whose «code — name» label serves the vehicle, waste and mechanization forms
+ * where the code is wanted.
+ *
+ * Two sites with the same name look alike in this list; the customer asked for it knowingly, and the
+ * code is still what the search matches — type it to tell them apart.
+ */
+const objectChoices = (records: { items: { id: string; code: string; name: string }[] }) =>
+  records.items.map((o) => ({ value: o.id, label: o.name, searchText: o.code }));
+
 export function useServiceRequestFilters({
   params,
   apply,
@@ -144,17 +170,24 @@ export function useServiceRequestFilters({
   rows: readonly ServiceRequestDto[];
 }): FilterDefinition[] {
   const { can } = useAuth();
+  // The phone sheet offers fewer filters than the desktop strip (customer remark 6): the same
+  // description feeds both, so the cut is made here, in one place, and not in the sheet.
+  const isMobile = useIsMobile();
   const [opened, setOpened] = useState<Set<string>>(() => new Set());
   const reveal = (key: string) => setOpened((previous) => new Set(previous).add(key));
   const wanted = (key: string, value?: string) => opened.has(key) || !!value;
   const objectsEnabled = wanted('objectId', params.objectId);
   const departmentsEnabled = wanted('departmentId', params.departmentId);
   const servicesEnabled = wanted('serviceCounterpartyId', params.serviceCounterpartyId);
+  // No type list is fetched for a filter the phone does not show, even when a desktop-saved value
+  // names one: the saved value is stripped from the phone query (`withoutPhoneHiddenParams`), not
+  // pruned, so it is still there when the person returns to the desktop.
   const typesEnabled =
-    can('officeEquipment.read') && wanted('equipmentTypeId', params.equipmentTypeId);
+    !isMobile && can('officeEquipment.read') && wanted('equipmentTypeId', params.equipmentTypeId);
 
   const { data: objectOptions = [], isSuccess: objectsReady } = useQuery({
-    ...objectOptionsQuery({ activeOnly: false }),
+    ...objectRecordsQuery(false),
+    select: objectChoices,
     enabled: objectsEnabled,
   });
   const { data: departmentOptions = [], isSuccess: departmentsReady } = useQuery({
@@ -173,20 +206,20 @@ export function useServiceRequestFilters({
   });
 
   /**
-   * Восстановленный набор мог пережить сам предмет отбора: объект закрыли, отдел выключили,
-   * подрядчика приостановили (ADR 0139). Такое значение уходит в запрос, но в поле показывается
-   * сырым идентификатором — человек остаётся с пустым списком и без причины. Снимаем.
+   * A restored set may outlive the very thing it filters by: a site closed, a department switched off,
+   * a contractor suspended (ADR 0139). Such a value goes into the request but shows in the field as a
+   * raw identifier — the person is left with an empty list and no reason. We drop it.
    *
-   * Статус проверяется тем же порядком, хотя перечень его — из контрактов: снимок переживает
-   * выпуск, а выбывшее из перечня значение сервер встретит отказом, и починить список изнутри
-   * будет нечем.
+   * Statuses are a set and are dropped one by one (`useStatusSetPrune`): dropping the key whole would
+   * erase one stale word together with the two valid ones beside it.
    */
+  useStatusSetPrune(params.status, (status) => apply({ status }));
   usePruneMissingFilters(
     [
-      { key: 'status', value: params.status, options: statusOptions, ready: true },
-      // Перечень состояний предмета — константа портала, и «пережить свой предмет» ему нечем:
-      // `ready: true`, потому что ждать загрузки нечего. Стоит здесь всё равно — чтобы снятое
-      // значение (например, из запомненного набора прошлого выпуска) не ушло в запрос молча.
+      // The list of item states is a portal constant and has nothing to outlive: `ready: true`,
+      // because there is nothing to wait for. It stands here all the same, so that a value removed
+      // from the list (say, from a set saved by an earlier release) does not go into the request
+      // silently.
       {
         key: 'candidateStatus',
         value: params.candidateStatus,
@@ -223,21 +256,26 @@ export function useServiceRequestFilters({
 
   return [
     {
-      kind: 'select',
+      kind: 'multiSelect',
       key: 'status',
       label: 'Статус',
-      value: params.status,
-      options: statusOptions,
+      value: parseStatusSet(params.status),
+      options: serviceStatusOptions,
       placeholder: 'Все статусы',
-      onChange: (v) => apply({ status: v }),
+      onChange: (v) => apply({ status: serializeStatusSet(v) }),
     },
-    {
-      kind: 'toggle',
-      key: 'waitingOnMe',
-      label: 'Ждут меня',
-      value: params.waitingOnMe === 'true',
-      onChange: (v) => apply({ waitingOnMe: flag(v) }),
-    },
+    // «Ждут меня» is a queue, not a slice, and the phone shows no queues (customer remark 6).
+    ...(isMobile
+      ? []
+      : [
+          {
+            kind: 'toggle' as const,
+            key: 'waitingOnMe',
+            label: 'Ждут меня',
+            value: params.waitingOnMe === 'true',
+            onChange: (v: boolean) => apply({ waitingOnMe: flag(v) }),
+          },
+        ]),
     // Срочные стоят рядом с «Ждут меня»: это две очереди, с которых начинают день, и обе
     // отвечают на вопрос «за что браться сейчас», а не «что вообще есть».
     {
@@ -300,7 +338,7 @@ export function useServiceRequestFilters({
       placeholder: 'Все исполнители',
       onChange: (v) => apply({ serviceCounterpartyId: v }),
     },
-    ...(can('officeEquipment.read')
+    ...(can('officeEquipment.read') && !isMobile
       ? [
           {
             kind: 'select' as const,
@@ -321,27 +359,6 @@ export function useServiceRequestFilters({
       value: params.mine === 'true',
       onChange: (v) => apply({ mine: flag(v) }),
     },
-    /*
-     * Очередь долгов перед подрядчиком — рабочий инструмент того, кто заявку ведёт (ADR 0160,
-     * решение 9). Сервер применяет параметр ТОЛЬКО при субъектном `serviceRequests.finance`, а
-     * остальным молча игнорирует его — не отказом, чтобы разница «отказ / пустая выдача» сама не
-     * стала оракулом «подшит ли счёт».
-     *
-     * Спрашивается ПРАВО субъекта, а не аудитория строки, и правилу «портал аудиторию не считает»
-     * это не противоречит: у отбора нет строки, по которой её считать, — есть ровно тот же вопрос
-     * к субъекту, который задаёт себе сервер, прежде чем применить параметр.
-     */
-    ...(can('serviceRequests.finance')
-      ? [
-          {
-            kind: 'toggle' as const,
-            key: 'awaitingDocuments',
-            label: 'Ожидаются документы',
-            value: params.awaitingDocuments === 'true',
-            onChange: (v: boolean) => apply({ awaitingDocuments: flag(v) }),
-          },
-        ]
-      : []),
     {
       kind: 'toggle',
       key: 'warrantyClaim',
@@ -374,15 +391,19 @@ export function useServiceRequestFilters({
      * зашиты в самом портале. И читатель у отбора есть на каждой стороне: заявитель им находит свои
      * заявки, по которым ещё нет ответа, — ту же плашку он видит и в карточке.
      */
-    {
-      kind: 'select',
-      key: 'candidateStatus',
-      label: 'Предмет заявки',
-      value: params.candidateStatus,
-      options: candidateStatusOptions,
-      placeholder: 'Любой предмет',
-      onChange: (v) => apply({ candidateStatus: v }),
-    },
+    ...(isMobile
+      ? []
+      : [
+          {
+            kind: 'select' as const,
+            key: 'candidateStatus',
+            label: 'Предмет заявки',
+            value: params.candidateStatus,
+            options: candidateStatusOptions,
+            placeholder: 'Любой предмет',
+            onChange: (v: string | undefined) => apply({ candidateStatus: v }),
+          },
+        ]),
     {
       kind: 'dateRange',
       key: 'created',

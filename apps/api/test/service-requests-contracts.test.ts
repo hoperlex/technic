@@ -19,6 +19,9 @@ import {
   isServiceRequestEditable,
   parseServiceRequestNumberSearch,
   serviceHasExecutors,
+  serviceRequestDisplayStatus,
+  SERVICE_REQUEST_FILTER_STATUSES,
+  SERVICE_REQUEST_RETIRED_STATUSES,
   serviceMailRepeatable,
   putServiceEstimateSchema,
   reopenServiceEstimateSchema,
@@ -330,6 +333,40 @@ describe('заведение и правка заявки', () => {
     expect(isServiceRequestEditable(assigned)).toBe(false);
     // Признак у обоих правил один и тот же, и спрашивается он по строке, а не по статусу.
     expect(serviceHasExecutors(assigned)).toBe(true);
+  });
+
+  /**
+   * «Назначена» is a word, not a stored status (ADR 0252): only a `new` request that has executors
+   * reads so. The test pins both halves — the promotion and the refusal to hide any real status —
+   * because the list filter's SQL twin lives on the server and the two must agree row by row.
+   */
+  it('«Назначена» выводится только из «Новой» с исполнителями', () => {
+    const none = { serviceCounterpartyId: null, executorCount: 0 };
+    const named = { serviceCounterpartyId: null, executorCount: 2 };
+    const company = { serviceCounterpartyId: UUID, executorCount: 0 };
+    expect(serviceRequestDisplayStatus({ status: 'new', ...none })).toBe('new');
+    expect(serviceRequestDisplayStatus({ status: 'new', ...named })).toBe('assigned');
+    // A contractor company has no named rows; a request given to it is assigned all the same.
+    expect(serviceRequestDisplayStatus({ status: 'new', ...company })).toBe('assigned');
+    // From `in_work` on the stored status says more than the executors do.
+    for (const status of SERVICE_REQUEST_STATUSES.filter((s) => s !== 'new')) {
+      expect(serviceRequestDisplayStatus({ status, ...named }), status).toBe(status);
+    }
+  });
+
+  it('фильтру статусов не предлагают мёртвые значения, но предлагают «Назначена»', () => {
+    expect(SERVICE_REQUEST_FILTER_STATUSES).toEqual([
+      'new',
+      'assigned',
+      'in_work',
+      'on_hold',
+      'done',
+      'accepted',
+      'cancelled',
+    ]);
+    for (const retired of SERVICE_REQUEST_RETIRED_STATUSES) {
+      expect(SERVICE_REQUEST_FILTER_STATUSES).not.toContain(retired);
+    }
   });
 
   it('правка приходит частями: менять одно поле, не пересылая остальные', () => {
@@ -731,7 +768,41 @@ describe('список заявок', () => {
     expect(serviceRequestListQuerySchema.safeParse({ objectId: '12' }).success).toBe(false);
     // Отложенная — обычное значение фильтра статуса: заявка открыта (Р109), и отобрать «что у нас
     // стоит» человек должен уметь тем же способом, что и остальное.
-    expect(serviceRequestListQuerySchema.parse({ status: 'on_hold' }).status).toBe('on_hold');
+    expect(serviceRequestListQuerySchema.parse({ status: 'on_hold' }).status).toEqual(['on_hold']);
+  });
+
+  /**
+   * Several statuses travel as one comma-joined string (ADR 0252). The test pins what the portal and
+   * old bundles rely on: a single value is a set of one, every stored value is still accepted, and
+   * an empty or unknown member is refused instead of widening the list silently.
+   */
+  it('статусы приходят одной строкой через запятую: один — это набор из одного', () => {
+    const parse = (status: string) => serviceRequestListQuerySchema.safeParse({ status });
+    const ok = (status: string) => {
+      const r = parse(status);
+      return r.success ? r.data.status : null;
+    };
+    expect(ok('new')).toEqual(['new']);
+    expect(ok('new,in_work , on_hold')).toEqual(['new', 'in_work', 'on_hold']);
+    // A repeated value collapses to one member of the set.
+    expect(ok('new,new,in_work')).toEqual(['new', 'in_work']);
+    // All ten stored values stay accepted — the retired ones answer with an empty page, not a 422.
+    for (const status of SERVICE_REQUEST_STATUSES) expect(ok(status), status).toEqual([status]);
+    expect(ok(SERVICE_REQUEST_STATUSES.join(','))).toEqual([...SERVICE_REQUEST_STATUSES]);
+    // The length ceiling (`.max()`) counts the RAW string, before the dedup: ten stored values joined
+    // are the longest string a client has a reason to send, and one repeated member on top is refused
+    // although it would collapse to the same set. The ceiling bounds the input, not the result.
+    expect(parse(`${SERVICE_REQUEST_STATUSES.join(',')},new`).success).toBe(false);
+    expect(parse('').success).toBe(false);
+    expect(parse(',').success).toBe(false);
+    expect(parse('new,закрыта').success).toBe(false);
+  });
+
+  it('режим «предыдущие» не сочетается и с набором статусов', () => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    expect(
+      serviceRequestListQuerySchema.safeParse({ repeatFor: id, status: 'new,in_work' }).success,
+    ).toBe(false);
   });
 
   /**

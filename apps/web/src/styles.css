@@ -1081,6 +1081,12 @@ body,
 .filter-sheet__label {
   font-size: 12px;
 }
+/* Checkbox mode of the sheet: one option per line, so a thumb lands on its own row. */
+.filter-sheet__checkboxes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-xs);
+}
 
 /* Text for screen readers only. The reason a menu item is disabled must reach the screen reader,
    but on the screen it is already told by the tooltip — showing it a second time would explain

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, DatePicker, Drawer, Input, Select, Switch, Typography } from 'antd';
+import { Button, Checkbox, DatePicker, Drawer, Input, Select, Switch, Typography } from 'antd';
 import dayjs from 'dayjs';
-import type {
-  FilterDefinition,
-  FilterDraft,
-  FilterDraftControls,
-  FilterDraftValue,
+import {
+  FILTER_OPTION_SEARCH_PROPS,
+  type FilterDefinition,
+  type FilterDraft,
+  type FilterDraftControls,
+  type FilterDraftValue,
+  type FilterOption,
+  type FilterOptionGroup,
 } from './listControls';
 
 interface Props {
@@ -13,6 +16,8 @@ interface Props {
   onClose: () => void;
   filters: FilterDefinition[];
   draftControls?: FilterDraftControls;
+  /** Opt-in (`MobileListControls.checkboxControls`): toggles and multi-selects as checkboxes. */
+  checkboxes?: boolean;
 }
 
 const DATE_FORMAT = 'DD.MM.YYYY';
@@ -30,6 +35,11 @@ function draftOf(filters: FilterDefinition[]): FilterDraft {
       filter.kind === 'dateRange' ? { from: filter.from, to: filter.to } : filter.value;
   }
   return draft;
+}
+
+/** Groups have no meaning in a column of checkboxes; their members are listed in order. */
+function flatOptions(options: (FilterOption | FilterOptionGroup)[]): FilterOption[] {
+  return options.flatMap((option) => ('options' in option ? option.options : [option]));
 }
 
 function emptyValue(filter: FilterDefinition): FilterDraftValue {
@@ -55,7 +65,7 @@ function sameSelection(a: string[], b: string[]): boolean {
  * The draft is essential here: the list is covered by the sheet, so each choice would otherwise
  * reload an invisible list. Apply sends the accumulated changes once; cancel discards them.
  */
-export function FilterSheet({ open, onClose, filters, draftControls }: Props) {
+export function FilterSheet({ open, onClose, filters, draftControls, checkboxes }: Props) {
   const [draft, setDraft] = useState<FilterDraft>({});
   // Descriptors are rebuilt on each page render. A ref keeps an in-progress draft from being
   // overwritten before Apply.
@@ -145,15 +155,18 @@ export function FilterSheet({ open, onClose, filters, draftControls }: Props) {
       <div className="filter-sheet">
         {visibleFilters.map((filter) => (
           <div key={filter.key} className="filter-sheet__row">
-            <Typography.Text type="secondary" className="filter-sheet__label">
-              {filter.label}
-            </Typography.Text>
+            {/* A checkbox carries its own label: the caption above it would say the same twice. */}
+            {!(checkboxes && filter.kind === 'toggle') && (
+              <Typography.Text type="secondary" className="filter-sheet__label">
+                {filter.label}
+              </Typography.Text>
+            )}
             {filter.kind === 'select' && (
               <Select
                 style={{ width: '100%' }}
                 allowClear
                 showSearch
-                optionFilterProp="label"
+                optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
                 placeholder={filter.placeholder}
                 options={filter.options}
                 loading={filter.loading}
@@ -162,13 +175,22 @@ export function FilterSheet({ open, onClose, filters, draftControls }: Props) {
                 onChange={(value: string | undefined) => set(filter.key, value)}
               />
             )}
-            {filter.kind === 'multiSelect' && (
+            {filter.kind === 'multiSelect' && checkboxes && (
+              <Checkbox.Group
+                className="filter-sheet__checkboxes"
+                options={flatOptions(filter.options)}
+                disabled={filter.disabled}
+                value={(draft[filter.key] as string[] | undefined) ?? []}
+                onChange={(value) => set(filter.key, value.map(String))}
+              />
+            )}
+            {filter.kind === 'multiSelect' && !checkboxes && (
               <Select
                 mode="multiple"
                 style={{ width: '100%' }}
                 allowClear
                 showSearch
-                optionFilterProp="label"
+                optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
                 maxTagCount={filter.maxTagCount ?? SHEET_MAX_TAGS}
                 maxCount={filter.maxCount}
                 placeholder={filter.placeholder}
@@ -188,12 +210,21 @@ export function FilterSheet({ open, onClose, filters, draftControls }: Props) {
                 onChange={(e) => set(filter.key, e.target.value)}
               />
             )}
-            {filter.kind === 'toggle' && (
+            {filter.kind === 'toggle' && !checkboxes && (
               <Switch
                 checked={draft[filter.key] === true}
                 disabled={filter.disabled}
                 onChange={(checked) => set(filter.key, checked)}
               />
+            )}
+            {filter.kind === 'toggle' && checkboxes && (
+              <Checkbox
+                checked={draft[filter.key] === true}
+                disabled={filter.disabled}
+                onChange={(e) => set(filter.key, e.target.checked)}
+              >
+                {filter.label}
+              </Checkbox>
             )}
             {filter.kind === 'dateRange' && (
               <DatePicker.RangePicker

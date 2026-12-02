@@ -5,6 +5,7 @@ import type { AuthUser } from '@technic/contracts';
 import { json, mockHttp, type HttpMock } from './http';
 import { renderWithUser } from './render';
 import { authUser } from './factories/auth';
+import { MOBILE_VIEWPORT, type Viewport } from './viewport';
 import { AppLayout } from '../src/app/layout';
 
 /**
@@ -44,7 +45,7 @@ function SectionSpy() {
   return <div data-testid="section">{search}</div>;
 }
 
-function renderMenu(user: AuthUser, count = 3): HttpMock {
+function renderMenu(user: AuthUser, count = 3, viewport?: Viewport): HttpMock {
   const http = mockHttp({
     // Журнал обновлений спрашивают все вошедшие независимо от прав (ADR 0077) — он же служит
     // точкой синхронизации: его ответ означает, что запросы каркаса на монтировании уже ушли.
@@ -64,7 +65,7 @@ function renderMenu(user: AuthUser, count = 3): HttpMock {
         <Route path="/office-equipment" element={<SectionSpy />} />
       </Route>
     </Routes>,
-    { user },
+    { user, viewport },
   );
   return http;
 }
@@ -97,6 +98,13 @@ describe('бейдж ведёт в очередь, пункт меню — в р
     renderMenu(OPERATOR);
     fireEvent.click(await screen.findByText('3'));
     expect(screen.getByTestId('section').textContent).toBe('?tab=requests&waitingOnMe=true');
+  });
+
+  it('на телефоне бейдж открывает список целиком: очередей там нет (ADR 0252)', async () => {
+    renderMenu(OPERATOR, 3, MOBILE_VIEWPORT);
+    fireEvent.click(await screen.findByText('3'));
+    // A link naming a queue would land on a list narrowed by a filter that cannot be seen or cleared on the phone.
+    expect(screen.getByTestId('section').textContent).toBe('?tab=requests');
   });
 
   it('нажатие мимо бейджа открывает раздел целиком', async () => {

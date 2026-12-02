@@ -681,10 +681,11 @@ describe('«Отметить все прочитанными»', () => {
     await waitFor(() => expect(http.countOf(READ_ALL)).toBe(1));
 
     // Тело — те же параметры, с которыми отобран список: кнопка гасит ровно то, что видно.
+    // The default order is the request number, descending (ADR 0252).
     expect(http.lastCall(READ_ALL)!.body).toMatchObject({
       page: 1,
-      sortBy: 'statusChangedAt',
-      sortOrder: 'asc',
+      sortBy: 'num',
+      sortOrder: 'desc',
     });
     expect(await screen.findByText('Отмечено прочитанными заявок: 3')).toBeDefined();
   });

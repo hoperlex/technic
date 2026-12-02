@@ -9,7 +9,19 @@ import type { TableColumnsType } from 'antd';
 export interface FilterOption {
   value: string;
   label: string;
+  /**
+   * Opt-in extra text the select's search also matches, without showing it. An object is listed by its
+   * name but still found by its code: the code stays out of the label (customer remark 2, ADR 0252),
+   * and the search must not lose the way people used to reach it.
+   */
+  searchText?: string;
 }
+
+/**
+ * Option fields the filter selects search by. `searchText` is absent from nearly every option, and an
+ * absent field matches nothing, so listing it here changes no select that does not set it.
+ */
+export const FILTER_OPTION_SEARCH_PROPS: string[] = ['label', 'searchText'];
 
 /** An option group in the shape accepted by Ant Design Select. */
 export interface FilterOptionGroup {
@@ -124,6 +136,13 @@ export interface MobileListControls {
     sortOrder: 'asc' | 'desc';
     onChange: (sortBy: string | undefined, sortOrder: 'asc' | 'desc') => void;
   };
+  /**
+   * Opt-in: the filter sheet shows toggles as checkboxes and multi-selects as a column of
+   * checkboxes instead of switches and drop-downs. Off by default, so every other list keeps its
+   * sheet; turn it on only where a set is short enough to read whole (the statuses of a request),
+   * because a long option list as a column of checkboxes would push the other filters off the sheet.
+   */
+  checkboxControls?: boolean;
   /** Кнопка создания: на телефоне живёт круглой кнопкой над нижней навигацией. */
   primaryAction?: MobilePrimaryAction;
   /**

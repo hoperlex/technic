@@ -504,6 +504,23 @@ describe('выгрузка истории аппарата: три листа б
     ]);
   });
 
+  it('«Новая» с исполнителями в листе названа «Назначена», как на вкладке экрана (ADR 0252)', () => {
+    const [accepted, plain] = REQUEST_ROWS;
+    const assigned: EquipmentRequestRowDto = { ...plain!, executors: ['Сидоров С.С.'] };
+    const rows = rowsOf(
+      book({ requests: { rows: [accepted!, plain!, assigned], truncated: false } }),
+      'Заявки',
+    );
+    // The stored status is `new` in both; only the executors tell the two apart. A row past `new`
+    // keeps its stored word — «Закрыта» above has executors too and is not promoted.
+    expect(rows.map((r) => r[0])).toEqual([
+      'Заявка',
+      'СО-14; Закрыта; Обслуживание',
+      'СО-15; Новая; Расходники',
+      'СО-15; Назначена; Расходники',
+    ]);
+  });
+
   it('лист «Правки» повторяет строки блока, включая запись без подробностей', () => {
     expect(rowsOf(book(), 'Правки')).toEqual([
       CHANGES_HEADER,

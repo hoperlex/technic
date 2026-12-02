@@ -117,10 +117,11 @@ export const serviceRequestStatusLabels: Record<ServiceRequestStatus, string> = 
   // Согласована ИТ» от 12.08 правдива, и портал обязан её назвать. Прежней она оставлена по той же
   // причине: переименуй мы её в «Новая», два разных состояния слились бы в ленте истории.
   it_approved: 'Согласована ИТ',
-  // Мёртвый статус (`0224`, Р1): назначение перестало быть переходом, и заявок в нём больше не
-  // бывает — а подпись нужна ИСТОРИИ, где строка «Новая → Назначена» от 20.08 правдива.
-  // Переименуй мы её в «Новая» — два разных состояния слились бы в ленте. Имя прежнее и не «Назначен
-  // сервис» (Н2): исполнителем бывает и свой сотрудник.
+  // A dead STORED status (`0224`, Р1): assignment stopped being a transition and no row carries it.
+  // The word lives on in two places: the history, where «Новая → Назначена» of 20.08 is true and
+  // renaming it «Новая» would merge two different states in the feed, and — since ADR 0252 — the
+  // list, where it names a `new` request that has executors (`serviceRequestDisplayStatus`). The
+  // name stays and is not «Назначен сервис» (Н2): the executor may be an own employee.
   assigned: 'Назначена',
   diagnostics: 'Диагностика', // мёртвый статус (0197): подпись нужна истории
   // Мёртвый статус (`0224`, Р1): ожидание подписи держит теперь признак `serviceEstimatePending`, а
@@ -140,7 +141,7 @@ export const serviceRequestStatusLabels: Record<ServiceRequestStatus, string> = 
 export const serviceRequestStatusColors: Record<ServiceRequestStatus, string> = {
   new: 'blue',
   it_approved: 'purple',
-  assigned: 'cyan', // мёртвый статус (0224): цвет нужен ленте истории
+  assigned: 'cyan', // dead stored status (0224), but the history feed and the derived tag (ADR 0252) use it
   diagnostics: 'geekblue',
   estimate_review: 'gold', // мёртвый статус (0224): цвет нужен ленте истории
   in_work: 'orange',
@@ -150,6 +151,30 @@ export const serviceRequestStatusColors: Record<ServiceRequestStatus, string> = 
   accepted: 'green',
   cancelled: 'red',
 };
+
+/**
+ * Statuses that no longer exist as states of a request: the history keeps their words, the list
+ * must not offer them (customer remark 1, ADR 0252). `assigned` is NOT here — it came back as a
+ * derived word (`serviceRequestDisplayStatus`).
+ */
+export const SERVICE_REQUEST_RETIRED_STATUSES = [
+  'it_approved',
+  'diagnostics',
+  'estimate_review',
+] as const;
+
+/**
+ * What the list's status filter offers: the live states plus the derived «Назначена». In the order
+ * of the enum, which is also the order the database sorts the column by — the choices read in the
+ * sequence a request travels.
+ *
+ * A list built from a copy of this set would drift the first time a status is added: the filter
+ * would silently omit it, and nothing but a person looking for it would notice.
+ */
+export const SERVICE_REQUEST_FILTER_STATUSES: readonly ServiceRequestStatus[] =
+  SERVICE_REQUEST_STATUSES.filter(
+    (status) => !(SERVICE_REQUEST_RETIRED_STATUSES as readonly string[]).includes(status),
+  );
 
 /**
  * Что за шаг ждут в этом статусе (Р101). Строка нижним регистром и без лица: портал приписывает
@@ -815,6 +840,30 @@ export function serviceHasExecutors(row: ServiceExecutorsRow): boolean {
  */
 export function serviceIsFirstAssignment(row: ServiceExecutorsRow): boolean {
   return !serviceHasExecutors(row);
+}
+
+/**
+ * The status as people read it: a `new` request that has executors reads «Назначена», an
+ * unassigned one stays «Новая» (owner decision of 02.12.2026, ADR 0252).
+ *
+ * DERIVED, NEVER STORED. `assigned` is a dead stored value (`service_requests_dead_status_check`,
+ * ADR 0145): no row carries it, and no code may write it. The word comes back only on screen and in
+ * the list filter, computed from the same pair of facts that already separates the two kinds of
+ * «Новая» (`serviceHasExecutors`). Storing it again would restore the duplicate that ADR 0145
+ * removed — a status that repeats what the row says and lives until the first disagreement.
+ *
+ * THE ONLY PLACE THAT DECIDES IT. The portal (tag, aria label, bulk commands, equipment history),
+ * the list filter on the server and every later stream that must name the state ask this function
+ * or its SQL twin in `listWhere`; a copy on the other side would diverge silently — the filter would
+ * offer «Назначена» for requests the tag calls «Новая».
+ *
+ * Only `new` is ever promoted: from `in_work` on the status already says more than the executors
+ * do, and the derived word must not hide a real one.
+ */
+export function serviceRequestDisplayStatus(
+  row: ServiceExecutorsRow & { status: ServiceRequestStatus },
+): ServiceRequestStatus {
+  return row.status === 'new' && serviceHasExecutors(row) ? 'assigned' : row.status;
 }
 
 /**
@@ -1994,8 +2043,11 @@ export function formatServiceRequestNumber(num: number): string {
 }
 
 /**
- * Номер из строки поиска: человек ищет и «СО-14», и «со-14», и просто «14». Возвращает `null`,
- * если это не номер, — тогда поиск идёт обычным текстом по модели и номерам техники.
+ * Request number from a search string: people type «СО-14», «со-14» and a bare «14». Returns `null`
+ * when the string is not a number. A number is only ONE of the readings of a search term: the server
+ * matches it against the request number AND searches the same string as text (unit, requester,
+ * author, executors, service company, object — ADR 0252), so «1042» also finds an inventory number
+ * that contains it.
  */
 export function parseServiceRequestNumberSearch(search: string): number | null {
   const trimmed = search.trim().replace(/^со-?/i, '');
@@ -2425,7 +2477,42 @@ const REPEAT_FOR_KEEPS = new Set(['page', 'pageSize', 'sortBy', 'sortOrder', 're
 
 export const serviceRequestListQuerySchema = baseListQuery(SERVICE_REQUEST_SORT_FIELDS)
   .extend({
-    status: serviceRequestStatusSchema.optional(),
+    /**
+     * SEVERAL STATUSES IN ONE PARAMETER, comma-joined (customer remark 1, ADR 0252) — the same
+     * device as the candidate queue (`officeEquipmentCandidateListQuerySchema`) and the purchase
+     * list: a repeated parameter is parsed differently depending on how the client builds the query,
+     * while a string with commas is one string for every client, and the JSON body of
+     * `POST /messages/read-all` carries it in the same form.
+     *
+     * A single value stays a valid set of one, so old links, old bundles (client floor 8) and the
+     * filters saved by ADR 0139 keep working. All ten stored values are accepted, the retired ones
+     * included: they answer with an empty page, as before, instead of breaking a saved list.
+     *
+     * `assigned` and `new` are not plain column values: they split the stored `new` by whether the
+     * request has executors (`serviceRequestDisplayStatus`). For an old client that asked for
+     * `status=new` this narrows the page to the unassigned ones — accepted, the word «Новая» now
+     * means exactly that.
+     *
+     * An empty set does not exist: «show nothing» is a form error, not a filter.
+     */
+    status: z
+      .string()
+      .max(SERVICE_REQUEST_STATUSES.join(',').length)
+      .transform((v) => [
+        ...new Set(
+          v
+            .split(',')
+            .map((s) => s.trim())
+            .filter((s) => s !== ''),
+        ),
+      ])
+      .pipe(
+        z
+          .array(serviceRequestStatusSchema)
+          .nonempty('Укажите хотя бы один статус или не присылайте отбор вовсе')
+          .max(SERVICE_REQUEST_STATUSES.length),
+      )
+      .optional(),
     objectId: uuidSchema.optional(),
     departmentId: uuidSchema.optional(),
     equipmentId: uuidSchema.optional(),

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { App, Button, Segmented, Space } from 'antd';
 import { useSearchParams } from 'react-router';
-import { PlusOutlined } from '@ant-design/icons';
+import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   canChangeRequestAsCustomer,
@@ -13,8 +13,8 @@ import { serviceRequestKeys, serviceRequestsApi } from '@entities/service-reques
 import { officeEquipmentKeys } from '@entities/office-equipment';
 import { useAuth } from '@entities/session';
 import { MarkAllChatReadButton } from '@features/service-chat';
-import { DataTable, PageTableLayout, sortOptionsFrom } from '@shared/ui';
-import { useListParams, useOpenedRecord } from '@shared/lib';
+import { DataTable, DeferredSearchInput, PageTableLayout, sortOptionsFrom } from '@shared/ui';
+import { useIsMobile, useListParams, useOpenedRecord } from '@shared/lib';
 import { listQueryOptions } from '@shared/api';
 import { useActiveTabKey } from '@shared/ui';
 import { serviceRequestErrorMessage as errorMessage } from '@entities/service-request';
@@ -23,6 +23,7 @@ import { serviceRequestCard } from './serviceRequestCard';
 import {
   SERVICE_FILTER_FIELDS,
   useServiceRequestFilters,
+  withoutPhoneHiddenParams,
   type ServiceListFilters,
 } from './serviceRequestFilters';
 import { useServiceQueue } from './serviceRequestQueues';
@@ -40,18 +41,27 @@ import { ServiceRequestForm } from './ServiceRequestForm';
 import { ServiceRequestViewModal } from './ServiceRequestViewModal';
 
 /**
- * Список заявок на обслуживание оргтехники (ADR 0085).
+ * The list of office-equipment service requests (ADR 0085).
  *
- * Порядок по умолчанию — возраст текущего ожидания по возрастанию (Р4): список открывают вопросом
- * «что стоит дольше всех», и умолчание «по дате заведения» отвечает не на него. Меряется именно
- * ожидание, а не статус: сервер обнуляет колонку, когда меняется тот, кого ждут.
+ * THE DEFAULT ORDER IS THE REQUEST NUMBER, DESCENDING: the newest requests on top (customer remark 2,
+ * 02.12.2026, ADR 0252). The previous default — the age of the current wait, ascending (rule Р1 of
+ * `docs/office-equipment-card-and-list-cleanup-plan.md`: «what has stood longest») — answered the
+ * question of an operator working a queue, while the list is more often opened with «what came in».
+ * The queue work is not lost: the presets «Требуют решения» and «Срочные» give it, and the wait age
+ * shows in the status tag and sorts by its own column. A sort the person chose still beats the
+ * default — it applies only while nothing was chosen.
  *
- * Очереди-пресеты — не фильтры, а входы: «Требуют решения» и «Ожидаются документы» отвечают на
- * два вопроса, с которых начинается день оператора, и прятать их в шит фильтров значило бы
- * прятать саму работу.
+ * Do not restore the old default without asking the customer: it silently re-orders the rows of
+ * everyone who never chose a sort, and the first sign will be the complaint «old requests are on top
+ * again».
+ *
+ * The queue presets are not filters but entries: «Требуют решения» and «Срочные» answer the questions
+ * the operator's day starts with, and hiding them in the filter sheet would hide the work itself. The
+ * phone has no queues: one list, «Все заявки» (customer remark 6).
  */
 export function RequestsTab() {
   const { user, can } = useAuth();
+  const isMobile = useIsMobile();
   const { message, modal } = App.useApp();
   const qc = useQueryClient();
   const view = useMemo(() => serviceGridView(user, can), [user, can]);
@@ -60,18 +70,23 @@ export function RequestsTab() {
     useListParams<ServiceListFilters>(
       {},
       {
-        // Поиск живёт лупой столбца «Техника»: сервер ищет по модели, обоим номерам и номеру заявки.
-        searchKeys: ['equipment'],
+        // Search lives in the «Что ищем?» box above the table, not in a column loupe: the server
+        // searches the number, the unit, the requester, the author, the executors, the service and
+        // the object at once (ADR 0252), and no single column owns that search. The empty key list
+        // tells the hook to leave the search string alone on a sort change — otherwise every click
+        // on a header would erase it.
+        searchKeys: [],
         filterKeys: SERVICE_FILTER_FIELDS,
         /*
-         * Набор отборов переживает перезагрузку и утренний вход (ADR 0139): оператор работает не
-         * со списком вообще, а со своим срезом — своя площадка, свой подрядчик, — и выставлять
-         * его заново после каждого `F5` он не должен.
+         * The filter set survives a reload and the morning login (ADR 0139): the operator works not
+         * with the list at large but with a slice of their own — their site, their contractor — and
+         * must not set it up anew after every `F5`.
          *
-         * Очередь-пресет над таблицей сохраняется вместе с отборами: это те же три параметра
-         * (`waitingOnMe`, `urgent`, `awaitingDocuments`), и разделять их значило бы заводить
-         * исключение. Выбранная очередь при этом всегда видна переключателем — вопрос «почему я
-         * вижу не всё» отвечается с экрана, а не догадкой.
+         * The queue preset above the table is saved together with the filters: they are the same
+         * parameters (`waitingOnMe`, `urgent`), and separating them would mean an exception. The
+         * chosen queue is always visible in the switch — «why do I not see everything» is answered
+         * by the screen, not by guessing. The set is shared by the desktop and the phone; what the
+         * phone does not show it does not send (`withoutPhoneHiddenParams`).
          */
         persist: { scope: 'service-requests', userId: user?.id },
       },
@@ -80,10 +95,16 @@ export function RequestsTab() {
   const applyFilter = (patch: ServiceListFilters) =>
     setParams((p) => ({ ...p, ...patch, page: 1 }));
 
-  const sortBy = params.sortBy ?? 'statusChangedAt';
-  const sortOrder = params.sortBy ? params.sortOrder : 'asc';
-  // Режим «предыдущие» не сочетается с отбором (Р10): сочетание гасится ДО сети, а не эффектом.
-  const query = serviceRepeatQuery({ ...params, sortBy, sortOrder });
+  // The default is the number, descending (the reason is in the file header); a chosen sort wins.
+  const sortBy = params.sortBy ?? 'num';
+  const sortOrder = params.sortBy ? params.sortOrder : 'desc';
+  // The «предыдущие» mode does not combine with a filter (Р10): the combination is dropped BEFORE the network, not by an effect.
+  // The filters hidden on the phone are removed before it: what is invisible does not count as busy.
+  const query = serviceRepeatQuery({
+    ...(isMobile ? withoutPhoneHiddenParams(params) : params),
+    sortBy,
+    sortOrder,
+  });
 
   const { data, isFetching, isPlaceholderData } = useQuery(
     listQueryOptions({
@@ -314,26 +335,45 @@ export function RequestsTab() {
         />
       }
       toolbar={
-        /* В режиме «предыдущие» вместо очередей стоит плашка режима: очередь дописала бы к
-           `repeatFor` отбор, которого сервер не принимает, а «Отметить все прочитанными» —
-           единственная ручка, применяющая набор БЕЗ этого режима: она погасила бы не то, что
-           видно, а всю область читателя. */
-        repeat.banner ?? (
-          <Space wrap>
-            {/* Пресеты стоят над таблицей и на телефоне тоже: это вход в работу, а не фильтр. */}
-            <Segmented {...queue} />
-            {/* Отбор уходит тот же, которым отобран список: кнопка гасит ровно то, что видно. */}
-            <MarkAllChatReadButton filters={query} />
-          </Space>
-        )
+        <Space wrap>
+          {/* One box for everything a request is recognised by (customer remark 1, ADR 0252). It
+              also stands in the «предыдущие» mode: typing in it drops the mode silently
+              (`serviceRepeatQuery`) — the same door the column loupe was. On the phone the search
+              lives in the bar above the list. */}
+          {!isMobile && (
+            <DeferredSearchInput
+              value={params.search}
+              prefix={<SearchOutlined />}
+              placeholder="Что ищем?"
+              aria-label="Поиск по заявкам"
+              title="Номер заявки, техника, инвентарный и серийный номер, заявитель, автор, исполнитель, сервис, объект"
+              style={{ width: 280 }}
+              onChange={(v) => setParams((p) => ({ ...p, search: v, page: 1 }))}
+            />
+          )}
+          {/* In the «предыдущие» mode the mode banner stands instead of the queues: a queue would add
+              to `repeatFor` a filter the server refuses, and «Отметить все прочитанными» is the one
+              handler that applies the set WITHOUT this mode: it would clear not what is visible but
+              the reader's whole scope. */}
+          {repeat.banner ?? (
+            <>
+              {/* No queues on the phone: one list, «Все заявки» (customer remark 6). */}
+              {!isMobile && <Segmented {...queue} />}
+              {/* The same filter that selected the list goes along: the button clears exactly what is visible. */}
+              <MarkAllChatReadButton filters={query} />
+            </>
+          )}
+        </Space>
       }
       mobile={{
         search: {
           value: params.search,
-          placeholder: 'СО-14, модель, инв. или серийный номер',
+          placeholder: 'Номер, модель, инв. номер, заявитель, исполнитель, объект',
           onChange: (v) => setParams((p) => ({ ...p, search: v, page: 1 })),
         },
         filters: repeat.active ? [] : filters,
+        // Toggles as checkboxes, statuses as a column of checkboxes (customer remark 6): that is how the phone reads them.
+        checkboxControls: true,
         sort: {
           options: sortOptionsFrom(columns, { num: 'Номер заявки' }),
           sortBy: params.sortBy,
