@@ -81,8 +81,9 @@ export type ServiceRequestKind = (typeof SERVICE_REQUEST_KINDS)[number];
  * connect or refill, and a narrow «Ремонт» discouraged filing it at all.
  *
  * The value `repair` itself changes nowhere — not in the database, the contract, the indexes or a
- * `CHECK`: renaming the value would take a data migration for a word on screen, and only two
- * places read the word: the «Чем помочь» switch in the form and the kind tag on the card.
+ * `CHECK`: renaming the value would take a data migration for a word on screen. The form has no
+ * kind switch since ADR 0253 (a new request is always `repair`), so the word is read by the unit's
+ * history rows and the history export; the kind tag on the card is shown only for `consumable`.
  *
  * The word «ремонт» in warranties (`warrantyClaimSourceLabels.item`, `warrantyBearerLabels.repair`)
  * is kept on purpose: there it names work already done, not the request kind.
@@ -2907,14 +2908,16 @@ export const createServiceRequestSchema = withUrgency(
     consumables: z.array(serviceConsumableLineSchema).max(50).optional(),
     description: descriptionSchema,
     /**
-     * Отдел, от имени которого заявка (ADR 0085 §8). Подсказывается владельцем техники либо
-     * единственным отделом автора, но выбирается человеком: сотрудник соседнего отдела чинит «чужой»
-     * принтер чаще, чем кажется.
+     * The department the request is filed for (ADR 0085 §8). Hinted by the unit's owner, or by the
+     * author's sole department, but chosen by a person: an employee of a neighbouring department
+     * fixes a "foreign" printer more often than it seems.
      *
-     * `null` и «поля нет» — разные ответы, и разница здесь важнее самого поля: `null` означает
-     * **заявка от площадки, подсказку не применять** — так отвечает форма, где заказчик обязателен
-     * и пустого состояния у него нет; `undefined` означает «клиент про поле не знает», и только
-     * тогда сервер подставляет подсказку (Р12, Р12а).
+     * `null` and "the field is absent" are different answers, and the difference matters more than
+     * the field: `null` means **a request from a site, do not apply the hint** — the answer of an
+     * old client whose form had a required customer with no empty state; `undefined` means "the
+     * client does not know the field", and only then does the server apply the hint (Р12, Р12а).
+     * The current form (ADR 0253) has no customer field and never sends `null`: it omits the field
+     * unless the author's department is named, so the server's hint stays on.
      */
     customerDepartmentId: uuidSchema.nullish(),
     /**
@@ -3106,8 +3109,9 @@ export type CreateServiceRequestInput = z.infer<typeof createServiceRequestSchem
 export const updateServiceRequestSchema = z.object({
   description: descriptionSchema.optional(),
   /**
-   * Смысл значений тот же, что при заведении, но сервер сверяет присланное **со строкой заявки**:
-   * форма шлёт заказчика всегда, и «поле пришло» не означает «человек его менял» (Р12б).
+   * Same meaning as on create, but the server checks the sent value **against the request row**:
+   * old clients send the customer on every edit, so "the field arrived" does not mean "a person
+   * changed it" (Р12б). The current form (ADR 0253) sends no customer on an edit at all.
    */
   customerDepartmentId: uuidSchema.nullish(),
   responsibleName: contactNameSchema.optional(),

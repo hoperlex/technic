@@ -76,7 +76,7 @@ export function CandidatesTab({ toolbar }: { toolbar?: ReactNode }) {
     {
       title: 'Где стоит',
       dataIndex: 'location',
-      render: (_: string, row) => `${row.object.code} — ${row.object.name} · ${row.location}`,
+      render: (_: string, row) => `${row.object.name} · ${row.location}`,
     },
     {
       title: 'Заявка',
@@ -102,7 +102,7 @@ export function CandidatesTab({ toolbar }: { toolbar?: ReactNode }) {
           card={{
             title: (row) => subjectCheckTitle(row),
             lines: [
-              (row) => `${row.object.code} · ${row.location}`,
+              (row) => `${row.object.name} · ${row.location}`,
               (row) => `ждёт ${statusAgeLabel(row.createdAt)}`,
             ],
             onOpen: (row) => setOpened(row.id),

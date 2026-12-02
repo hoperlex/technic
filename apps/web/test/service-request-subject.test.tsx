@@ -24,12 +24,15 @@ import { ServiceRequestConsumablesModal } from '../src/pages/service/ServiceRequ
  *    вопрос, ради которого её и читают: «тот ли это аппарат». Ничего при этом не требует и работу
  *    не блокирует — решение заказчика: запертое заведение означало бы заявку, которую не завести в
  *    тот день, когда аппарат встал.
- * 2. **Объектная ось: заказчик и место — одно решение (Р5).** Выбранная своя площадка уходит и
- *    заказчиком, и объектом пары поправки. Запиши портал заявку на площадку карточки — автор
- *    отправил бы её и не увидел: видимость объектной роли считается именно этой колонкой (Р4).
- * 3. **Отдельская ось: заказчик и место — разные вопросы (Р6).** Свой отдел уходит заказчиком, а
- *    площадка спрашивается отдельно и только из площадок своего отдела: на чужую сервер отвечает
- *    422, и предлагать в поле отвергаемое нельзя.
+ * 2. **Объектная ось: площадка автора спрашивается прямо (Р5, ADR 0253).** Выбранная своя площадка
+ *    уходит объектом пары поправки. Запиши портал заявку на площадку карточки — автор отправил бы
+ *    её и не увидел: видимость объектной роли считается именно этой колонкой (Р4). Поля «Для кого
+ *    заявка», где объектная ось называла её раньше, больше нет — вопрос задан тем же полем, что и
+ *    у отдельской оси.
+ * 3. **Отдельская ось: отдел-заказчик выводит сервер, площадка спрашивается отдельно (Р6).**
+ *    Площадка — только из площадок своего отдела: на чужую сервер отвечает 422, и предлагать в
+ *    поле отвергаемое нельзя. Отдела в теле нет: его подставит сервер из владельца аппарата или
+ *    единственного отдела автора.
  * 4. **Чужой отдел-владелец сам по себе поправку не включает (Р2, Р6).** Объект карточки свой —
  *    расходиться не с чем, и пара не ставится вовсе; плашка говорит только про отдел.
  * 5. **Автоподстановка только единственного (Р7).** Своя площадка одна — подставляется; несколько
@@ -47,9 +50,9 @@ const SOUTH = objectDto({ id: 'obj-2', code: 'ОБ-2', name: 'ЖК Южный' }
 /** Площадка, на которой аппарат числится и которой у заявителя нет. */
 const WEST = objectDto({ id: 'obj-9', code: 'ОБ-9', name: 'ЖК Западный' });
 
-const NORTH_LABEL = 'ОБ-1 — ЖК Северный';
-const SOUTH_LABEL = 'ОБ-2 — ЖК Южный';
-const PTO_LABEL = 'ПТО — Производственно-технический';
+// Sites are named without the code (ADR 0253); the code is only searchable.
+const NORTH_LABEL = 'ЖК Северный';
+const SOUTH_LABEL = 'ЖК Южный';
 
 function department(id: string, code: string, name: string) {
   return {
@@ -151,16 +154,10 @@ function renderForm(
   return http;
 }
 
-/** Что стоит в поле «Для кого заявка»: подпись выбранного варианта; `null` — поле пустое. */
-function shownCustomer(): string | null {
-  const field = document.getElementById('customer')?.closest('.ant-select');
+/** The site chosen in «На какой вашей площадке он стоит»: the option label; `null` — the field is empty. */
+function shownSite(): string | null {
+  const field = document.getElementById('objectId')?.closest('.ant-select');
   return field?.querySelector('.ant-select-content')?.getAttribute('title') ?? null;
-}
-
-/** Заперто ли поле заказчика: antd отмечает это классом обёртки, а не признаком самого ввода. */
-function customerLocked(): boolean {
-  const field = document.getElementById('customer')?.closest('.ant-select');
-  return !!field?.classList.contains('ant-select-disabled');
 }
 
 /** Заполнить обязательное и отправить: описание к предмету теста отношения не имеет. */
@@ -181,10 +178,10 @@ function bodyOf(http: HttpMock): Record<string, unknown> {
 describe('плашка о чужой площадке и чужом отделе (Р4–Р6)', () => {
   it('чужая площадка названа по имени и работу не запирает', async () => {
     renderForm(REQUESTER);
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
 
     expect(await screen.findByText('Аппарат числится не за вами')).toBeDefined();
-    expect(screen.getByText(/стоит на площадке «ОБ-9 — ЖК Западный»/)).toBeDefined();
+    expect(screen.getByText(/стоит на площадке «ЖК Западный»/)).toBeDefined();
     // Плашка предупреждает, а не запрещает: заявка будет записана на самого заявителя (Р4).
     expect(screen.getByText(/будет записана на вас/)).toBeDefined();
     expect((screen.getByRole('button', { name: 'Сохранить' }) as HTMLButtonElement).disabled).toBe(
@@ -194,7 +191,7 @@ describe('плашка о чужой площадке и чужом отделе
 
   it('чужой отдел-владелец назван отделом, а не площадкой', async () => {
     renderForm(DEP_USER, { units: [FOREIGN_OWNER_UNIT] });
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
 
     // Аппарат стоит там же, где работает отдел, — про площадку сказать нечего, и плашка про неё
     // молчит. Расходится только владелец, о нём и речь.
@@ -208,23 +205,25 @@ describe('плашка о чужой площадке и чужом отделе
         equipmentSelectorOption({ object: { id: NORTH.id, code: NORTH.code, name: NORTH.name } }),
       ],
     });
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
 
     // Проверка отсутствия стоит рядом с проверками показа не для симметрии: плашка на каждой
     // заявке читалась бы как отказ и через неделю перестала бы читаться вовсе.
-    await waitFor(() => expect(shownCustomer()).toBe(NORTH_LABEL));
+    expect(await screen.findByText('Где стоит')).toBeDefined();
     expect(screen.queryByText('Аппарат числится не за вами')).toBeNull();
   });
 });
 
-describe('объектная ось: заказчик и объект поправки — одно решение (Р5, Р7)', () => {
+describe('объектная ось: площадка автора спрашивается прямо (Р5, Р7, ADR 0253)', () => {
   it('единственная своя площадка подставляется и уходит парой поправки', async () => {
     const http = renderForm(REQUESTER);
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
 
-    // Заказчиком предлагается СВОЯ площадка, а не та, за которой числится аппарат: на площадке
-    // карточки заявку не увидел бы и сам автор.
-    await waitFor(() => expect(shownCustomer()).toBe(NORTH_LABEL));
+    // Предлагается СВОЯ площадка, а не та, за которой числится аппарат: на площадке карточки заявку
+    // не увидел бы и сам автор. Поля «Для кого заявка», где объектная ось называла её прежде, нет —
+    // вопрос задан тем же полем, что и у отдельской оси.
+    expect(screen.queryByLabelText('Для кого заявка')).toBeNull();
+    await waitFor(() => expect(shownSite()).toBe(NORTH_LABEL));
 
     submit();
     await waitFor(() =>
@@ -233,39 +232,40 @@ describe('объектная ось: заказчик и объект попра
 
     const body = bodyOf(http);
     expect(body.officeEquipmentId).toBe('oe-1');
-    // Пара уходит целиком, и объект в ней — тот же, что назван заказчиком: два ответа на один
-    // вопрос («куда записать заявку») разъехались бы на первой же правке формы.
+    // Пара уходит целиком, и объект в ней — выбранная своя площадка.
     expect(body.objectOverridden).toBe(true);
     expect(body.objectId).toBe(NORTH.id);
-    // Заказчик-площадка уходит явным `null` в отделе (Р12а): пропуск сервер прочёл бы подсказкой.
-    expect(body.customerDepartmentId).toBeNull();
+    // Отдела в теле нет: у объектной оси заявку держит площадка, а подсказку об отделе сервер
+    // применит сам (`null` отключил бы её, и роль отдела получила бы 403).
+    expect('customerDepartmentId' in body).toBe(false);
   });
 
   it('несколько своих площадок оставляют поле открытым и пустым', async () => {
     renderForm(TWO_SITES);
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
 
-    // Не заперто и не заполнено: подставленная первая по алфавиту увела бы часть заявок на чужую
-    // площадку молча (Р7).
-    await waitFor(() => expect(customerLocked()).toBe(false));
-    expect(shownCustomer()).toBeNull();
+    // Не заполнено: подставленная первая по алфавиту увела бы часть заявок на чужую площадку
+    // молча (Р7).
+    await screen.findByLabelText('На какой вашей площадке он стоит');
+    expect(shownSite()).toBeNull();
 
-    // В списке — только свои площадки: чужая (та, за которой числится аппарат) в него не входит,
-    // и отделов там нет вовсе — заявка объектной роли держится одной колонкой площадки.
-    const options = (await openSelectOptions('Для кого заявка')).map((el) => el.textContent ?? '');
+    // В списке — только свои площадки: чужая (та, за которой числится аппарат) в него не входит.
+    const options = (await openSelectOptions('На какой вашей площадке он стоит')).map(
+      (el) => el.textContent ?? '',
+    );
     expect(options).toEqual([NORTH_LABEL, SOUTH_LABEL]);
   });
 });
 
-describe('отдельская ось: заказчик отделом, площадка отдельным полем (Р6)', () => {
-  it('единственная площадка отдела подставляется и уходит парой, заказчик — отделом', async () => {
+describe('отдельская ось: отдел выводит сервер, площадка отдельным полем (Р6, ADR 0253)', () => {
+  it('единственная площадка отдела подставляется и уходит парой, отдела в теле нет', async () => {
     const http = renderForm(DEP_USER, { units: [OWN_DEPARTMENT_UNIT] });
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
 
-    // Поле про место, а не про заказчика: их разводит сама подпись — «Для кого заявка» отвечает
-    // отделом, а место аппарата отделом не задаётся вовсе.
-    await waitFor(() => expect(shownCustomer()).toBe(PTO_LABEL));
+    // Поле про место, а не про заказчика: отдел-заказчик у аппарата своего отдела сервер возьмёт у
+    // владельца, а место аппарата отделом не задаётся вовсе.
     expect(await screen.findByLabelText('На какой вашей площадке он стоит')).toBeDefined();
+    await waitFor(() => expect(shownSite()).toBe(NORTH_LABEL));
     // Заявленного расхождения здесь не спрашивают: оно уже названо справочником, и галочка
     // означала бы «точно ли аппарат там, где он стоит».
     expect(screen.queryByRole('checkbox', { name: 'Аппарат стоит на другом объекте' })).toBeNull();
@@ -276,7 +276,7 @@ describe('отдельская ось: заказчик отделом, площ
     );
 
     const body = bodyOf(http);
-    expect(body.customerDepartmentId).toBe(PTO.id);
+    expect('customerDepartmentId' in body).toBe(false);
     expect(body.objectOverridden).toBe(true);
     expect(body.objectId).toBe(NORTH.id);
   });
@@ -286,7 +286,7 @@ describe('отдельская ось: заказчик отделом, площ
     // бы неотличимо от «в списке одна строка».
     const twoSites = departmentUser('dep-1', [NORTH.id, SOUTH.id], { phone: '9001234567' });
     renderForm(twoSites, { units: [OWN_DEPARTMENT_UNIT] });
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
 
     const options = (await openSelectOptions('На какой вашей площадке он стоит')).map(
       (el) => el.textContent ?? '',
@@ -298,8 +298,8 @@ describe('отдельская ось: заказчик отделом, площ
 
   it('чужой отдел при своей площадке поправку не включает (Р2)', async () => {
     const http = renderForm(DEP_USER, { units: [FOREIGN_OWNER_UNIT] });
-    await selectOption('Какой аппарат', /Kyocera/);
-    await waitFor(() => expect(shownCustomer()).toBe(PTO_LABEL));
+    await selectOption('Наименование аппарата', /Kyocera/);
+    expect(await screen.findByText(/закреплён за отделом «Служба ИТ»/)).toBeDefined();
 
     // Ни поля площадки, ни галочки: объект карточки свой, и расходиться не с чем.
     expect(screen.queryByLabelText('На какой вашей площадке он стоит')).toBeNull();
@@ -314,15 +314,16 @@ describe('отдельская ось: заказчик отделом, площ
     // «аппарат стоит не там», которой никто не заявлял, — и разбирал бы её живой человек.
     expect(body.objectOverridden).toBe(false);
     expect('objectId' in body).toBe(false);
-    // Заявка держится в области отделом-заказчиком, а не площадкой (Р6).
-    expect(body.customerDepartmentId).toBe(PTO.id);
+    // Заявка держится в области отделом-заказчиком, а не площадкой (Р6): его подставит сервер (единственный
+    // отдел автора), и портал его не называет.
+    expect('customerDepartmentId' in body).toBe(false);
   });
 });
 
 describe('срочность — право, а не украшение (Р9)', () => {
   it('заявителю пары «галочка + причина» нет вовсе', async () => {
     renderForm(REQUESTER);
-    await screen.findByLabelText('Какой аппарат');
+    await screen.findByLabelText('Наименование аппарата');
 
     // Не заперта, а отсутствует: запертая галочка обещала бы решение, которого заявитель не
     // принимает, — срочность назначает «Ведение», разбирая очередь.
@@ -342,8 +343,8 @@ describe('срочность — право, а не украшение (Р9)', 
 
   it('без права заведение шлёт `isUrgent: false`, а не пропуск', async () => {
     const http = renderForm(REQUESTER);
-    await selectOption('Какой аппарат', /Kyocera/);
-    await waitFor(() => expect(shownCustomer()).toBe(NORTH_LABEL));
+    await selectOption('Наименование аппарата', /Kyocera/);
+    await waitFor(() => expect(shownSite()).toBe(NORTH_LABEL));
 
     submit();
     await waitFor(() =>
@@ -373,7 +374,7 @@ describe('срочность — право, а не украшение (Р9)', 
 describe('какие ручки спрашивает форма (Р1)', () => {
   it('поле техники ходит в селектор, а обычную выдачу справочника не трогает', async () => {
     const http = renderForm(REQUESTER);
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
 
     await waitFor(() => expect(http.countOf('GET /office-equipment/selector')).toBeGreaterThan(0));
     /*

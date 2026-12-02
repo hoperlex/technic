@@ -4,9 +4,9 @@ import type { ServiceRequestDto } from '@technic/contracts';
 import {
   RepeatTag,
   serviceRequestEquipmentName,
+  serviceRequestRequesterLine,
   serviceRequestWhereToGoLine,
   serviceStatusLine,
-  statusAgeLabel,
   UrgentTag,
 } from '@entities/service-request';
 import { ServiceChatMark } from '@features/service-chat';
@@ -68,8 +68,9 @@ export function serviceRequestCard(opts: ServiceGridOptions): CardConfig<Service
         const label = amountLabel(r);
         return !label || label.value === '—' ? null : `${label.value} ${label.hint}`;
       },
-      // «Ждёт», а не «в статусе» (Р4): возраст меряет ожидание, а не статус.
-      (r) => `Ждёт: ${statusAgeLabel(r.statusChangedAt)}`,
+      // Who asked and since when (customer remark 2, ADR 0253) instead of «Ждёт: …»: the wait stays
+      // in the desktop status tag, and the phone card answers "whose request is this".
+      (r) => serviceRequestRequesterLine(r),
       // Подсказок на телефоне нет, поэтому состояние выносится строкой — той же, что во второй
       // строке столбца на десктопе. Текстом, а не ссылкой (Р117): тап по карточке открывает
       // карточку, и второй смысл у того же жеста спорил бы с первым — действия здесь в шите.

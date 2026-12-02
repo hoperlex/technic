@@ -1,19 +1,16 @@
 import { useEffect } from 'react';
-import { App, Form, Input, Segmented } from 'antd';
+import { App, Form, Input } from 'antd';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
+  canPickAnyServiceSubject,
   isWarrantyActive,
-  serviceRequestKindLabels,
-  SERVICE_REQUEST_KINDS,
   type ServiceRequestDto,
-  type ServiceRequestKind,
 } from '@technic/contracts';
 import { officeEquipmentKeys } from '@entities/office-equipment';
 import { serviceRequestKeys, serviceRequestsApi } from '@entities/service-request';
-import { useAuth } from '@entities/session';
+import { useAuth, useDepartmentScope } from '@entities/session';
 import { RequestCreateAttemptNotice } from '@shared/ui';
 import { LocalCreateAttemptError } from '@shared/lib';
-import { ServiceRequestCustomerField, useServiceRequestCustomer } from '@features/request-customer';
 import { FormModal, useFormBlockers } from '@shared/ui';
 import {
   ServiceRequestAttachments,
@@ -29,6 +26,7 @@ import {
   useServiceRequestEquipment,
 } from './ServiceRequestEquipmentField';
 import { ServiceRequestOpenOnUnit } from './ServiceRequestOpenOnUnit';
+import { ServiceRequestCustomerObject } from './ServiceRequestSubject';
 import { ServiceRequestUrgency } from './ServiceRequestUrgency';
 import { ServiceRequestWarrantyClaim } from './ServiceRequestWarrantyClaim';
 import { useRequesterPlace } from './ServiceRequestRequesterPlace';
@@ -45,8 +43,11 @@ export type { WarrantyClaimPreset };
  * The selected device determines whether a repair can use a specific warranty source (R26).
  * Only an unassigned New request is editable (R14): later changes would break agreements with
  * the executor. Changing the device means creating another request, and later attachments belong
- * in the card's Documents tab. The requester describes consumable needs in words because the
- * executor, not the requester, knows the stock catalogue (R15).
+ * in the card's Documents tab.
+ *
+ * The form has one kind, no «for whom» and no free comment (ADR 0253). What it no longer asks it
+ * does not send either: an edit leaves the customer department and the comment out of the body, so
+ * the server keeps what was saved.
  */
 export function ServiceRequestForm({
   open,
@@ -70,7 +71,6 @@ export function ServiceRequestForm({
   const attachments = useServiceRequestAttachments(local.draft.active?.createAttempt);
   const { reset: resetAttachments } = attachments;
   const equipmentId = Form.useWatch('officeEquipmentId', form);
-  const chosenKind = Form.useWatch('kind', form);
   const warrantySource = Form.useWatch('warrantySource', form);
 
   // The field owns its search and selection memory; the form only needs its selected value.
@@ -86,24 +86,24 @@ export function ServiceRequestForm({
   const canUrgency = can('serviceRequests.urgency');
   const withoutEquipment = !request && noEquipment && canSkipEquipment;
 
-  // Customer choices follow the selected device, saved edit snapshot or device-free role scope.
-  // A candidate supplies its declared site before an equipment record exists (R6, R7, R11).
+  // A reported device stands in for the missing card and names its own site (candidate branch).
   const draft = Form.useWatch('equipmentCandidate', { form, preserve: true });
-  const site = selected ?? draft?.site;
-  const customer = useServiceRequestCustomer({ request, equipment: site, withoutEquipment, open });
+
+  // The form no longer asks "for whom" (ADR 0253), so the customer is derived from the author. The
+  // axis decides what a request without a unit still needs: a department-axis author is filed under
+  // his department automatically, anyone else names the site. The module-wide scope lifts the axis
+  // exactly as on the server, which asks the wide predicate before the role.
+  const departmentScope = useDepartmentScope();
+  const departmentAxis = !canPickAnyServiceSubject(user) && departmentScope.isDepartmentRole;
+  // A reported device is a subject too: its site is inside the message, so no object is asked then.
+  const withoutSubject = withoutEquipment && !draft;
+  const askObject = withoutSubject && !departmentAxis;
 
   // Requester place comes from one account axis and is fixed by the snapshot during editing.
   const place = useRequesterPlace({ user: request ? null : user, open });
-  // Scalar keys avoid resetting the form whenever the customer picker rerenders.
-  const { savedKey, soleDepartmentKey } = customer;
 
-  // Editing cannot change request kind; a warranty claim is always a repair, never stock issue.
-  const kind: ServiceRequestKind = request
-    ? request.kind
-    : claim
-      ? 'repair'
-      : (chosenKind ?? 'repair');
-  const consumable = kind === 'consumable';
+  // Only an old consumable request can still be edited as one: it is not warranty-eligible.
+  const consumable = request?.kind === 'consumable';
 
   useEffect(() => {
     if (!open) return;
@@ -115,11 +115,8 @@ export function ServiceRequestForm({
         // Editing cannot add a device to an originally device-free request (R8).
         officeEquipmentId: request.equipment?.id,
         description: request.description,
-        // The saved customer snapshot remains selectable after the directory changes.
-        customer: savedKey ?? undefined,
         responsibleName: request.responsibleName,
         responsiblePhone: request.responsiblePhone,
-        comment: request.comment,
         warrantySource: request.warrantyClaim?.source,
         isUrgent: request.isUrgent,
         urgencyReason: request.urgencyReason,
@@ -127,42 +124,38 @@ export function ServiceRequestForm({
       return;
     }
     form.setFieldsValue({
-      // Keep the client default aligned with the DB and create schema default.
-      kind: 'repair',
       // Another site must be an explicit override, not the default inferred from the device.
       objectOverridden: false,
-      // Prefer the account's sole department so its printer request does not become a site request.
-      customer: soleDepartmentKey ?? undefined,
       // Prefill editable contact fields from the author to avoid missing contact data (R49).
       responsibleName: user?.fullName ?? '',
       responsiblePhone: user?.phone ?? '',
       // Warranty intake carries an opaque source ID the requester cannot enter manually.
       ...(claim ? { officeEquipmentId: claim.equipmentId, warrantySource: claim.source } : {}),
     });
-  }, [
-    open,
-    request,
-    claim,
-    form,
-    resetAttachments,
-    savedKey,
-    soleDepartmentKey,
-    user?.fullName,
-    user?.phone,
-    local.restored,
-  ]);
+  }, [open, request, claim, form, resetAttachments, user?.fullName, user?.phone, local.restored]);
 
   const mutation = useMutation({
     mutationFn: (values: Values) => {
       if (!request && draft && local.draft.active?.createAttempt)
         throw new LocalCreateAttemptError('Сначала проверьте исход предыдущей отправки');
-      // Both customer IDs travel together: objectId also represents a device-free site (R6).
-      const pair = customer.customerPairOf(values.customer);
+      /*
+       * The customer department is sent only when the portal knows it better than the server's own
+       * hint: the department the author named in «Откуда обращаетесь» (the server refuses to choose
+       * between several), or the author's sole department for a department-axis request filed
+       * without a unit (no unit to take an owner from). In every other case the field is absent and
+       * the server derives it. A device-free request that names a site carries no department at
+       * all: the schema allows exactly one customer.
+       */
+      const customerDepartmentId = askObject
+        ? undefined
+        : (place.departmentId(values.requesterPlaceId) ??
+          (withoutSubject && departmentAxis
+            ? (departmentScope.soleDepartmentId ?? undefined)
+            : undefined));
       return submitServiceRequest(values, {
         request,
         claim,
-        customerDepartmentId: pair.departmentId,
-        customerObjectId: pair.objectId,
+        customerDepartmentId,
         requesterPlace: place.body(values.requesterPlaceId),
         fileIds: attachments.ids,
         equipmentCandidate: draft,
@@ -266,18 +259,6 @@ export function ServiceRequestForm({
           }}
           {...blockers.formProps}
         >
-          {/* Kind controls later questions; edits and warranty claims have a fixed kind. */}
-          {!request && !claim && (
-            <Form.Item name="kind" label="Чем помочь">
-              <Segmented
-                options={SERVICE_REQUEST_KINDS.map((value) => ({
-                  value,
-                  label: serviceRequestKindLabels[value],
-                }))}
-              />
-            </Form.Item>
-          )}
-
           <ServiceRequestEquipmentField
             request={request}
             claim={!!claim}
@@ -285,11 +266,10 @@ export function ServiceRequestForm({
             open={open}
             {...equipment}
           />
-          <ServiceRequestOpenOnUnit
-            open={open}
-            equipmentId={request ? undefined : equipmentId}
-            kind={kind}
-          />
+          <ServiceRequestOpenOnUnit open={open} equipmentId={request ? undefined : equipmentId} />
+
+          {/* Without a unit there is no site to take, so the author names it (ADR 0253). */}
+          {askObject && <ServiceRequestCustomerObject />}
 
           {/* Warranty claims require a repair on a specific device; the schema rejects other pairs. */}
           {!consumable && !noEquipment && (
@@ -300,8 +280,9 @@ export function ServiceRequestForm({
             />
           )}
 
-          {/* The shared label and validation replace the kind-specific wording from ADR 0145;
-              the example remains kind-specific to help the requester describe the issue. */}
+          {/* Desired due date was removed (R115): it did not constrain work and soon looked
+              overdue; the request's age in the list carries the ordering signal instead. The
+              example is kind-specific only for an old consumable request being edited. */}
           <Form.Item
             name="description"
             label="Описание"
@@ -322,36 +303,21 @@ export function ServiceRequestForm({
             />
           </Form.Item>
 
-          {/* Desired due date was removed (R115): it did not constrain work and soon looked overdue;
-              age in the status now carries the useful ordering signal. */}
-          <Form.Item
-            name="customer"
-            label="Для кого заявка"
-            // A device-free request needs this customer to establish its scope (R7, R12a).
-            rules={[{ required: true, message: 'Выберите заказчика заявки' }]}
-          >
-            {/* During creation, the picker follows the device's current site when it changes. */}
-            <ServiceRequestCustomerField customer={customer} open={open} />
-          </Form.Item>
-
           {/* The requester contact is required because the technician needs someone to reach. */}
           <ResponsibleFields
             nameField="responsibleName"
             phoneField="responsiblePhone"
-            nameLabel="Кто обращается"
+            nameLabel="Заявитель"
             phoneLabel="Телефон для связи"
             phoneInput={PhoneInput}
           />
 
-          {/* Requester place differs from the customer department. */}
+          {/* Where the author is filed from; with several departments this is also the request's
+              customer, because the server refuses to pick between them (ADR 0253). */}
           {place.field}
 
           {/* The urgency component owns pair visibility and locking (R9, R56). */}
           <ServiceRequestUrgency editing={!!request} canUrgency={canUrgency} />
-
-          <Form.Item name="comment" label="Что ещё важно знать">
-            <Input.TextArea rows={2} maxLength={2000} placeholder="Необязательно" />
-          </Form.Item>
 
           {/* Later attachments belong in the card's Documents tab with their document kinds. */}
           {!request && (

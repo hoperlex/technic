@@ -68,7 +68,7 @@ function renderForm(request: Parameters<typeof serviceRequest>[0] | null = null)
 }
 
 /**
- * Набрать в поле «Какой аппарат» и вернуть ЕГО выпадашку.
+ * Набрать в поле «Наименование аппарата» и вернуть ЕГО выпадашку.
  *
  * Выпадашка возвращается не для удобства: тексты подсказки под полем и пустого списка нарочно
  * похожи — оба про порог, — и поиск по всему экрану ловил бы первый, ничего не зная про второй.
@@ -76,7 +76,7 @@ function renderForm(request: Parameters<typeof serviceRequest>[0] | null = null)
  */
 function typeSearch(text: string): HTMLElement {
   const label = [...document.querySelectorAll('label')].find(
-    (el) => el.textContent?.replace(/\s+/g, ' ').trim() === 'Какой аппарат',
+    (el) => el.textContent?.replace(/\s+/g, ' ').trim() === 'Наименование аппарата',
   );
   const input = document.getElementById(label!.getAttribute('for')!)!;
   fireEvent.mouseDown(input);

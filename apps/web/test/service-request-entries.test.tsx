@@ -254,7 +254,7 @@ const ENTRIES: Record<string, EntryRow> = {
     hiddenInRow: true,
     hiddenInCardList: true,
     hiddenInCard: true,
-    cardEntry: 'кнопка у поля «Какой аппарат» (`onMoveEquipment`)',
+    cardEntry: 'кнопка у поля «Наименование аппарата» (`onMoveEquipment`)',
   },
   edit: {
     label: 'Редактировать',

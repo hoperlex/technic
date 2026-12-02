@@ -3,7 +3,7 @@ import { Button, DatePicker, Form, Input, Space, Switch } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import type { OfficeEquipmentModelRefDto } from '@technic/contracts';
-import { AutoSelect } from '@shared/ui';
+import { AutoSelect, FILTER_OPTION_SEARCH_PROPS } from '@shared/ui';
 import { withSavedOption } from '@shared/lib';
 import { QUERY_PROFILE } from '@shared/config';
 import { officeEquipmentModelOptionsQuery } from '../api/queries';
@@ -191,7 +191,8 @@ export function OfficeEquipmentFields({
           options={objectOptions}
           autoSelectSole={objectsCurrent}
           showSearch
-          optionFilterProp="label"
+          // Sites carry their code as `searchText` only (ADR 0253): the label is the name.
+          optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
         />
       </Form.Item>
       <Form.Item

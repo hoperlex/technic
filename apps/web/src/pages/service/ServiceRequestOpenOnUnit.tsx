@@ -2,20 +2,20 @@ import { Fragment } from 'react';
 import { Alert } from 'antd';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { isServiceRequestClosed, type ServiceRequestKind } from '@technic/contracts';
+import { isServiceRequestClosed } from '@technic/contracts';
 import { serviceRequestKeys, serviceRequestsApi } from '@entities/service-request';
 import { useAuth } from '@entities/session';
 
 /**
- * Requests of the same kind already open on the chosen unit (ADR 0236): a hint, never a refusal.
- * A unit may carry several open requests, so the form only tells the requester about them; whether
- * the new one is the same fault is theirs to decide, and the dispatcher's later.
+ * Requests already open on the chosen unit (ADR 0236): a hint, never a refusal. A unit may carry
+ * several open requests, so the form only tells the requester about them; whether the new one is the
+ * same fault is theirs to decide, and the dispatcher's later.
  *
  * The list is the ordinary registry list, so the reader's scope narrows it exactly as in the
  * registry: no hint means "none visible to you", and the text never claims "there are none".
  *
- * Same kind only: a cartridge request beside an open repair was always normal (ADR 0133), and
- * mentioning the repair there would be noise.
+ * Every kind counts, not only repairs (ADR 0253): the form creates one kind now, and an old
+ * consumables request still open on the unit is a request the person should know about.
  *
  * Rows are checked as not closed on this side too. A server older than `openOnly` drops the unknown
  * parameter and answers with the unit's whole history; without the check the hint would name
@@ -24,12 +24,10 @@ import { useAuth } from '@entities/session';
 export function ServiceRequestOpenOnUnit({
   open,
   equipmentId,
-  kind,
 }: {
   open: boolean;
   /** Only a new request asks: an edited one cannot change its unit. */
   equipmentId: string | undefined;
-  kind: ServiceRequestKind;
 }) {
   const { can } = useAuth();
   const query = {
@@ -43,9 +41,7 @@ export function ServiceRequestOpenOnUnit({
     queryFn: () => serviceRequestsApi.list(query),
     enabled: open && !!equipmentId && can('serviceRequests.read'),
   });
-  const rows = (data?.items ?? []).filter(
-    (row) => row.kind === kind && !isServiceRequestClosed(row.status),
-  );
+  const rows = (data?.items ?? []).filter((row) => !isServiceRequestClosed(row.status));
   if (!equipmentId || rows.length === 0) return null;
 
   return (

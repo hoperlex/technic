@@ -5,6 +5,20 @@ import { FormDraftAutosave, objectDraftPayload, useLocalFormDraft } from '@share
 import { LocalFormDraftNotice } from '@shared/ui';
 import type { ServiceFormValues, WarrantyClaimPreset } from './serviceRequestSubmit';
 
+/**
+ * Answers the form no longer asks (ADR 0253): the kind, the customer and the comment. A draft saved
+ * before that still carries them, and restoring them would resurrect a kind or a customer the person
+ * can neither see nor change — a `consumable` kind would file a repair as a stock request, and an old
+ * customer key would name a department or site the server no longer expects.
+ */
+const RETIRED_FIELDS = ['kind', 'customer', 'comment'];
+
+function withoutRetiredFields(values: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(values).filter(([key]) => !RETIRED_FIELDS.includes(key)),
+  );
+}
+
 export function useServiceRequestDraft({
   form,
   userId,
@@ -49,7 +63,9 @@ export function useServiceRequestDraft({
           restored.current = true;
           form.resetFields();
           // An unfinished form may still lack required submit-time fields.
-          form.setFieldsValue(draft.restore(candidate) as unknown as ServiceFormValues);
+          form.setFieldsValue(
+            withoutRetiredFields(draft.restore(candidate)) as unknown as ServiceFormValues,
+          );
         }}
         onDiscard={draft.discardPending}
       />

@@ -6,13 +6,14 @@ import {
   type OfficeEquipmentCandidateDto,
 } from '@technic/contracts';
 import { departmentOptionsQuery } from '@entities/department';
-import { objectOptionsQuery } from '@entities/object';
+import { objectRecordsQuery } from '@entities/object';
 import {
   officeEquipmentCandidateKeys,
   officeEquipmentCandidatesApi,
 } from '@entities/office-equipment-candidate';
 import {
   OfficeEquipmentFields,
+  officeEquipmentObjectChoices,
   officeEquipmentPayload,
   officeEquipmentTypeOptionsQuery,
   type OfficeEquipmentFormValues,
@@ -74,7 +75,11 @@ export function CandidateReviewModal({
     enabled: open,
   });
   // Только действующие площадки и отделы: карточку заводят на то, что работает сегодня.
-  const { data: objectOptions = [] } = useQuery({ ...objectOptionsQuery(), enabled: open });
+  const { data: objectOptions = [] } = useQuery({
+    ...objectRecordsQuery(true),
+    select: officeEquipmentObjectChoices,
+    enabled: open,
+  });
   const { data: departmentOptions = [] } = useQuery({ ...departmentOptionsQuery(), enabled: open });
 
   const session = useFormRecordSession(form, {

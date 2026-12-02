@@ -163,6 +163,17 @@ describe('цветность печати в колонке «Тип»', () => {
   });
 });
 
+describe('колонка «Объект»', () => {
+  it('называет объект по наименованию, без кода', async () => {
+    // The customer asked for object codes off the office-equipment screens; the code stays in search only.
+    renderTab([equipmentDto()]);
+    const cell = await typeCell();
+    const row = cell.closest('tr');
+    expect(row?.textContent).toContain('ЖК Северный');
+    expect(row?.textContent).not.toContain('ОБ-1');
+  });
+});
+
 describe('карточка единицы', () => {
   it('называет цветность полным словом отдельной строкой', async () => {
     // В списке за место борются восемь колонок, и там «ч/б»; карточку открывают, чтобы прочитать

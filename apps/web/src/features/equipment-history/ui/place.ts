@@ -1,8 +1,8 @@
 import { officeEquipmentStateLabels, type OfficeEquipmentState } from '@technic/contracts';
 
 /** Куда переехала техника: место и состояние одной строкой — по ней её и ищут. */
-export function placeOf(objectCode: string, location: string, state: string): string {
-  return [objectCode, location, state].filter(Boolean).join(' · ');
+export function placeOf(objectName: string, location: string, state: string): string {
+  return [objectName, location, state].filter(Boolean).join(' · ');
 }
 
 /**

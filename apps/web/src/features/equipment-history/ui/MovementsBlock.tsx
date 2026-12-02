@@ -43,13 +43,13 @@ export function MovementsBlock({ equipmentId }: { equipmentId: string }) {
               <div style={{ lineHeight: 1.4 }}>
                 <div>
                   {placeOf(
-                    r.fromObject.code,
+                    r.fromObject.name,
                     r.fromLocation,
                     stateOf(r.fromState, r.fromStateNote),
                   )}{' '}
                   →{' '}
                   <strong>
-                    {placeOf(r.toObject.code, r.toLocation, stateOf(r.toState, r.toStateNote))}
+                    {placeOf(r.toObject.name, r.toLocation, stateOf(r.toState, r.toStateNote))}
                   </strong>
                 </div>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>

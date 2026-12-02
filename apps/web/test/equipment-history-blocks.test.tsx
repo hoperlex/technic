@@ -187,6 +187,9 @@ describe('окно истории тремя блоками', () => {
     // Та же таблица ленты: вид события тегом, а не строкой блока.
     expect(await screen.findByText('Перемещение')).toBeDefined();
     expect(screen.getByText(/Перевод бухгалтерии/)).toBeDefined();
+    // Feed objects are named, not coded: the customer removed object codes from these screens.
+    expect(document.body.textContent).toContain('ЖК Северный · каб. 214 → ЖК Южный · каб. 12');
+    expect(document.body.textContent).not.toContain('ОБ-');
     expect(http.countOf('GET /office-equipment/:id/history')).toBe(1);
   });
 
@@ -276,8 +279,9 @@ describe('окно истории тремя блоками', () => {
     fireEvent.click(screen.getByText('Перемещения'));
 
     expect(
-      await screen.findByText(/ОБ-2 · каб\. 12 · У сотрудника \(Иванов И\. И\.\)/),
+      await screen.findByText(/ЖК Южный · каб\. 12 · У сотрудника \(Иванов И\. И\.\)/),
     ).toBeDefined();
+    expect(document.body.textContent).not.toContain('ОБ-');
     expect(screen.getByText('Место подтверждено')).toBeDefined();
     expect(screen.getByRole('link', { name: 'СО-21' }).getAttribute('href')).toBe(
       '/office-equipment?tab=requests&open=sr-9',

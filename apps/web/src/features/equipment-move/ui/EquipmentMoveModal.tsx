@@ -3,14 +3,12 @@ import { Alert, App, Button, Checkbox, DatePicker, Form, Input, Select } from 'a
 import dayjs, { type Dayjs } from 'dayjs';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  OFFICE_EQUIPMENT_MOVE_CONFLICT_CODE,
   OFFICE_EQUIPMENT_STATES,
   officeEquipmentStateLabels,
   officeEquipmentStateNeedsNote,
   officeEquipmentTitle,
   type MoveOfficeEquipmentSide,
   type OfficeEquipmentDto,
-  type OfficeEquipmentMoveConflictDetails,
   type OfficeEquipmentMovePlaceDto,
   type OfficeEquipmentState,
   type ServiceRequestDto,
@@ -20,13 +18,19 @@ import {
   officeEquipmentConsumableKeys,
   officeEquipmentKeys,
   officeEquipmentModelKeys,
+  officeEquipmentObjectChoices,
 } from '@entities/office-equipment';
-import { objectOptionsQuery } from '@entities/object';
+import { objectRecordsQuery } from '@entities/object';
 import { departmentOptionsQuery } from '@entities/department';
-import { serviceRequestKeys, serviceRequestObjectLabel } from '@entities/service-request';
-import { isApiError } from '@shared/api';
+import { declaredPlace, moveConflict, placeWords, shownPlace } from '../model/place';
+import { serviceRequestKeys } from '@entities/service-request';
 import { errorMessage } from '@shared/lib';
-import { FormModal, StaleRecordNotice, useFormRecordSession } from '@shared/ui';
+import {
+  FILTER_OPTION_SEARCH_PROPS,
+  FormModal,
+  StaleRecordNotice,
+  useFormRecordSession,
+} from '@shared/ui';
 
 const DATE = 'YYYY-MM-DD';
 
@@ -41,71 +45,6 @@ interface Values {
   comment?: string;
   /** «Подтверждаю заявленное место» (Р8) — решение человека, а не следствие ссылки на заявку. */
   confirmsDeclaredPlace: boolean;
-}
-
-/** Что заявка сказала о месте: этим и объясняется баннер, подстановка и галочка (Р7). */
-interface Declared {
-  objectId: string;
-  objectLabel: string;
-  /** Дата заявления — день заведения заявки: снимок объекта после создания не правится (Р6). */
-  at: string;
-  number: string;
-}
-
-/**
- * Заявленное место, ещё не разобранное (Р7). Спрашивается ВЫЧИСЛЯЕМЫЙ `objectMismatch`, а не факт
- * заявления (`objectOverridden`): первый гаснет сам — переносом единицы или подтверждающим
- * перемещением (Р8), — и баннер вместе с ним. Второй не гаснет ничем, и окно предлагало бы
- * подтвердить место по заявлению, разобранному полгода назад.
- *
- * Статус заявки условием не является: `objectMismatch` в DTO означает факт расхождения независимо
- * от него (Р8, находка Н12), а кнопка перемещения живёт у заявки до самого архива (Р6).
- */
-function declaredPlace(request: ServiceRequestDto | null | undefined): Declared | null {
-  if (!request?.objectMismatch || !request.object) return null;
-  const label = serviceRequestObjectLabel(request);
-  if (!label) return null;
-  return {
-    objectId: request.object.id,
-    objectLabel: label,
-    at: dayjs(request.createdAt).format('DD.MM.YYYY'),
-    number: request.displayNumber,
-  };
-}
-
-/**
- * «Техника уже переехала» (Р3): текущее место из тела `409`, а не из общего текста ошибки.
- *
- * Разбирается здесь, потому что здесь известно, чего ждали: транспорт про ручки не знает и отдаёт
- * `details` как есть. Чужой отказ (403, 422, пятисотка) сюда не попадает — он уходит тостом.
- */
-function moveConflict(e: unknown): OfficeEquipmentMovePlaceDto | null {
-  if (!isApiError(e) || e.code !== OFFICE_EQUIPMENT_MOVE_CONFLICT_CODE) return null;
-  const details = e.details as OfficeEquipmentMoveConflictDetails | undefined;
-  return details?.current ?? null;
-}
-
-/** The "from" side as the card shows it: the move's optimistic lock is exactly these five fields. */
-function shownPlace(equipment: OfficeEquipmentDto): MoveOfficeEquipmentSide {
-  return {
-    objectId: equipment.object.id,
-    departmentId: equipment.department?.id ?? null,
-    location: equipment.location,
-    state: equipment.state,
-    stateNote: equipment.stateNote,
-  };
-}
-
-/** Место словами — тем же порядком, каким его называет отказ сервера: пустые части опускаются. */
-function placeWords(place: OfficeEquipmentMovePlaceDto): string {
-  return [
-    place.objectName,
-    place.location,
-    officeEquipmentStateLabels[place.state],
-    place.stateNote,
-  ]
-    .filter((part) => part !== '')
-    .join(' · ');
 }
 
 /**
@@ -162,8 +101,10 @@ export function EquipmentMoveModal({
 
   const declared = useMemo(() => declaredPlace(request), [request]);
 
+  // Sites by name, searchable by code (ADR 0253).
   const { data: objectOptions = [] } = useQuery({
-    ...objectOptionsQuery({ activeOnly: true }),
+    ...objectRecordsQuery(true),
+    select: officeEquipmentObjectChoices,
     enabled: !!equipment,
   });
   const { data: departmentOptions = [] } = useQuery({
@@ -317,7 +258,11 @@ export function EquipmentMoveModal({
           label="Объект"
           rules={[{ required: true, message: 'Выберите объект' }]}
         >
-          <Select showSearch optionFilterProp="label" options={objectOptions} />
+          <Select
+            showSearch
+            optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
+            options={objectOptions}
+          />
         </Form.Item>
 
         <Form.Item name="location" label="Место внутри объекта">

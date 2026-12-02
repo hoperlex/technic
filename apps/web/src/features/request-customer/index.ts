@@ -35,13 +35,3 @@ export type {
   RequestCustomerFilter,
   RequestCustomerFilterInput,
 } from './model/useRequestCustomerFilter';
-/** Поле заказчика оргтехники (Р11, Р11а, Р11б, Р12) — со своей осью и своей площадкой. */
-export { ServiceRequestCustomerField } from './ui/ServiceRequestCustomerField';
-export type { ServiceRequestCustomerFieldProps } from './ui/ServiceRequestCustomerField';
-export { useServiceRequestCustomer } from './model/useServiceRequestCustomer';
-export type {
-  ServiceRequestCustomer,
-  ServiceRequestCustomerEquipment,
-  ServiceRequestCustomerInput,
-  ServiceRequestCustomerSnapshot,
-} from './model/useServiceRequestCustomer';

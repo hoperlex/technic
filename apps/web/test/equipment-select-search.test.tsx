@@ -74,7 +74,7 @@ function renderForm(units: OfficeEquipmentRequestOptionDto[], over: RouteMap = {
   return http;
 }
 
-/** Поле «Какой аппарат» целиком: у формы селектов несколько, и искать надо в своём. */
+/** Поле «Наименование аппарата» целиком: у формы селектов несколько, и искать надо в своём. */
 const equipmentField = (): HTMLElement =>
   document.getElementById('officeEquipmentId')!.closest('.ant-select') as HTMLElement;
 

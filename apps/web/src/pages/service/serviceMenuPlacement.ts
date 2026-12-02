@@ -48,7 +48,7 @@ export const STATUS_TAG_ONLY = new Set<string>([
  *
  * Moving equipment edits directory master data, and doing it without opening the request is the
  * very source of "recorded here, standing there" mismatches that have their own review (backlog
- * §12). Its one entry is in the request card: a button next to «Какой аппарат», where the
+ * §12). Its one entry is in the request card: a button next to «Наименование аппарата», where the
  * equipment details are read. The six status arcs live on the tag in both list forms.
  */
 const HIDDEN_EVERYWHERE_IN_LIST = new Set<string>(['move-equipment', ...STATUS_TAG_ONLY]);

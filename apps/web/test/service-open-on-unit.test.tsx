@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import type { AuthUser, OfficeEquipmentRequestOptionDto } from '@technic/contracts';
 import { json, mockHttp, type HttpMock } from './http';
 import { renderWithUser } from './render';
@@ -14,8 +14,9 @@ import { ServiceRequestForm } from '../src/pages/service/ServiceRequestForm';
  *
  * The server no longer refuses a second open request on a unit, so the hint is the only place
  * where the requester learns about the first one. What is checked: the hint asks the ordinary list
- * with the unit and `openOnly`, names only open requests of the chosen kind, stays silent when
- * there are none, and is never asked while editing (the unit cannot change there).
+ * with the unit and `openOnly`, names every open request of any kind (the form has one kind since
+ * ADR 0253, an old consumables request still open on the unit is still worth knowing about), stays
+ * silent when there are none, and is never asked while editing (the unit cannot change there).
  */
 
 const NORTH = objectDto();
@@ -69,30 +70,19 @@ function renderForm(
 }
 
 describe('hint about requests already open on the unit', () => {
-  it('names the open requests of the same kind and links to them', async () => {
+  it('names the open requests of every kind and links to them', async () => {
     const http = renderForm([OPEN_REPAIR, HELD_REPAIR, OPEN_CONSUMABLE, ACCEPTED_REPAIR]);
 
     expect(await screen.findByText(/По этому аппарату уже открыты заявки/)).toBeDefined();
     const links = screen.getAllByRole('link').filter((a) => /^СО-\d+$/.test(a.textContent ?? ''));
-    expect(links.map((a) => a.textContent)).toEqual(['СО-21', 'СО-22']);
+    // The old consumables request is named too; the accepted one is not (closed).
+    expect(links.map((a) => a.textContent)).toEqual(['СО-21', 'СО-22', 'СО-23']);
     expect(links[0]!.getAttribute('href')).toBe('/office-equipment?tab=requests&open=sr-21');
     expect(links[0]!.getAttribute('target')).toBe('_blank');
 
     const query = http.lastCall('GET /service-requests')!.query;
     expect(query.get('equipmentId')).toBe(UNIT.id);
     expect(query.get('openOnly')).toBe('true');
-  });
-
-  it('follows the chosen kind', async () => {
-    renderForm([OPEN_REPAIR, OPEN_CONSUMABLE]);
-    await screen.findByText(/По этому аппарату уже открыта заявка/);
-
-    fireEvent.click(screen.getByText('Расходники'));
-
-    await waitFor(() => {
-      expect(screen.queryByRole('link', { name: 'СО-21' })).toBeNull();
-    });
-    expect(screen.getByRole('link', { name: 'СО-23' })).toBeDefined();
   });
 
   it('says nothing when the unit has no open request', async () => {

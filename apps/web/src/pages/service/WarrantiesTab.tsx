@@ -3,8 +3,11 @@ import { useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { WARRANTY_EXPIRING_DAYS, type ServiceWarrantyRowDto } from '@technic/contracts';
 import { serviceRequestKeys, serviceRequestsApi } from '@entities/service-request';
-import { officeEquipmentTypeOptionsQuery } from '@entities/office-equipment';
-import { objectOptionsQuery } from '@entities/object';
+import {
+  officeEquipmentObjectChoices,
+  officeEquipmentTypeOptionsQuery,
+} from '@entities/office-equipment';
+import { objectRecordsQuery } from '@entities/object';
 import { departmentOptionsQuery } from '@entities/department';
 import { useAuth } from '@entities/session';
 import { DataTable, PageTableLayout, sortOptionsFrom, type FilterDefinition } from '@shared/ui';
@@ -78,9 +81,12 @@ export function WarrantiesTab() {
     }),
   );
 
-  const { data: objectOptions = [], isSuccess: objectsReady } = useQuery(
-    objectOptionsQuery({ activeOnly: false }),
-  );
+  // Sites by name, searchable by code (ADR 0253): `ServiceFilterBar` and the phone sheet search
+  // `FILTER_OPTION_SEARCH_PROPS`, which is what makes the code still find the site.
+  const { data: objectOptions = [], isSuccess: objectsReady } = useQuery({
+    ...objectRecordsQuery(false),
+    select: officeEquipmentObjectChoices,
+  });
   const { data: departmentOptions = [], isSuccess: departmentsReady } =
     useQuery(departmentOptionsQuery());
   // Перечень типов закрыт правом справочника: сервису он недоступен (Р7), и спрашивать его за
@@ -174,10 +180,10 @@ export function WarrantiesTab() {
   const grid = {
     canClaim: can('serviceRequests.create'),
     /*
-     * Обращение заводится ПО АППАРАТУ: форма ставит его в поле «Какой аппарат» и не даёт менять
-     * (Р26). У гарантии на работу по заявке БЕЗ аппарата (Р8) ставить туда нечего, поэтому строка
-     * такую кнопку и не показывает — решает это `warrantyGrid` по тому же признаку. Здесь стоит
-     * вторая половина того же правила: без единицы обращение не открывается вовсе, и молчание
+     * Обращение заводится ПО АППАРАТУ: форма ставит его в поле «Наименование аппарата» и не даёт
+     * менять (Р26). У гарантии на работу по заявке БЕЗ аппарата (Р8) ставить туда нечего, поэтому
+     * строка такую кнопку и не показывает — решает это `warrantyGrid` по тому же признаку. Здесь
+     * стоит вторая половина того же правила: без единицы обращение не открывается вовсе, и молчание
      * честнее окна с пустым обязательным полем.
      *
      * Сама строка при этом остаётся в реестре: гарантия на работу существует и там, где предмета в

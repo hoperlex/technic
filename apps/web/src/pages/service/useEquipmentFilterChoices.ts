@@ -7,8 +7,11 @@ import {
   WARRANTY_EXPIRING_DAYS,
   type OfficeEquipmentWarrantyFilter,
 } from '@technic/contracts';
-import { officeEquipmentTypeOptionsQuery } from '@entities/office-equipment';
-import { objectOptionsQuery } from '@entities/object';
+import {
+  officeEquipmentObjectChoices,
+  officeEquipmentTypeOptionsQuery,
+} from '@entities/office-equipment';
+import { objectRecordsQuery } from '@entities/object';
 import { departmentOptionsQuery } from '@entities/department';
 
 const warrantyFilterLabels: Record<OfficeEquipmentWarrantyFilter, string> = {
@@ -40,8 +43,10 @@ export function useEquipmentFilterChoices(params: {
   const objectsEnabled = wanted('objectId', params.objectId);
   const departmentsEnabled = wanted('departmentId', params.departmentId);
   const types = useQuery({ ...officeEquipmentTypeOptionsQuery(), enabled: typesEnabled });
+  // Sites by name, searchable by code (ADR 0253); the select must search `FILTER_OPTION_SEARCH_PROPS`.
   const objects = useQuery({
-    ...objectOptionsQuery({ activeOnly: false }),
+    ...objectRecordsQuery(false),
+    select: officeEquipmentObjectChoices,
     enabled: objectsEnabled,
   });
   const departments = useQuery({ ...departmentOptionsQuery(), enabled: departmentsEnabled });

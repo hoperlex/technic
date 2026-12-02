@@ -235,7 +235,7 @@ describe('«Не нашли технику?» у заказчика без пр�
     // Контекст собран за человека: что искал и где стоит техника — иначе первым ответом поддержки
     // будет вопрос об этом же.
     expect(await screen.findByText(/Искал: HP LaserJet 107w/)).toBeDefined();
-    expect(screen.getByText(/Объект: ОБ-1 — ЖК Северный/)).toBeDefined();
+    expect(screen.getByText(/Объект: ЖК Северный/)).toBeDefined();
 
     fireEvent.click(screen.getByRole('button', { name: /Написать в техподдержку/ }));
     expect(await screen.findByText('Техподдержка')).toBeDefined();

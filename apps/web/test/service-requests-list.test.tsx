@@ -149,7 +149,7 @@ describe('список заявок на обслуживание: колонк�
     renderTab(EXECUTOR, [assignedServiceRequest()]);
     expect(await screen.findByText('СО-14')).toBeDefined();
     expect(shown('Объект')).toBe(true);
-    expect(shown('Контакт')).toBe(true);
+    expect(shown('Заявитель')).toBe(true);
     // Шаг живёт второй строкой столбца состояния, а не своей колонкой: подпись одна на все стороны
     // и лицо ей меняет только префикс (Р101).
     expect(shown('Вам: принять в работу')).toBe(true);

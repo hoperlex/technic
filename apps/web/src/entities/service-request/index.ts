@@ -30,6 +30,7 @@ export {
   type ConsumableFactRow,
 } from './model/consumables';
 export { serviceRequestDisplayStatusOf } from './model/displayStatus';
+export { serviceRequestRequesterLine } from './model/requester';
 export { serviceChatErrorLabels } from './model/fieldLabels';
 export { serviceRepeatHint, serviceRepeatSummary } from './model/repeat';
 export {

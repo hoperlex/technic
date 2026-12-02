@@ -10,8 +10,8 @@ import {
 } from '@technic/contracts';
 import {
   serviceRequestObjectLabel,
+  serviceRequestRequesterLine,
   serviceStatusLine,
-  statusAgeLabel,
   UrgentTag,
 } from '@entities/service-request';
 import { WarrantyTag } from '@entities/office-equipment';
@@ -102,13 +102,10 @@ export function serviceRequestViewFields({
             ) : (
               <Typography.Text type="secondary">{statusLine.text}</Typography.Text>
             ))}
-          {/* Не «в статусе»: возраст обнуляется от смены того, кого ждут, а не статуса (Р4) —
-              предъявленный объём работ и переданная другому исполнителю заявка статуса не меняют, а
-              ожидание начинают заново. Подпись обязана называть то, что показано, — и та же
-              формулировка стоит подсказкой у тега состояния. */}
-          <Typography.Text type="secondary">
-            ждёт {statusAgeLabel(request.statusChangedAt)}
-          </Typography.Text>
+          {/* Who asked and since when, not the wait (customer remark 2, ADR 0253): the wait is
+              measured from the last change of whoever is waited on and lives in the status tag's
+              own age suffix; this line says whose request it is. */}
+          <Typography.Text type="secondary">{serviceRequestRequesterLine(request)}</Typography.Text>
         </Space>
       ),
       full: true,
@@ -154,7 +151,7 @@ export function serviceRequestViewFields({
       : []),
     {
       key: 'equipment',
-      label: 'Какой аппарат',
+      label: 'Наименование аппарата',
       full: true,
       children: (
         <Space orientation="vertical" size={2}>
@@ -240,7 +237,7 @@ export function serviceRequestViewFields({
     },
     {
       key: 'responsible',
-      label: 'Кто обращается',
+      label: 'Заявитель',
       children: (
         <ResponsibleValue name={request.responsibleName} phone={request.responsiblePhone} />
       ),
@@ -356,16 +353,23 @@ export function serviceRequestViewFields({
       children: `${request.createdByName} · ${formatDateTime(request.createdAt)}`,
     },
     /*
-     * «Комментарий» заявителя остался, а «Примечание исполнителя» ушло (ADR 0141): первое — часть
-     * постановки задачи, его пишут до того, как заявка кому-либо адресована; второе было
-     * перезаписываемым полем на всю заявку, и его заменила лента обсуждения, где видно, кто, когда
-     * и кому сказал. Двух мест для одного текста у карточки больше нет.
+     * The requester's comment is shown only when there is one (ADR 0253). The form no longer asks it
+     * («Что ещё важно знать» is gone), but requests filed before keep theirs, and it is part of the
+     * task statement — so it stays readable. A dash on every new request would read as "forgot to
+     * fill in" a field nobody can fill any more.
+     *
+     * The «Примечание исполнителя» went earlier (ADR 0141): the chat shows who said what and when,
+     * and a second place for one text would answer "what did the service say" twice.
      */
-    {
-      key: 'comment',
-      label: 'Что ещё важно знать',
-      full: true,
-      children: request.comment || '—',
-    },
+    ...(request.comment
+      ? [
+          {
+            key: 'comment',
+            label: 'Комментарий',
+            full: true,
+            children: request.comment,
+          },
+        ]
+      : []),
   ];
 }

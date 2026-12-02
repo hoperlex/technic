@@ -99,3 +99,5 @@ export {
   type OfficeEquipmentDeactivationWarning,
 } from './model/deactivation';
 export { officeEquipmentErrorMessage } from './model/errorMessage';
+/** Site choices named without the code, the code kept searchable (ADR 0253). */
+export { officeEquipmentObjectChoices } from './model/objectChoices';

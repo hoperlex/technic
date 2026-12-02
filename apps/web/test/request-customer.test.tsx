@@ -5,23 +5,18 @@ import { Form, type FormInstance } from 'antd';
 import type { AuthUser, DepartmentDto, ObjectDto } from '@technic/contracts';
 import {
   RequestCustomerSelect,
-  ServiceRequestCustomerField,
   useRequestCustomerFilter,
   useRequestCustomerOptions,
-  useServiceRequestCustomer,
   type RequestCustomerFilter,
   type RequestCustomerInput,
   type RequestCustomerOptions,
-  type ServiceRequestCustomer,
-  type ServiceRequestCustomerEquipment,
-  type ServiceRequestCustomerSnapshot,
 } from '@features/request-customer';
 import { json, mockHttp, type HttpMock } from './http';
 import { renderWithUser } from './render';
 import { authUser, departmentUser, shtabUser } from './factories/auth';
 import { list } from './factories/common';
 import { objectDto } from './factories/waste';
-import { openSelectOptions, selectOption } from './antd';
+import { openSelectOptions } from './antd';
 
 /**
  * Подбор заказчика «Объект/отдел» (план `docs/department-requests-plan.md`, §9 п. 1).
@@ -31,10 +26,11 @@ import { openSelectOptions, selectOption } from './antd';
  * спецтехники (Р4) и граница разбора ключа (Р2а). Формы и списки подключают его своей волной,
  * поэтому смотрим на сам модуль — на хуки и на поля, а не на страницы.
  *
- * Единиц в нём четыре, и каждая отвечает своему потребителю: `useRequestCustomerOptions` — состав,
+ * Единиц в нём три, и каждая отвечает своему потребителю: `useRequestCustomerOptions` — состав,
  * `RequestCustomerSelect` — само поле, `useRequestCustomerFilter` — фильтр списка одной парой
- * параметров (Р9), `useServiceRequestCustomer` с `ServiceRequestCustomerField` — заказчик заявки
- * на обслуживание оргтехники со своей осью и своей площадкой (Р11, Р11а, Р11б, Р12).
+ * параметров (Р9). Заказчик заявки оргтехники со своей осью (`useServiceRequestCustomer`) ушёл вместе с
+ * полем «Для кого заявка» (ADR 0253): форма больше не спрашивает заказчика, а режимы состава, которыми
+ * он пользовался, остаются у общего хука и проверяются ниже.
  *
  * Роли не перечисляются нигде: сценарий задаёт учётку с осью (штаб, сотрудник отдела) либо без
  * неё, а правило считает `useObjectScope`/`useDepartmentScope` — те же, по которым живёт портал.
@@ -468,182 +464,5 @@ describe('фильтр списка одной парой параметров (
 
     await waitFor(() => expect(mobileSelect().options).toHaveLength(1));
     expect(mobileSelect().disabled).toBe(true);
-  });
-});
-
-/** Заказчик заявки на обслуживание: своя ось, своя площадка и своя запертость (Р11, Р11а, Р12). */
-const SERVICE_FIELD_LABEL = 'Заказчик';
-
-const KYOCERA: ServiceRequestCustomerEquipment = {
-  objectId: 'obj-1',
-  objectLabel: 'ОБ-1 — ЖК Северный',
-  departmentId: null,
-};
-const BROTHER: ServiceRequestCustomerEquipment = {
-  objectId: 'obj-2',
-  objectLabel: 'ОБ-2 — ЖК Южный',
-  departmentId: null,
-};
-
-let service: ServiceRequestCustomer;
-let pickUnit: (unit: ServiceRequestCustomerEquipment | null) => void;
-
-function ServiceHarness({
-  request,
-  unit,
-}: {
-  request: ServiceRequestCustomerSnapshot | null;
-  unit: ServiceRequestCustomerEquipment | null;
-}) {
-  const [instance] = Form.useForm();
-  const [current, setCurrent] = useState(unit);
-  form = instance;
-  pickUnit = setCurrent;
-  service = useServiceRequestCustomer({ request, equipment: current });
-  // Состав спрашивается теми же помощниками, что и у заказа ТС: механизм у них общий, разные —
-  // правила состава.
-  customer = service;
-  return (
-    <Form form={instance} layout="vertical">
-      <Form.Item name="customer" label={SERVICE_FIELD_LABEL}>
-        <ServiceRequestCustomerField customer={service} open />
-      </Form.Item>
-    </Form>
-  );
-}
-
-function renderService(options: {
-  user: AuthUser;
-  request?: ServiceRequestCustomerSnapshot | null;
-  unit?: ServiceRequestCustomerEquipment | null;
-}): HttpMock {
-  const http = mockHttp({
-    'GET /objects': () => json(list(OBJECTS)),
-    'GET /departments': () => json(list(DEPARTMENTS)),
-  });
-  renderWithUser(<ServiceHarness request={options.request ?? null} unit={options.unit ?? null} />, {
-    user: options.user,
-  });
-  return http;
-}
-
-/** Что стоит в поле — значением формы: тело запроса собирается из него же. */
-const fieldValue = () => form.getFieldValue('customer');
-
-describe('оргтехника: смена единицы пересобирает площадку (Р11а, К10)', () => {
-  it('площадка становится объектом выбранной сейчас единицы', async () => {
-    const http = renderService({ user: OFFICE, unit: KYOCERA });
-
-    await waitFor(() => expect(fieldValue()).toBe('object:obj-1'));
-    // Справочник объектов не спрашивается: площадка — снимок единицы, а не выбор из справочника.
-    expect(http.countOf('GET /objects')).toBe(0);
-
-    act(() => pickUnit(BROTHER));
-
-    // Прежний ключ остался бы заявкой на объект, где аппарата уже нет.
-    await waitFor(() => expect(fieldValue()).toBe('object:obj-2'));
-    await expectGroups([
-      ['Площадка', ['object:obj-2']],
-      ['Отделы', ['department:dep-1', 'department:dep-2']],
-    ]);
-  });
-
-  it('отдел-заказчик сменой единицы не трогается', async () => {
-    renderService({ user: OFFICE, unit: KYOCERA });
-    await waitFor(() => expect(fieldValue()).toBe('object:obj-1'));
-
-    await selectOption(SERVICE_FIELD_LABEL, 'ПТО — Производственно-технический');
-    act(() => pickUnit(BROTHER));
-
-    // Отдел про то, кто просит, а не про то, где стоит аппарат: единицу сменили — заказчик прежний.
-    await expectGroups([
-      ['Площадка', ['object:obj-2']],
-      ['Отделы', ['department:dep-1', 'department:dep-2']],
-    ]);
-    expect(fieldValue()).toBe('department:dep-1');
-  });
-
-  it('до выбора единицы поле заперто: площадки без неё нет вовсе', async () => {
-    renderService({ user: OFFICE });
-
-    await expectGroups([['Отделы', ['department:dep-1', 'department:dep-2']]]);
-    expect(service.disabled).toBe(true);
-    expect(service.siteKey).toBeNull();
-    expect(fieldValue()).toBeUndefined();
-  });
-});
-
-describe('оргтехника: площадка роли отдела ограничена принадлежностью техники (Р12)', () => {
-  it('по технике своего отдела площадка предлагается', async () => {
-    renderService({
-      user: departmentUser('dep-1'),
-      unit: { ...KYOCERA, departmentId: 'dep-1' },
-    });
-
-    await expectGroups([
-      ['Площадка', ['object:obj-1']],
-      ['Отделы', ['department:dep-1']],
-    ]);
-  });
-
-  it('по чужой технике площадки нет: сервер ответил бы на неё 403', async () => {
-    renderService({
-      user: departmentUser('dep-1'),
-      unit: { ...KYOCERA, departmentId: 'dep-9' },
-    });
-
-    await expectGroups([['Отделы', ['department:dep-1']]]);
-    expect(service.siteKey).toBeNull();
-  });
-
-  it('по неразмеченной технике площадки нет тоже', async () => {
-    // Без отдела-заказчика такую заявку не держит ни одна отдельская колонка: автор перестал бы
-    // видеть то, что сам завёл, — потому сервер и отвечает на неё 403.
-    renderService({ user: departmentUser('dep-1'), unit: KYOCERA });
-
-    await expectGroups([['Отделы', ['department:dep-1']]]);
-    expect(service.siteKey).toBeNull();
-  });
-});
-
-describe('оргтехника: ключи открытия окна собирает хук (Р11а, К7)', () => {
-  const FOREIGN: ServiceRequestCustomerSnapshot = {
-    object: { id: 'obj-7', code: 'ОБ-7', name: 'Склад-2' },
-    customerDepartment: { id: 'dep-9', code: 'ИТ', name: 'Служба ИТ' },
-    equipmentDepartment: null,
-  };
-
-  it('заказчик-отдел читается отделом, а не объектом заявки', async () => {
-    // Ловушка `costTargetOf`: он смотрит объект раньше отдела, а у сервисной заявки заполнены оба —
-    // прогнанный через него заказчик-отдел показался бы площадкой.
-    renderService({ user: departmentUser('dep-1'), request: FOREIGN });
-
-    await expectGroups([['Отделы', ['department:dep-9', 'department:dep-1']]]);
-    expect(service.savedKey).toBe('department:dep-9');
-    // Значение поля ставит форма: поле не выдумывает заказчика за неё и чужого не сбрасывает.
-    expect(fieldValue()).toBeUndefined();
-  });
-
-  it('заказчик-площадка читается объектом заявки, а не действующим справочником', async () => {
-    renderService({
-      user: departmentUser('dep-1'),
-      request: { ...FOREIGN, customerDepartment: null },
-    });
-
-    // Площадка чужой заявки этой учётке не положена (Р12) — предлагать её нечем, и `siteKey` пуст.
-    // Но заведённого заказчика правка не сбрасывает: сохранённый вариант держится в списке своей
-    // группой, иначе форма отправила бы изменение, которого человек не делал.
-    await expectGroups([
-      ['Площадка', ['object:obj-7']],
-      ['Отделы', ['department:dep-1']],
-    ]);
-    expect(service.savedKey).toBe('object:obj-7');
-    expect(service.siteKey).toBeNull();
-  });
-
-  it('единственный отдел учётки отдан ключом — им форма и открывает новую заявку', async () => {
-    renderService({ user: departmentUser('dep-1'), unit: KYOCERA });
-
-    await waitFor(() => expect(service.soleDepartmentKey).toBe('department:dep-1'));
   });
 });

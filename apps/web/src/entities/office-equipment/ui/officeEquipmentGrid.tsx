@@ -113,14 +113,9 @@ export function officeEquipmentColumns({
       dataIndex: 'object',
       searchable: false,
       width: 200,
-      // Код объекта первой строкой: им площадку и называют между собой, наименование — под ним.
-      render: (_v, r) => (
-        <>
-          {r.object.code}
-          <br />
-          <Typography.Text type="secondary">{r.object.name}</Typography.Text>
-        </>
-      ),
+      // Name only: the customer removed object codes from office-equipment screens. The server sorts
+      // this column by name, so the visible text and the row order agree.
+      render: (_v, r) => r.object.name,
     }),
     textColumn<OfficeEquipmentDto>({
       key: 'department',
@@ -229,7 +224,7 @@ export function officeEquipmentCard({
         ? `${r.type.name} · ${officeEquipmentSpecLine(r.specs)}`
         : r.type.name,
     lines: [
-      (r) => `${r.object.code} — ${r.object.name}`,
+      (r) => r.object.name,
       (r) => (r.department ? `Отдел: ${r.department.name}` : 'Отдел: не закреплена'),
       (r) =>
         r.state === 'on_site' ? (

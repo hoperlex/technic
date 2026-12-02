@@ -28,17 +28,15 @@ export interface EquipmentCandidateDraft {
   /** Тип словами: плашка под полем называет аппарат, а не идентификаторы справочников. */
   typeName: string;
   /**
-   * Площадка заявленного аппарата — в том виде, в каком её читает подбор заказчика заявки.
+   * The site of the reported unit, in the shape the request's customer pick used to read.
    *
-   * ФОРМОЙ ПОДБОРА, А НЕ ОДНОЙ ПОДПИСЬЮ, и это не удобство вызова. Заказчик заявки на обслуживание
-   * считается по площадке ВЫБРАННОЙ ЕДИНИЦЫ, а единицы здесь нет вовсе — поле «Для кого заявка»
-   * осталось бы запертым «до выбора техники» навсегда, то есть заявку с сообщением нельзя было бы
-   * отправить в принципе. Место при этом уже названо самим человеком (Р7), и спрашивать его второй
-   * раз незачем.
+   * The shape stays although the form has no «Для кого заявка» field since ADR 0253: the notice
+   * under the equipment field reads only `objectLabel`. The place is already named by the person
+   * (Р7), so nothing asks for it a second time — and a unit-less message cannot wait for a unit
+   * choice that never comes.
    *
-   * `departmentId` — всегда `null`: отдела-владельца у наблюдения нет (Р7), его проставляет
-   * проверяющий в форме карточки. Для роли отдела это означает, что площадка ей в подборе не
-   * предложится, и заказчиком останется её отдел, — ровно то же, что делает сервер.
+   * `departmentId` is always `null`: an observation has no owner department (Р7), the reviewer sets
+   * it in the card form.
    */
   site: { objectId: string; objectLabel: string; departmentId: null };
 }

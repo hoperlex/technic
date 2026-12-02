@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { type OfficeEquipmentDto } from '@technic/contracts';
 import {
   DataTable,
+  FILTER_OPTION_SEARCH_PROPS,
   FilterReset,
   PageTableLayout,
   sortOptionsFrom,
@@ -182,7 +183,7 @@ export function EquipmentTab() {
       <Select
         allowClear
         showSearch
-        optionFilterProp="label"
+        optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
         placeholder="Все объекты"
         style={{ width: 240 }}
         options={objectOptions}

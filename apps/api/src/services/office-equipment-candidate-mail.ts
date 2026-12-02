@@ -167,7 +167,6 @@ export interface CandidateLetterData {
   serialNumber: string;
   inventoryNumber: string;
   objectId: string;
-  objectCode: string;
   objectName: string;
   location: string;
   comment: string;
@@ -192,7 +191,6 @@ export async function loadCandidateLetterData(
     .select({
       c: officeEquipmentCandidates,
       typeName: officeEquipmentTypes.name,
-      objectCode: constructionObjects.code,
       objectName: constructionObjects.name,
       authorName: users.fullName,
       departmentName: departments.name,
@@ -233,7 +231,6 @@ export async function loadCandidateLetterData(
     serialNumber: row.c.serialNumber,
     inventoryNumber: row.c.inventoryNumber,
     objectId: row.c.objectId,
-    objectCode: row.objectCode,
     objectName: row.objectName,
     location: row.c.location,
     comment: row.c.comment,
@@ -691,9 +688,7 @@ function buildCandidateLetter(
   const lines = [
     `Техника: ${candidateTitle(data)}`,
     `Тип: ${data.typeName}`,
-    ...(fields.place
-      ? [`Где стоит: ${data.objectCode} — ${data.objectName}, ${data.location}`]
-      : []),
+    ...(fields.place ? [`Где стоит: ${data.objectName}, ${data.location}`] : []),
     ...(fields.department && data.authorDepartmentName
       ? [`Отдел заявителя: ${data.authorDepartmentName}`]
       : []),

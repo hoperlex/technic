@@ -28,17 +28,20 @@ export function serviceRequestEquipmentName(request: Pick<ServiceRequestDto, 'eq
 }
 
 /**
- * Площадка заявки — «код — наименование»; `null` — площадки нет вовсе.
+ * The request's site by NAME, without the code (customer remark 2, ADR 0253); `null` — no site at
+ * all.
  *
- * Пустеет она только вместе с аппаратом и только у заявки «от отдела»: у аппарата площадка есть
- * всегда (`CHECK` предмета, Р7). Поэтому `null` здесь читается как «эта заявка не про площадку», а
- * не как «площадку не показали», — и строку с ней место показа обязано убрать целиком.
+ * It is empty only together with the unit and only on a request "from a department": a unit always
+ * has a site (the subject `CHECK`). So `null` reads "this request is not about a site", not "the
+ * site was not shown", and the place that shows it must drop the whole line.
+ *
+ * The code is not lost: lists search it (`searchText` of the site choices) and the directory of
+ * sites keeps it. Letters use the same wording through `officeEquipmentPlaceWords`.
  */
 export function serviceRequestObjectLabel(
   request: Pick<ServiceRequestDto, 'object'>,
 ): string | null {
-  const { object } = request;
-  return object ? `${object.code} — ${object.name}` : null;
+  return request.object?.name ?? null;
 }
 
 /**
@@ -65,7 +68,6 @@ export function serviceRequestCurrentPlaceLine(
   const place = request.currentPlace ?? null;
   if (!place) return null;
   return officeEquipmentPlaceWords({
-    objectCode: place.object.code,
     objectName: place.object.name,
     location: place.location,
     state: place.state,

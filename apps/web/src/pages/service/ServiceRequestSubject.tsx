@@ -1,12 +1,12 @@
 import { useEffect, useRef } from 'react';
 import { Alert, Checkbox, Descriptions, Form, Space, Typography } from 'antd';
 import { useQuery } from '@tanstack/react-query';
-import type { ServiceRequestDto } from '@technic/contracts';
-import { objectOptionsQuery } from '@entities/object';
-import { WarrantyTag } from '@entities/office-equipment';
+import { canPickAnyServiceSubject, type ServiceRequestDto } from '@technic/contracts';
+import { objectRecordsQuery } from '@entities/object';
+import { officeEquipmentObjectChoices, WarrantyTag } from '@entities/office-equipment';
 import { serviceRequestEquipmentName, serviceRequestPlaceLine } from '@entities/service-request';
 import { useAuth, useDepartmentScope, useObjectScope } from '@entities/session';
-import { AutoSelect } from '@shared/ui';
+import { AutoSelect, FILTER_OPTION_SEARCH_PROPS } from '@shared/ui';
 
 /**
  * Выбранная единица глазами этого блока: реквизиты снимка и два ответа об области (Р2 плана
@@ -175,9 +175,8 @@ export function ServiceRequestSubject({
  * увидел — видимость объектной роли считается именно этой колонкой, Р4).
  *
  * НАЗЫВАЕТ РАСХОЖДЕНИЕ СЛОВАМИ, а не значком: «стоит не у вас» без имени площадки не отвечает на
- * единственный вопрос, ради которого плашку и читают, — «тот ли это аппарат». Названия объектов в
- * компании повторяются («Склад»), поэтому подпись идёт с кодом — той же строкой, что и «Где стоит»
- * над ней.
+ * единственный вопрос, ради которого плашку и читают, — «тот ли это аппарат». Площадка названа без
+ * кода, как и везде в оргтехнике (ADR 0253), — той же строкой, что и «Где стоит» над ней.
  *
  * РАЗВИЛКА ЧИТАЕТСЯ ТОЛЬКО ПО ДВУМ ПРИЗНАКАМ СЕРВЕРА (Р2), и своей оси у портала здесь нет:
  *
@@ -229,24 +228,21 @@ function ServiceRequestForeignScopeAlert({ selected }: { selected: SubjectEquipm
  * единице: выбрали аппарат A, отметили расхождение, назвали объект — а потом сменили аппарат на B,
  * — и оставленная пара заявляет про B то, чего никто не говорил. Сервер такое не отвергнет (он
  * проверяет область заявителя, а не различие), и в очередь расхождений ИТ-службы пришла бы ложная
- * строка, которую разбирал бы живой человек. Правило живёт у самой пары, ровно как правило площадки
- * живёт у поля заказчика (К10), а не у формы, которая их только расставляет.
+ * строка, которую разбирал бы живой человек. Правило живёт у самой пары, а не у формы, которая их
+ * только расставляет.
  *
- * У АППАРАТА ВНЕ СВОЕЙ ОБЛАСТИ ПАРА НЕ ЗАЯВЛЯЕТСЯ, А СЛЕДУЕТ ИЗ ФОРМЫ (план предмета заявки, Р5,
- * Р6), и спрашивают её по-разному две оси:
+ * For a unit outside the author's sites the pair is not declared, it follows from the form: the
+ * author names his own site directly. Since ADR 0253 both axes are asked here — the form no longer
+ * has a «Для кого заявка» field where an object-axis author used to name the site, so the question
+ * has one home for everyone. The list is the author's own sites: the sites of the author's
+ * departments (`departmentObjectIds`, ADR 0062) for a department role, the author's own objects for
+ * an object role — the same restriction the server answers 422 for.
  *
- *   * ОБЪЕКТНАЯ — не спрашивает здесь ничего. Своя площадка выбирается в поле «Для кого заявка» и
- *     одним решением становится и заказчиком, и объектом пары (Р5): второе поле про то же самое
- *     означало бы два ответа на один вопрос — и заявку, у которой заказчик и место разъехались;
- *   * ОТДЕЛЬСКАЯ — спрашивает площадку отдельно (Р6): заказчиком там уходит свой отдел, а место
- *     аппарата отделом не задаётся вовсе. Выбор ограничен площадками своих отделов
- *     (`departmentObjectIds`, ADR 0062) — тем же отбором, каким сервер отвечает 422 на чужую.
- *
- * Галочки в обоих случаях нет: расхождение здесь не заявляют — оно уже названо справочником, и
- * предлагать подтвердить его вручную значило бы спрашивать «точно ли аппарат там, где он стоит».
- * Площадок у отдела может не оказаться вовсе; тогда поля нет и пары нет — заявка запишется на
- * объект карточки и удержится в области своим отделом-заказчиком, а требовать невыполнимого от
- * человека с пустым списком портал не вправе.
+ * There is no checkbox in either case: the directory has already named the mismatch, and asking
+ * the person to confirm it by hand would be asking "is the unit really where it stands". A
+ * department may have no sites at all; then there is no field and no pair — the request is written
+ * on the card's site and held in scope by its customer department, and the portal may not demand
+ * the impossible from a person with an empty list.
  */
 function ServiceRequestObjectOverride({
   /** Аппарат стоит вне площадок учётки (`objectInOwnScope: false`). */
@@ -276,25 +272,31 @@ function ServiceRequestObjectOverride({
   }, [equipmentId, form]);
 
   /*
-   * Площадки своих отделов спрашиваются готовым списком учётки (ADR 0062, ADR 0144), а не
-   * выводятся из её отделов: связь «отдел ↔ площадка» портал знает целиком, и второй способ её
-   * посчитать разошёлся бы с серверным (`resolveEquipmentObject`) на первой же правке привязок.
-   * Тот же список читает и площадка сообщения о технике (`ReportEquipmentModal`).
+   * The author's own sites come from the account, not from a second derivation here: the
+   * department-to-site relation is known to the portal as a ready list (ADR 0062, ADR 0144), and a
+   * second way to compute it would diverge from the server's `resolveEquipmentObject` on the first
+   * edit of the links. The same list feeds the site of a «Сообщить об аппарате» message
+   * (`ReportEquipmentModal`).
    */
-  const departmentObjectIds = user?.departmentObjectIds ?? [];
-  const askOwnSite =
-    foreignSite && departmentScope.isDepartmentRole && !!departmentObjectIds.length;
-  // Заявленное расхождение спрашивают только у аппарата СВОЕЙ площадки: у чужой оно уже факт.
+  const ownSiteIds = departmentScope.isDepartmentRole
+    ? (user?.departmentObjectIds ?? [])
+    : objectScope.isObjectRole
+      ? (user?.constructionObjectIds ?? [])
+      : [];
+  const askOwnSite = foreignSite && ownSiteIds.length > 0;
+  // The declared mismatch is asked only about a unit on the author's OWN site: on a foreign one it
+  // is already a fact.
   const claimed = !foreignSite;
 
   const { data: objectOptions = [], isFetching } = useQuery({
-    ...objectOptionsQuery(),
-    // Список нужен только раскрытому полю: у нетронутой галочки выбирать не из чего.
+    ...objectRecordsQuery(true),
+    select: officeEquipmentObjectChoices,
+    // The list is needed only by an open field: an untouched checkbox has nothing to choose from.
     enabled: (claimed && !!overridden) || askOwnSite,
   });
   const options = askOwnSite
-    ? objectOptions.filter((option) => departmentObjectIds.includes(option.value))
-    : // Только свои объекты: чужие объектной роли и выбирать незачем — сервер ответит 422.
+    ? objectOptions.filter((option) => ownSiteIds.includes(option.value))
+    : // Only own objects: an object role has no reason to pick another, and the server answers 422.
       objectScope.limitObjectOptions(objectOptions);
 
   if (!claimed && !askOwnSite) return null;
@@ -330,13 +332,53 @@ function ServiceRequestObjectOverride({
         >
           <AutoSelect
             showSearch
-            optionFilterProp="label"
+            optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
             loading={isFetching}
             options={options}
-            placeholder="Код или название объекта"
+            placeholder="Название или код объекта"
           />
         </Form.Item>
       )}
     </>
+  );
+}
+
+/**
+ * «Объект» — the whole customer answer of a request filed WITHOUT a unit by an author who is not
+ * bound to a department (ADR 0253). It replaces «Для кого заявка»: there is no unit to take the site
+ * from, and the site is the only place the request can be filed on for an object-axis author, so the
+ * form asks it plainly instead of offering a mixed list of sites and departments.
+ *
+ * A department-axis author never sees it: the server refuses `objectId` for them (their request is
+ * held in scope by a department, and a site they do not belong to would hide it from them), and the
+ * form files their department instead. The list is the author's own sites; an account with the
+ * module-wide scope has no axis, as on the server, and may name any site.
+ */
+export function ServiceRequestCustomerObject() {
+  const { user } = useAuth();
+  const objectScope = useObjectScope();
+  const { data: objectOptions = [], isFetching } = useQuery({
+    ...objectRecordsQuery(true),
+    select: officeEquipmentObjectChoices,
+  });
+  const options = canPickAnyServiceSubject(user)
+    ? objectOptions
+    : objectScope.limitObjectOptions(objectOptions);
+
+  return (
+    <Form.Item
+      name="objectId"
+      label="Объект"
+      rules={[{ required: true, message: 'Выберите объект' }]}
+      extra="Заявка без аппарата записывается на объект: по нему её найдут и исполнят."
+    >
+      <AutoSelect
+        showSearch
+        optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
+        loading={isFetching}
+        options={options}
+        placeholder="Название или код объекта"
+      />
+    </Form.Item>
   );
 }

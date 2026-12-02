@@ -30,10 +30,10 @@ import { ServiceRequestForm } from '../src/pages/service/ServiceRequestForm';
  *    `serviceRequests.createWithoutEquipment` — нет. Обязательность снимает портал: схема принимает
  *    пустой аппарат у всех, а отказывает по нему маршрут (403), и «заполните поле» в ответ
  *    рядовому означало бы «вы ошиблись формой» там, где человек не ошибся ничем;
- * 2. **ось роли в подборе заказчика** — роль площадки называет свои объекты, роль отдела свои
- *    отделы, ИТ-служба (сквозная область модуля) и то и другое. Это не удобство: без аппарата три
- *    колонки области заполняет сам человек, и выбор поперёк оси создал бы заявку **вне собственной
- *    области автора** — он потерял бы её сразу после отправки;
+ * 2. **ось роли без поля «Для кого заявка»** (ADR 0253) — роль площадки и ИТ-служба называют
+ *    «Объект», роль отдела не называет ничего: её отдел подставляется сам. Это не удобство: без
+ *    аппарата три колонки области заполняет сам человек, и выбор поперёк оси создал бы заявку **вне
+ *    собственной области автора** — он потерял бы её сразу после отправки;
  * 3. **два смысла `objectId`** — с аппаратом это «где он стоит на самом деле» (пара с пометкой), а
  *    без аппарата **заказчик-площадка**. Тело запроса собирается по этому правилу, и перепутанные
  *    смыслы дали бы либо заявку без заказчика, либо ложную строку в очереди расхождений ИТ-службы;
@@ -50,10 +50,10 @@ const SOUTH = objectDto({ id: 'obj-2', code: 'ОБ-2', name: 'ЖК Южный' }
 /** Чужая площадка: в области объектной роли её нет, и предлагать её нельзя. */
 const FOREIGN = objectDto({ id: 'obj-9', code: 'ОБ-9', name: 'ЖК Западный' });
 
-const NORTH_LABEL = 'ОБ-1 — ЖК Северный';
-const SOUTH_LABEL = 'ОБ-2 — ЖК Южный';
-const PTO_LABEL = 'ПТО — Производственно-технический';
-const SNB_LABEL = 'СНБ — Снабжение';
+// Sites are named without the code (ADR 0253); the code is only searchable.
+const NORTH_LABEL = 'ЖК Северный';
+const SOUTH_LABEL = 'ЖК Южный';
+const WEST_LABEL = 'ЖК Западный';
 
 const DEPARTMENTS = [
   {
@@ -132,6 +132,12 @@ const DEP_OPERATOR: AuthUser = departmentUser('dep-1', [], {
   phone: '9001234567',
 });
 
+/** Сотрудник отдела с ОДНИМ отделом: «Откуда обращаетесь» не спрашивается, отдел подставляется. */
+const SOLE_DEP_OPERATOR: AuthUser = departmentUser('dep-1', [], {
+  addons: ['office_equipment_operator'],
+  phone: '9001234567',
+});
+
 /** ИТ-служба: область модуля сквозная (ADR 0106, решение 2), и осей у неё нет ни одной. */
 const IT_SERVICE: AuthUser = serviceInHouseExecutor({
   constructionObjectIds: [NORTH.id],
@@ -145,7 +151,7 @@ function renderForm(
   request: ServiceRequestDto | null = null,
 ): HttpMock {
   const http = mockHttp({
-    // Поле «Какой аппарат» спрашивает проекцию селектора (план предмета заявки, Р1); обе единицы
+    // Поле «Наименование аппарата» спрашивает проекцию селектора (план предмета заявки, Р1); обе единицы
     // стоят на своих площадках — про чужую здесь речи нет.
     ...equipmentSelectorRoutes(
       [UNIT, SECOND].map((unit) =>
@@ -187,30 +193,10 @@ function fieldError(text: string): string | null {
   return item?.querySelector('.ant-form-item-explain-error')?.textContent ?? null;
 }
 
-/** Заперто ли поле заказчика: antd отмечает это классом обёртки, а не признаком ввода. */
-function customerLocked(): boolean {
-  const field = document.getElementById('customer')?.closest('.ant-select');
-  return !!field?.classList.contains('ant-select-disabled');
-}
-
-/** Дождаться собранного состава: до ответа справочников вариантов ноль и поле заперто (Р3а). */
-async function customerReady(): Promise<void> {
-  await waitFor(() => expect(customerLocked()).toBe(false));
-}
-
-/** Что предлагает подбор заказчика — подписи вариантов в порядке показа. */
-async function customerOptions(): Promise<string[]> {
-  await customerReady();
-  const options = await openSelectOptions('Для кого заявка');
+/** Options of the «Объект» field in the order shown: this is the whole customer answer now. */
+async function objectOptions(): Promise<string[]> {
+  const options = await openSelectOptions('Объект');
   return options.map((option) => option.textContent ?? '');
-}
-
-/** Заголовки групп подбора: по ним видно, какая ось открыта. */
-async function customerGroups(): Promise<string[]> {
-  await customerReady();
-  const [first] = await openSelectOptions('Для кого заявка');
-  const dropdown = first!.closest('.ant-select-dropdown')!;
-  return [...dropdown.querySelectorAll('.ant-select-item-group')].map((el) => el.textContent ?? '');
 }
 
 /**
@@ -218,7 +204,7 @@ async function customerGroups(): Promise<string[]> {
  *
  * Полей два, и оба к предмету теста отношения не имеют: описание и подразделение заявителя. Второе
  * спрашивается потому, что привязок у сценарных учёток по две (Н11), — а две они ради проверок про
- * состав поля заказчика: с единственной привязкой «чужого в списке нет» было бы неотличимо от
+ * состав поля «Объект»: с единственной привязкой «чужого в списке нет» было бы неотличимо от
  * «в справочнике одна строка».
  */
 async function submit(): Promise<void> {
@@ -238,103 +224,109 @@ function bodyOf(http: HttpMock): Record<string, unknown> {
   >;
 }
 
-describe('звёздочка у поля «Какой аппарат» — по праву (Р5)', () => {
+describe('звёздочка у поля «Наименование аппарата» — по праву (Р5)', () => {
   it('рядовой заявитель обязан назвать аппарат', async () => {
     renderForm(REQUESTER);
     await screen.findByLabelText('Описание');
 
-    expect(required('Какой аппарат')).toBe(true);
+    expect(required('Наименование аппарата')).toBe(true);
 
     // И правило работает: отправка без аппарата останавливается формой, не дойдя до сервера.
     await submit();
-    await waitFor(() => expect(fieldError('Какой аппарат')).toBe('Выберите единицу оргтехники'));
+    await waitFor(() =>
+      expect(fieldError('Наименование аппарата')).toBe('Выберите единицу оргтехники'),
+    );
   });
 
   it('у держателя права звёздочки нет, и форма отправляется с пустым полем', async () => {
     const http = renderForm(OPERATOR);
     await screen.findByLabelText('Описание');
 
-    expect(required('Какой аппарат')).toBe(false);
+    expect(required('Наименование аппарата')).toBe(false);
 
-    await selectOption('Для кого заявка', NORTH_LABEL);
+    await selectOption('Объект', NORTH_LABEL);
     await submit();
     await waitFor(() =>
       expect(http.countOf('POST /service-requests/_create-with-receipt')).toBe(1),
     );
-    expect(fieldError('Какой аппарат')).toBeNull();
+    expect(fieldError('Наименование аппарата')).toBeNull();
   });
 });
 
-describe('заказчик обязателен и собирается по оси роли (Р6)', () => {
-  it('поле не заперто до выбора аппарата: заказчик и есть ответ на «чья заявка»', async () => {
+describe('без аппарата «Для кого заявка» заменён полем «Объект» по оси роли (ADR 0253)', () => {
+  it('поля «Для кого заявка» нет вовсе, а «Объект» обязателен и не заперт', async () => {
     renderForm(OPERATOR);
     await screen.findByLabelText('Описание');
 
-    // Прежнее правило («до выбора единицы поле заперто», Р11) держалось площадкой, производной от
-    // аппарата. Без аппарата запирать нечем — иначе заявку нельзя было бы завести вовсе.
-    await customerReady();
-    expect(required('Для кого заявка')).toBe(true);
+    expect(screen.queryByLabelText('Для кого заявка')).toBeNull();
+    // Аппарата нет, и запирать «Объект» нечем: иначе заявку нельзя было бы завести вовсе.
+    expect(required('Объект')).toBe(true);
   });
 
-  it('не выбрав заказчика, заявку не отправить', async () => {
+  it('не выбрав объект, заявку не отправить', async () => {
     const http = renderForm(OPERATOR);
-    await customerReady();
+    await screen.findByLabelText('Описание');
 
     await submit();
 
-    await waitFor(() => expect(fieldError('Для кого заявка')).toBe('Выберите заказчика заявки'));
+    await waitFor(() => expect(fieldError('Объект')).toBe('Выберите объект'));
     expect(http.countOf('POST /service-requests/_create-with-receipt')).toBe(0);
   });
 
-  it('роли площадки предлагаются её объекты и не предлагаются отделы', async () => {
+  it('роли площадки предлагаются её объекты по имени, без кода и без отделов', async () => {
     renderForm(OPERATOR);
 
-    // Отделов нет ни одного: заявка «от отдела» держится в области одним `customer_department_id`,
-    // и роль площадки, назвавшая отдел, завела бы её вне своей области — сервер отвечает 422.
-    expect(await customerGroups()).toEqual(['Объекты']);
-    // Чужой площадки нет тоже: справочник отдал три, предлагаются две свои.
-    expect(await customerOptions()).toEqual([NORTH_LABEL, SOUTH_LABEL]);
+    // Чужой площадки нет: справочник отдал три, предлагаются две свои. Кода в подписи нет, а
+    // отделов нет вовсе — заявка «от отдела» вне области роли площадки, сервер ответил бы 422.
+    expect(await objectOptions()).toEqual([NORTH_LABEL, SOUTH_LABEL]);
   });
 
-  it('роли отдела предлагаются её отделы и не предлагаются объекты', async () => {
+  it('код остаётся поиском: по нему объект находится, хотя в подписи его нет', async () => {
+    renderForm(OPERATOR);
+    await openSelectOptions('Объект');
+
+    fireEvent.change(document.getElementById('objectId')!, { target: { value: 'ОБ-2' } });
+
+    await waitFor(() => {
+      const shown = [...document.querySelectorAll('.ant-select-item-option')].map(
+        (el) => el.textContent,
+      );
+      expect(shown).toEqual([SOUTH_LABEL]);
+    });
+  });
+
+  it('роли отдела поля «Объект» нет: заявка отдела держится отделом, а не площадкой', async () => {
     renderForm(DEP_OPERATOR);
+    await screen.findByLabelText('Описание');
 
-    expect(await customerGroups()).toEqual(['Отделы']);
-    expect(await customerOptions()).toEqual([PTO_LABEL, SNB_LABEL]);
+    // Сервер отвечает роли отдела 422 на `objectId` (заявку от площадки она сама потом не увидела
+    // бы) — портал не предлагает поля, ответ на которое отбивается.
+    expect(screen.queryByLabelText('Объект')).toBeNull();
+    expect(screen.queryByLabelText('Для кого заявка')).toBeNull();
   });
 
-  it('ИТ-службе предлагаются обе оси: сквозная область не сужает ни одну', async () => {
+  it('ИТ-службе предлагается любой объект: сквозная область снимает ось', async () => {
     renderForm(IT_SERVICE);
 
-    expect(await customerGroups()).toEqual(['Объекты', 'Отделы']);
     // Площадка у учётки одна, а предлагаются все три: область модуля у набора сквозная, и заявку
     // ИТ-служба заводит по всей компании — сервер её ось тоже не сужает.
-    expect(await customerOptions()).toEqual([
-      NORTH_LABEL,
-      SOUTH_LABEL,
-      'ОБ-9 — ЖК Западный',
-      PTO_LABEL,
-      SNB_LABEL,
-    ]);
+    expect(await objectOptions()).toEqual([NORTH_LABEL, SOUTH_LABEL, WEST_LABEL]);
   });
 
-  it('выбранный аппарат возвращает прежний состав: площадка от него, отделы полным списком', async () => {
+  it('выбранный аппарат убирает поле «Объект»: площадку тогда даёт он', async () => {
     renderForm(OPERATOR);
-    await customerReady();
+    await screen.findByLabelText('Объект');
 
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
 
-    // С аппаратом ось заказчика другая (Р11, Р11б): площадка приходит снимком единицы, а отделы
-    // отвечают на «от чьего имени просят» — заявку всё равно держит объект аппарата.
-    expect(await customerGroups()).toEqual(['Площадка', 'Отделы']);
-    expect(await customerOptions()).toEqual([NORTH_LABEL, PTO_LABEL, SNB_LABEL]);
+    await waitFor(() => expect(screen.queryByLabelText('Объект')).toBeNull());
   });
 });
 
 describe('тело запроса: у `objectId` второй смысл (Р6)', () => {
   it('заказчик-площадка уходит объектом, а аппарат — явным `null`', async () => {
     const http = renderForm(OPERATOR);
-    await selectOption('Для кого заявка', SOUTH_LABEL);
+    await selectOption('Объект', SOUTH_LABEL);
 
     await submit();
     await waitFor(() =>
@@ -347,15 +339,15 @@ describe('тело запроса: у `objectId` второй смысл (Р6)',
     // Тот же `objectId`, которым у заявки с аппаратом называют «не тот объект», здесь называет
     // заказчика: областью роли площадки заведует именно эта колонка.
     expect(body.objectId).toBe(SOUTH.id);
-    // Заказчик ровно один (`CHECK` предмета, Р7): вторая половина пары уходит пустой.
-    expect(body.customerDepartmentId).toBeNull();
+    // Заказчик ровно один (`CHECK` предмета, Р7): отдела в теле нет вовсе — ни `null`, ни значения.
+    expect('customerDepartmentId' in body).toBe(false);
     // И пометка «не тот объект» не поднимается: без единицы расходиться не с чем.
     expect(body.objectOverridden).toBe(false);
+    expect(body.kind).toBe('repair');
   });
 
-  it('заказчик-отдел уходит отделом, а объект не уходит вовсе', async () => {
+  it('заказчик-отдел с двумя отделами — тот, что назван в «Откуда обращаетесь»', async () => {
     const http = renderForm(DEP_OPERATOR);
-    await selectOption('Для кого заявка', SNB_LABEL);
 
     await submit();
     await waitFor(() =>
@@ -363,8 +355,28 @@ describe('тело запроса: у `objectId` второй смысл (Р6)',
     );
 
     const body = bodyOf(http);
-    expect(body.customerDepartmentId).toBe('dep-2');
+    // Из двух отделов сервер сам не выберет, а без аппарата ему не у кого взять владельца: единственное
+    // место, где портал спрашивает отдел, — «Откуда обращаетесь», и он же становится заказчиком.
+    expect(body.customerDepartmentId).toBe('dep-1');
+    expect(body.requesterDepartmentId).toBe('dep-1');
     // Оба заказчика сразу схема отбивает: заявку считали бы своей и роль площадки, и роль отдела.
+    expect('objectId' in body).toBe(false);
+  });
+
+  it('заказчик-отдел с одним отделом — этот отдел, и спрашивать его не о чем', async () => {
+    const http = renderForm(SOLE_DEP_OPERATOR);
+    await screen.findByLabelText('Описание');
+
+    expect(document.getElementById('requesterPlaceId')).toBeNull();
+    await submit();
+    await waitFor(() =>
+      expect(http.countOf('POST /service-requests/_create-with-receipt')).toBe(1),
+    );
+
+    const body = bodyOf(http);
+    // Без аппарата владельца отдела взять неоткуда, и серверная подсказка отдел не назвала бы: уходит
+    // единственный отдел автора — иначе заявка без заказчика отбивается схемой.
+    expect(body.customerDepartmentId).toBe('dep-1');
     expect('objectId' in body).toBe(false);
   });
 });
@@ -372,14 +384,14 @@ describe('тело запроса: у `objectId` второй смысл (Р6)',
 describe('две закрытые двери у заявки без аппарата (Р7)', () => {
   it('блоков гарантии и пометки «не тот объект» нет вовсе', async () => {
     renderForm(OPERATOR);
-    await customerReady();
+    await screen.findByLabelText('Объект');
 
     expect(screen.queryByLabelText('Обращение по гарантии')).toBeNull();
     expect(screen.queryByRole('checkbox', { name: 'Аппарат стоит на другом объекте' })).toBeNull();
 
     // Оба появляются вместе с аппаратом — и тем доказывают, что скрыты они не потому, что их нет
     // в форме вовсе: гарантия у единицы действует, а пометка спорит с её карточкой.
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
     expect(await screen.findByLabelText('Обращение по гарантии')).toBeDefined();
     expect(
       await screen.findByRole('checkbox', { name: 'Аппарат стоит на другом объекте' }),
@@ -388,7 +400,7 @@ describe('две закрытые двери у заявки без аппара
 
   it('заявленное по аппарату не уезжает вместе с его очисткой', async () => {
     const http = renderForm(OPERATOR);
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
     fireEvent.click(
       await screen.findByRole('checkbox', { name: 'Аппарат стоит на другом объекте' }),
     );
@@ -405,7 +417,10 @@ describe('две закрытые двери у заявки без аппара
     fireEvent.mouseDown(clear);
     fireEvent.click(clear);
     await waitFor(() => expect(screen.queryByLabelText('Где он на самом деле')).toBeNull());
-    await selectOption('Для кого заявка', NORTH_LABEL);
+    // Заявленное «Южный» ушло вместе с аппаратом: «Объект» теперь про заказчика и начинает пустым.
+    const objectField = document.getElementById('objectId')!.closest('.ant-select')!;
+    expect(objectField.querySelector('.ant-select-content')?.getAttribute('title')).toBeNull();
+    await selectOption('Объект', NORTH_LABEL);
 
     await submit();
     await waitFor(() =>
@@ -431,16 +446,16 @@ describe('разбор отказов сервера', () => {
       'POST /service-requests/_create-with-receipt': () =>
         apiError(403, { code: 'forbidden', message: denial }),
     });
-    await selectOption('Для кого заявка', NORTH_LABEL);
+    await selectOption('Объект', NORTH_LABEL);
 
     await submit();
 
     // Полей в 403 нет и быть не может — отвечает страж права, а не проверка значения. Слова
     // ставятся к полю аппарата: оно тут не виновник, а выход.
-    await waitFor(() => expect(fieldError('Какой аппарат')).toBe(denial));
+    await waitFor(() => expect(fieldError('Наименование аппарата')).toBe(denial));
   });
 
-  it('422 маршрута встаёт под подбором заказчика: там его и правят', async () => {
+  it('422 маршрута встаёт под полем «Объект»: там его и правят', async () => {
     const reason = 'Заявку можно завести только от своего объекта';
     renderForm(OPERATOR, {
       'POST /service-requests/_create-with-receipt': () =>
@@ -450,13 +465,13 @@ describe('разбор отказов сервера', () => {
           fields: { objectId: 'Чужой объект' },
         }),
     });
-    await selectOption('Для кого заявка', NORTH_LABEL);
+    await selectOption('Объект', NORTH_LABEL);
 
     await submit();
 
-    // Сервер знает пару колонок, человек видит один подбор: без перевода имени отказ ушёл бы в
-    // тост — то есть в угол экрана, ничего не пометив.
-    await waitFor(() => expect(fieldError('Для кого заявка')).toBe('Чужой объект'));
+    // У поля то же имя, что у `objectId` в ответе: никакого перевода не нужно, и отказ встаёт под
+    // полем, а не уходит тостом в угол экрана.
+    await waitFor(() => expect(fieldError('Объект')).toBe('Чужой объект'));
   });
 
   it('400 схемы разбирается по именам полей', async () => {
@@ -468,7 +483,7 @@ describe('разбор отказов сервера', () => {
           fields: { description: 'Напишите подробнее' },
         }),
     });
-    await selectOption('Для кого заявка', NORTH_LABEL);
+    await selectOption('Объект', NORTH_LABEL);
 
     await submit();
 
@@ -488,22 +503,23 @@ describe('правка заведённой заявки без аппарата
     );
 
     expect(await screen.findByText('Без аппарата')).toBeDefined();
-    expect(required('Какой аппарат')).toBe(false);
+    expect(required('Наименование аппарата')).toBe(false);
 
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
 
     await waitFor(() => expect(http.countOf('PATCH /service-requests/:id')).toBe(1));
-    expect(fieldError('Какой аппарат')).toBeNull();
+    expect(fieldError('Наименование аппарата')).toBeNull();
   });
 });
 
 describe('рядового заявителя правка не касается', () => {
-  it('без права поле заказчика заперто до выбора аппарата, как и прежде (Р11)', async () => {
+  it('без права поля «Объект» нет: аппарат обязателен, и площадку даёт он', async () => {
     renderForm(REQUESTER, { 'GET /objects': () => json(emptyList()) });
     await screen.findByLabelText('Описание');
 
-    // Площадки без единицы нет вовсе, а отделы у объектной роли — состав «от чьего имени просят»:
-    // выбирать не из чего, пока не назван аппарат.
-    await waitFor(() => expect(customerLocked()).toBe(true));
+    // Спрашивать площадку у того, кому без аппарата заявку не завести, незачем: сервер ответил бы
+    // 403 раньше, чем дошёл до объекта.
+    expect(screen.queryByLabelText('Объект')).toBeNull();
+    expect(screen.queryByLabelText('Для кого заявка')).toBeNull();
   });
 });

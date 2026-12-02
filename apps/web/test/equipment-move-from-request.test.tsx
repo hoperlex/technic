@@ -223,7 +223,7 @@ describe('окно знает о заявленном месте (Р7)', () => {
     renderWindow(mismatched());
 
     const banner = await screen.findByText(/Заявитель сообщил/);
-    expect(banner.textContent).toContain('ОБ-2 — ЖК Южный');
+    expect(banner.textContent).toContain('ЖК Южный');
     // Дата заявления — день заведения заявки: снимок объекта после создания не правится (Р6).
     expect(screen.getByText(/Заявлено 05\.08\.2026/)).toBeDefined();
   });
@@ -234,7 +234,7 @@ describe('окно знает о заявленном месте (Р7)', () => {
     await screen.findByText(/Заявитель сообщил/);
     // Предложен, а не записан: поле обычное, и ответственный волен выбрать третью площадку —
     // аппарат нередко находится там, где не ждал никто (находка Н6).
-    expect(shownObject()).toBe('ОБ-2 — ЖК Южный');
+    expect(shownObject()).toBe('ЖК Южный');
     expect(reasonField().value).toBe('Подтверждение места по заявке СО-14');
   });
 
@@ -273,7 +273,7 @@ describe('окно знает о заявленном месте (Р7)', () => {
     await screen.findByPlaceholderText(/Перевод бухгалтерии/);
     expect(screen.queryByText(/Заявитель сообщил/)).toBeNull();
     expect(screen.queryByText('Подтверждаю заявленное место')).toBeNull();
-    expect(shownObject()).toBe('ОБ-1 — ЖК Северный');
+    expect(shownObject()).toBe('ЖК Северный');
     // Причина не предлагается: подтверждать нечего, и подпись «по заявке» была бы неправдой.
     expect(reasonField().value).toBe('');
   });

@@ -43,8 +43,8 @@ function eventText(event: EquipmentHistoryEventDto): React.ReactNode {
       );
 
     case 'movement': {
-      const from = placeOf(event.fromObject.code, event.fromLocation, stateOf(event.fromState, ''));
-      const to = placeOf(event.toObject.code, event.toLocation, stateOf(event.toState, ''));
+      const from = placeOf(event.fromObject.name, event.fromLocation, stateOf(event.fromState, ''));
+      const to = placeOf(event.toObject.name, event.toLocation, stateOf(event.toState, ''));
       return (
         <div style={{ lineHeight: 1.4 }}>
           <div>

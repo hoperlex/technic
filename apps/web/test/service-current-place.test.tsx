@@ -38,7 +38,8 @@ const moved = (over: Partial<ServiceRequestDto> = {}) =>
     ...over,
   });
 
-const NOW = 'Сейчас: ОБ-3 — Склад · кабинет 5 · в ремонте (СЦ Принт)';
+// The site goes by its name only, without the code (ADR 0253).
+const NOW = 'Сейчас: Склад · кабинет 5 · в ремонте (СЦ Принт)';
 
 function routes(items: ServiceRequestDto[]): RouteMap {
   return {
@@ -71,7 +72,7 @@ describe('где стоит сейчас (ADR 0215)', () => {
 
     const row = (await screen.findByText('СО-14')).closest('tr')!;
     // The top line stays the request's own site: filter, sort and scope work on it.
-    expect(within(row).getByText('ОБ-2 — ЖК Южный')).toBeDefined();
+    expect(within(row).getByText('ЖК Южный')).toBeDefined();
     expect(within(row).getByText(NOW)).toBeDefined();
   });
 
@@ -102,7 +103,7 @@ describe('где стоит сейчас (ADR 0215)', () => {
 
     const row = (await screen.findByText('СО-14')).closest('tr')!;
     expect(within(row).queryByText(/^Сейчас:/)).toBeNull();
-    expect(within(row).getByText('ОБ-1 — ЖК Северный')).toBeDefined();
+    expect(within(row).getByText('ЖК Северный')).toBeDefined();
   });
 
   it('a server that predates the field (no key at all) reads as "nothing moved"', async () => {

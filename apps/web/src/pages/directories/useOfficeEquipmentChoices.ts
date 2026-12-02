@@ -3,8 +3,11 @@ import { useQuery } from '@tanstack/react-query';
 import type { OfficeEquipmentDto } from '@technic/contracts';
 import { isCurrentPickAnswer, QUERY_PROFILE } from '@shared/config';
 import { withSavedOption } from '@shared/lib';
-import { officeEquipmentTypeOptionsQuery } from '@entities/office-equipment';
-import { objectOptionsQuery } from '@entities/object';
+import {
+  officeEquipmentObjectChoices,
+  officeEquipmentTypeOptionsQuery,
+} from '@entities/office-equipment';
+import { objectRecordsQuery } from '@entities/object';
 import { departmentOptionsQuery } from '@entities/department';
 import type { OfficeEquipmentFilterParams } from './OfficeEquipmentFilters';
 
@@ -35,8 +38,11 @@ export function useOfficeEquipmentChoices({
       !!params.equipmentTypeId,
   });
   // Historical cards and filters keep inactive sites named after closure.
+  // Sites by name, searchable by code (ADR 0253): every select fed by these options must search
+  // `FILTER_OPTION_SEARCH_PROPS`, or the code stops finding the site.
   const objects = useQuery({
-    ...objectOptionsQuery({ activeOnly: false }),
+    ...objectRecordsQuery(false),
+    select: officeEquipmentObjectChoices,
     ...(formOpen ? QUERY_PROFILE.PICK : {}),
     enabled: formOpen || opened.has('objectId') || !!params.objectId,
   });
@@ -57,7 +63,7 @@ export function useOfficeEquipmentChoices({
     }),
     objectOptions: withSavedOption(objects.data ?? [], {
       id: record?.object.id,
-      name: record ? `${record.object.code} — ${record.object.name}` : undefined,
+      name: record?.object.name,
     }),
     departmentOptions: withSavedOption(departments.data ?? [], {
       id: record?.department?.id,

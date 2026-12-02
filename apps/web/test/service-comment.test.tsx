@@ -109,10 +109,22 @@ describe('карточка без примечания исполнителя', 
     const card = await openedCard();
 
     expect(card.queryByText('Примечание исполнителя')).toBeNull();
-    // The requester's field stays: it is part of the task statement, not a message (ADR decision 1).
-    expect(card.getByText('Что ещё важно знать')).toBeDefined();
+    // The requester's comment is shown only when there is one (ADR 0253): the factory request has
+    // none, so the row is absent rather than a dash nobody can fill any more.
+    expect(card.queryByText('Комментарий')).toBeNull();
+    expect(card.queryByText('Что ещё важно знать')).toBeNull();
     // The portal calls the removed route nowhere.
     expect(http.countOf('PATCH /service-requests/:id/service-comment')).toBe(0);
+  });
+
+  it('старый комментарий заявителя в карточке остаётся: он часть постановки задачи', async () => {
+    renderTab([
+      serviceRequest({ status: 'in_work', comment: 'Принтер в 214 каб., ключ у охраны' }),
+    ]);
+    const card = await openedCard();
+
+    expect(card.getByText('Комментарий')).toBeDefined();
+    expect(card.getByText('Принтер в 214 каб., ключ у охраны')).toBeDefined();
   });
 
   it('остаток поля от сервера выпуска A в окне выката строкой не выводится', async () => {

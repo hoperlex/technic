@@ -6,11 +6,14 @@ import {
   isDepartmentScopedRole,
   type EquipmentCandidateInput,
 } from '@technic/contracts';
-import { objectOptionsQuery } from '@entities/object';
-import { officeEquipmentTypeOptionsQuery } from '@entities/office-equipment';
+import { objectRecordsQuery } from '@entities/object';
+import {
+  officeEquipmentObjectChoices,
+  officeEquipmentTypeOptionsQuery,
+} from '@entities/office-equipment';
 import { useAuth } from '@entities/session';
 import { flattenOptions } from '@shared/lib';
-import { AutoSelect, FormModal, useFormBlockers } from '@shared/ui';
+import { AutoSelect, FILTER_OPTION_SEARCH_PROPS, FormModal, useFormBlockers } from '@shared/ui';
 import { equipmentCandidateDraft, type EquipmentCandidateDraft } from '../model/draft';
 
 type Values = EquipmentCandidateInput;
@@ -44,8 +47,10 @@ export function ReportEquipmentModal({
     ...officeEquipmentTypeOptionsQuery(),
     enabled: open,
   });
+  // Sites by name, searchable by code (ADR 0253): the label is the name the person reads back.
   const { data: objectOptions = [] } = useQuery({
-    ...objectOptionsQuery(),
+    ...objectRecordsQuery(true),
+    select: officeEquipmentObjectChoices,
     enabled: open,
   });
 
@@ -172,7 +177,7 @@ export function ReportEquipmentModal({
           label="Где стоит"
           rules={[{ required: true, message: 'Выберите площадку' }]}
         >
-          <AutoSelect options={objects} showSearch optionFilterProp="label" />
+          <AutoSelect options={objects} showSearch optionFilterProp={FILTER_OPTION_SEARCH_PROPS} />
         </Form.Item>
         <Form.Item
           name="location"

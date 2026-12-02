@@ -10,9 +10,10 @@ import {
   officeEquipmentConsumableKeys,
   officeEquipmentKeys,
   officeEquipmentModelKeys,
+  officeEquipmentObjectChoices,
   officeEquipmentTypeOptionsQuery,
 } from '@entities/office-equipment';
-import { objectOptionsQuery } from '@entities/object';
+import { objectRecordsQuery } from '@entities/object';
 import { departmentOptionsQuery } from '@entities/department';
 import { FormModal, useFormBlockers } from '@shared/ui';
 import { errorMessage } from '@shared/lib';
@@ -53,7 +54,11 @@ export function QuickCreateEquipmentModal({
   });
   // Только действующие площадки, в отличие от вкладки справочника: там закрытые оставлены ради
   // правки уже заведённых карточек, а новую единицу на закрытый объект не ставят.
-  const { data: objectOptions = [] } = useQuery({ ...objectOptionsQuery(), enabled: open });
+  const { data: objectOptions = [] } = useQuery({
+    ...objectRecordsQuery(true),
+    select: officeEquipmentObjectChoices,
+    enabled: open,
+  });
   const { data: departmentOptions = [] } = useQuery({ ...departmentOptionsQuery(), enabled: open });
 
   useEffect(() => {

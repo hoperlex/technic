@@ -4,7 +4,7 @@ import {
   type OfficeEquipmentWarrantyFilter,
   WARRANTY_EXPIRING_DAYS,
 } from '@technic/contracts';
-import type { FilterDefinition } from '@shared/ui';
+import { FILTER_OPTION_SEARCH_PROPS, type FilterDefinition } from '@shared/ui';
 
 /**
  * Отбор справочника оргтехники: площадка, тип, отдел-владелец, гарантия и активность.
@@ -79,7 +79,7 @@ export function useOfficeEquipmentFilters({
       <Select
         allowClear
         showSearch
-        optionFilterProp="label"
+        optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
         placeholder="Все объекты"
         style={{ width: 240 }}
         options={objectOptions}

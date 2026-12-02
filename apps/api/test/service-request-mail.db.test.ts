@@ -445,7 +445,7 @@ describe.skipIf(!DB_URL)('письма службе по заявке (жива�
         expect(new Set(letters.map((letter) => letter.body_html)).size).toBe(1);
         expect(letters[0]!.body_text).toContain('Сломан сканер');
         expect(letters[0]!.body_text).toContain(
-          `Контакт: Иванов Иван Иванович, ${request.responsiblePhone}`,
+          `Заявитель: Иванов Иван Иванович, ${request.responsiblePhone}`,
         );
         const primary = letters.find((letter) => letter.to_email === SERVICE_MAILBOX)!;
         expect(primary.dedupe_key.split(':')[2]).toBe('channel');
@@ -728,7 +728,7 @@ describe.skipIf(!DB_URL)('письма службе по заявке (жива�
     expect(copy.body_text).toContain('в службу оргтехники');
     expect(copy.body_text).not.toContain('уйдёт заявителю');
     expect(copy.body_text).not.toContain('Гаснет экран');
-    expect(copy.body_text).not.toContain('Контакт:');
+    expect(copy.body_text).not.toContain('Заявитель:');
     expect(copy.body_text).not.toContain('Открыть заявку в портале');
     // Ради чего письмо и существует — «по этой заявке произошло вот это» — в копии остаётся.
     expect(copy.body_text).toContain('Статус:');

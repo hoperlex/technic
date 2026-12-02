@@ -494,9 +494,9 @@ const toDepartments = alias(departments, 'history_move_to_departments');
  * сделали с техникой».
  *
  * Стороны переезда показываются парами «было → стало» в общем формате изменений, а не фразой:
- * человек читает историю глазами, и «Объект: ОБ-1 → ОБ-2» рядом с «Место: каб. 214 → каб. 310»
- * складывается в переезд без единого слова. Причина уходит в комментарий события — там же, где
- * живут причины отмены и заморозки.
+ * человек читает историю глазами, и «Объект: ЖК Северный → ЖК Южный» рядом с «Место: каб. 214 →
+ * каб. 310» складывается в переезд без единого слова. Причина уходит в комментарий события — там
+ * же, где живут причины отмены и заморозки.
  */
 async function loadMovementEvents(requestId: string): Promise<ServiceRequestHistoryEntryDto[]> {
   const rows = await db
@@ -513,8 +513,10 @@ async function loadMovementEvents(requestId: string): Promise<ServiceRequestHist
       toState: officeEquipmentMovements.toState,
       fromStateNote: officeEquipmentMovements.fromStateNote,
       toStateNote: officeEquipmentMovements.toStateNote,
-      fromObject: fromObjects.code,
-      toObject: toObjects.code,
+      fromObjectId: officeEquipmentMovements.fromObjectId,
+      toObjectId: officeEquipmentMovements.toObjectId,
+      fromObjectName: fromObjects.name,
+      toObjectName: toObjects.name,
       fromDepartment: fromDepartments.name,
       toDepartment: toDepartments.name,
       equipmentName: officeEquipment.name,
@@ -541,8 +543,10 @@ async function loadMovementEvents(requestId: string): Promise<ServiceRequestHist
       note
         ? `${officeEquipmentStateLabels[state as keyof typeof officeEquipmentStateLabels]} (${note})`
         : officeEquipmentStateLabels[state as keyof typeof officeEquipmentStateLabels];
-    if (row.fromObject !== row.toObject) {
-      changes.push({ field: 'moveObject', from: row.fromObject, to: row.toObject });
+    // Compared by id, shown by name: object names repeat («Склад»), so two different sites can
+    // share a name and still be a real move; comparing the shown names would drop that entry.
+    if (row.fromObjectId !== row.toObjectId) {
+      changes.push({ field: 'moveObject', from: row.fromObjectName, to: row.toObjectName });
     }
     if (row.fromLocation !== row.toLocation) {
       changes.push({

@@ -5,14 +5,18 @@ import type {
   OfficeEquipmentCandidateDto,
   UpdateOfficeEquipmentCandidateInput,
 } from '@technic/contracts';
-import { objectOptionsQuery } from '@entities/object';
+import { objectRecordsQuery } from '@entities/object';
 import {
   officeEquipmentCandidatesApi,
   subjectCheckTitle,
 } from '@entities/office-equipment-candidate';
-import { officeEquipmentTypeOptionsQuery } from '@entities/office-equipment';
+import {
+  officeEquipmentObjectChoices,
+  officeEquipmentTypeOptionsQuery,
+} from '@entities/office-equipment';
 import {
   AutoSelect,
+  FILTER_OPTION_SEARCH_PROPS,
   StaleRecordNotice,
   useFormBlockers,
   useFormRecordSession,
@@ -57,7 +61,11 @@ export function CandidateDeclared({
     ...officeEquipmentTypeOptionsQuery(),
     enabled: editing,
   });
-  const { data: objectOptions = [] } = useQuery({ ...objectOptionsQuery(), enabled: editing });
+  const { data: objectOptions = [] } = useQuery({
+    ...objectRecordsQuery(true),
+    select: officeEquipmentObjectChoices,
+    enabled: editing,
+  });
 
   // The edit opens with what was declared, not empty: one typo is fixed, not the whole message
   // retyped. Filled per edit session with its own snapshot version, like the review form beside it.
@@ -114,7 +122,11 @@ export function CandidateDeclared({
           <Input maxLength={100} />
         </Form.Item>
         <Form.Item name="objectId" label="Где стоит" rules={[{ required: true }]}>
-          <AutoSelect options={objectOptions} showSearch optionFilterProp="label" />
+          <AutoSelect
+            options={objectOptions}
+            showSearch
+            optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
+          />
         </Form.Item>
         <Form.Item name="location" label="Место" rules={[{ required: true }]}>
           <Input maxLength={255} />
@@ -141,7 +153,7 @@ export function CandidateDeclared({
           {
             key: 'place',
             label: 'Где стоит',
-            children: `${candidate.object.code} — ${candidate.object.name} · ${candidate.location}`,
+            children: `${candidate.object.name} · ${candidate.location}`,
           },
           /* Автор виден только проверяющему (Р9), и отсутствие поля означает «этот срез его не
              содержит», а не «автор неизвестен»: остальным контакт заявителя уже виден в заявке. */

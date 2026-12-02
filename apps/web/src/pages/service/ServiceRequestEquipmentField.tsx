@@ -2,8 +2,9 @@ import { useMemo, useState } from 'react';
 import { Form } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { OFFICE_EQUIPMENT_SELECTOR_SEARCH_MIN, type ServiceRequestDto } from '@technic/contracts';
-import { objectOptionsQuery } from '@entities/object';
+import { objectRecordsQuery } from '@entities/object';
 import {
+  officeEquipmentObjectChoices,
   officeEquipmentSelectorOptionsQuery,
   officeEquipmentSelectorPickedQuery,
   type OfficeEquipmentSelectorOption,
@@ -14,7 +15,7 @@ import { AutoSelect } from '@shared/ui';
 import { ServiceRequestSubject } from './ServiceRequestSubject';
 
 /**
- * Опция поля «Какой аппарат» — ОТДЕЛЬНАЯ ПРОЕКЦИЯ СЕЛЕКТОРА (план
+ * Опция поля «Наименование аппарата» — ОТДЕЛЬНАЯ ПРОЕКЦИЯ СЕЛЕКТОРА (план
  * `docs/office-equipment-request-subject-plan.md`, Р1), а не карточка справочника.
  *
  * Своего описания у поля больше нет: проекция и заведена ровно под этот вопрос, и вторая её опись
@@ -191,9 +192,7 @@ export function ServiceRequestEquipmentField({
           `Нет вашего аппарата в списке? Введите не меньше ${OFFICE_EQUIPMENT_SELECTOR_SEARCH_MIN} символов модели, инвентарного или серийного номера — поиск пойдёт по всему справочнику компании, а не только по вашей площадке.`,
         ]
       : []),
-    ...(optional && !request && !claim
-      ? ['Не выбран — заявка заведётся без аппарата, и заказчика придётся назвать самому']
-      : []),
+    ...(optional && !request && !claim ? ['Не выбран — заявка заведётся без аппарата'] : []),
   ];
 
   /*
@@ -202,7 +201,8 @@ export function ServiceRequestEquipmentField({
    * техника, и называть первый попавшийся значило бы отправить поддержку не туда.
    */
   const { data: objectOptions = [] } = useQuery({
-    ...objectOptionsQuery({ activeOnly: false }),
+    ...objectRecordsQuery(false),
+    select: officeEquipmentObjectChoices,
     enabled: open && missing && !!objectScope.soleObjectId,
   });
   const ownObjectName = objectOptions.find(
@@ -229,7 +229,7 @@ export function ServiceRequestEquipmentField({
           аппарат — тот, который сломался или которому нужен картридж. */}
       <Form.Item
         name="officeEquipmentId"
-        label="Какой аппарат"
+        label="Наименование аппарата"
         /*
          * Звёздочка и правило снимаются вместе: поле без правила, но со звёздочкой обещало бы
          * отказ, которого не будет, а с правилом, но без звёздочки — молчало бы до нажатия
@@ -295,7 +295,17 @@ export function ServiceRequestEquipmentField({
           onSearch={onSearch}
           // Свой обработчик не подменяет форменный: `Form.Item` вызывает оба — поле формы
           // заполняется как обычно, а форма запоминает саму единицу.
-          onChange={(value: string | undefined) => onPick(value)}
+          onChange={(value: string | undefined) => {
+            onPick(value);
+            /*
+             * `objectId` means a different thing with a unit and without one (ADR 0253): the site the
+             * unit really stands on, or the customer site of a unit-free request. The reset lives in
+             * the block that owns the first meaning, but that block exists only while a unit is
+             * chosen, so it never sees the unit being cleared — and a site picked for one meaning
+             * would be read as the other. A person's own change of the unit clears both here.
+             */
+            form.setFieldsValue({ objectOverridden: false, objectId: undefined });
+          }}
           notFoundContent={
             !can('officeEquipment.read')
               ? 'Справочник недоступен'

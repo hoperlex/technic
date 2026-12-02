@@ -61,7 +61,8 @@ const equipmentOption = (item: OfficeEquipmentDto) => ({
   serialNumber: item.serialNumber,
   inventoryNumber: item.inventoryNumber,
   typeName: item.type.name,
-  objectLabel: `${item.object.code} — ${item.object.name}`,
+  // The site by name only (ADR 0253).
+  objectLabel: item.object.name,
   departmentName: item.department?.name ?? '',
   // Идентификаторы рядом с подписями — для поля заказчика (план `department-requests-plan.md`,
   // §9 п. 5): из объекта собирается ключ площадки (Р11а), а по отделу-владельцу считается
@@ -161,7 +162,8 @@ const selectorOption = (item: OfficeEquipmentRequestOptionDto) => ({
   serialNumber: item.serialNumber,
   inventoryNumber: item.inventoryNumber,
   objectId: item.object.id,
-  objectLabel: `${item.object.code} — ${item.object.name}`,
+  // The site by name only (ADR 0253).
+  objectLabel: item.object.name,
   departmentId: item.ownerDepartment?.id ?? null,
   departmentName: item.ownerDepartment?.name ?? '',
   location: item.location,
@@ -179,7 +181,7 @@ const selectorOption = (item: OfficeEquipmentRequestOptionDto) => ({
   objectInOwnScope: item.objectInOwnScope,
 });
 
-/** Единица справочника для поля «Какой аппарат» в заявке: подпись, реквизиты и признаки области. */
+/** Единица справочника для поля «Наименование аппарата» в заявке: подпись, реквизиты и признаки области. */
 export type OfficeEquipmentSelectorOption = ReturnType<typeof selectorOption>;
 
 /**

@@ -2,7 +2,6 @@ import type {
   CreateServiceRequestInput,
   ModuleMailOutcome,
   ServiceRequestDto,
-  ServiceRequestKind,
   WarrantyClaimSource,
 } from '@technic/contracts';
 import { serviceRequestsApi } from '@entities/service-request';
@@ -25,27 +24,27 @@ export interface WarrantyClaimPreset {
 /** Значения формы заявки: то, что человек заполнил, а не то, что уйдёт на сервер. */
 export interface ServiceFormValues {
   /**
-   * Какой аппарат. Необязателен (Р5): пустым его оставляет держатель права
+   * Наименование аппарата. Необязателен (Р5): пустым его оставляет держатель права
    * `serviceRequests.createWithoutEquipment`, и тогда предмет заявки называет одно описание.
    */
   officeEquipmentId?: string;
-  /** Вид заявки (Н1): ремонт или расходники. При правке не спрашивается — это другая заявка. */
-  kind?: ServiceRequestKind;
   /**
    * «Аппарат стоит на другом объекте» (Р16) — пара, а не одно поле, и уходит она только целиком:
    * пометка без объекта и объект без пометки схему заведения не проходят (422). При правке пары нет
    * вовсе — заявленный факт историчен и правке не подлежит.
    */
   objectOverridden?: boolean;
+  /**
+   * One field, two meanings that the unit tells apart (ADR 0253): with a unit it is the site the
+   * unit really stands on (the declared pair above, or the author's own site for a unit that stands
+   * outside the account's sites); without a unit it is the request's customer site.
+   */
   objectId?: string;
   description: string;
-  /** Заказчик ключом `CostTargetKey` (Р2): площадка выбранной единицы либо отдел. */
-  customer?: string;
   responsibleName: string;
   responsiblePhone: string;
   /** Подразделение заявителя (Н11): идентификатор отдела либо площадки — смотря какая ось. */
   requesterPlaceId?: string;
-  comment?: string;
   warrantySource?: WarrantyClaimSource;
   isUrgent?: boolean;
   urgencyReason?: string;
@@ -56,27 +55,23 @@ export interface ServiceFormContext {
   /** `null` — заведение новой заявки. */
   request: ServiceRequestDto | null;
   claim?: WarrantyClaimPreset | null;
-  /** Отдел-заказчик; `null` — «от площадки», и уходит он явным `null`, а не пропуском (Р12а). */
-  customerDepartmentId: string | null;
   /**
-   * Площадка-заказчик — вторая половина той же пары; `null` — заказчик не площадка.
-   *
-   * Нужна ДВУМ заявкам, и по разным причинам. У заявки БЕЗ аппарата `objectId` означает «для кого»
-   * (Р6): другой колонки, которой она попадёт в чью-то область, у неё нет. У заявки на аппарат ВНЕ
-   * своих площадок то же значение отвечает ещё и на «где он стоит на самом деле» (план предмета
-   * заявки, Р5): объектная ось называет свою площадку один раз, и заказчик с местом там — одно
-   * решение. У обычной заявки с аппаратом площадку задаёт карточка единицы, и значение в тело не
-   * уходит вовсе.
+   * The customer department of a NEW request, when the portal can name it; absent otherwise and
+   * never `null` (ADR 0253). The form no longer asks "for whom", so the department is the author's:
+   * the one named in «Откуда обращаетесь», or the sole department of a department-axis author who
+   * files without a unit. Absent means "the server derives it" (the unit's owner department, then
+   * the author's sole one) — `null` would read as "filed from a site" and switch that hint off.
+   * Ignored when updating: an edit never changes the customer.
    */
-  customerObjectId: string | null;
+  customerDepartmentId?: string;
   /**
-   * Выбранный аппарат стоит вне площадок учётки (`objectInOwnScope: false`, Р2). Пара поправки
-   * тогда не заявляется человеком, а следует из формы: объект заявки обязан быть своим, иначе
-   * автор отправит заявку и не увидит её (Р4).
+   * The chosen unit stands outside the account's sites (`objectInOwnScope: false`). The override
+   * pair is then not declared by the person but follows from the form: the request's site must be
+   * the author's own, or the author files it and never sees it again.
    *
-   * Признаком от формы, а не выводом из полей: пустой `objectId` бывает и у аппарата своей
-   * площадки (никто ничего не заявлял), и у чужой площадки, где у отдела нет ни одной своей, — и
-   * различить их здесь нечем.
+   * A flag from the form rather than a conclusion from the fields: an empty `objectId` occurs both
+   * for a unit on the author's site (nobody declared anything) and for a foreign site where the
+   * department has no site of its own, and the two cannot be told apart here.
    */
   foreignSite: boolean;
   /** Подразделение заявителя — только когда выбор был (Н11); иначе пустой объект. */
@@ -125,8 +120,12 @@ export interface ServiceFormContext {
  * ручками уходит». Ручек у правки заявки на расходники, например, две, и знать об этом полям
  * незачем.
  *
- * Вид заявки при правке берётся из самой заявки, а не из формы: `kind` менять нельзя вовсе — это
- * другая заявка, — и схема правки его не принимает.
+ * A new request is always a repair (ADR 0253): the form no longer asks the kind. An edit never sends
+ * `kind` — it cannot change, and the update schema does not accept it.
+ *
+ * An edit also sends neither the customer department nor the comment. The server reads an absent
+ * field as "unchanged" and a present one as a change to check, so the portal says nothing about what
+ * it no longer shows: `null` or an empty string there would wipe the saved customer or comment.
  *
  * Номенклатуры здесь больше нет ни у заведения, ни у правки (Р15): состав заполняет исполнитель
  * своей ручкой `PUT /:id/consumables`. Принимать строки заведение не перестало — ИТ-служба заводит
@@ -136,7 +135,6 @@ export async function submitServiceRequest(
   values: ServiceFormValues,
   ctx: ServiceFormContext,
 ): Promise<{ request: ServiceRequestDto; mail: ModuleMailOutcome | null }> {
-  const kind: ServiceRequestKind = ctx.request?.kind ?? values.kind ?? 'repair';
   /*
    * Аппарат: пустая строка и «поля нет» означают тут одно — заявку без аппарата (Р5). Дальше от
    * этого ответа зависят три поля тела, и потому он считается один раз и наверху.
@@ -170,12 +168,8 @@ export async function submitServiceRequest(
   };
   const common = {
     description: values.description.trim(),
-    // Заказчик уходит всегда и осознанно (Р12а): отдел — идентификатором, площадка — явным
-    // `null`. Пропуск сервер прочёл бы подсказкой и подставил отдел за человека.
-    customerDepartmentId: ctx.customerDepartmentId,
     responsibleName: values.responsibleName?.trim() ?? '',
     responsiblePhone: values.responsiblePhone?.trim() ?? '',
-    comment: values.comment?.trim() ?? '',
     warrantyClaim,
   };
 
@@ -207,16 +201,13 @@ export async function submitServiceRequest(
    * площадки, и его же отвечает отдельская ось у аппарата чужой (Р6) — там поле спрашивает свою
    * площадку прямо.
    *
-   * Второй — выбранный ЗАКАЗЧИК-ПЛОЩАДКА (Р5): у объектной оси аппарат вне своих площадок не
-   * заводит второго поля, потому что «для кого заявка» и «где стоит аппарат» там один и тот же
-   * вопрос. Раньше `objectId` брался исключительно из первого источника, и заявка на такой аппарат
-   * уходила на объект карточки — то есть на чужой, — получая 403 после заполнения всей формы.
-   *
-   * Порядок источников не безразличен: заявленное человеком побеждает выведенное порталом.
+   * Второй — ПЛОЩАДКА АВТОРА у аппарата вне его площадок (Р5): тот же `objectId`, но спрашивается
+   * он не галочкой, а прямо («На какой вашей площадке он стоит») — и у отдельской, и у объектной
+   * оси (ADR 0253: поля заказчика больше нет, и объектной оси его площадку называть было нечем).
+   * Без этого заявка на такой аппарат ушла бы на объект карточки — то есть на чужой, — получая 403
+   * после заполнения всей формы.
    */
-  const overrideObjectId = equipmentId
-    ? (values.objectId ?? (ctx.foreignSite ? ctx.customerObjectId : null))
-    : null;
+  const overrideObjectId = equipmentId ? (values.objectId ?? null) : null;
   /*
    * Пометка «не тот объект» (Р16) — утверждение о расхождении снимка заявки с карточкой единицы, и
    * без единицы расходиться не с чем (Р7). Поэтому она гасится здесь, а не только прячется блоком:
@@ -259,7 +250,13 @@ export async function submitServiceRequest(
       ? { equipmentCandidate: candidate.input, warrantyClaim: undefined }
       : // Явным `null`, а не пропуском: «аппарата у заявки нет» — ответ, а не умолчание клиента.
         { officeEquipmentId: equipmentId }),
-    kind,
+    // The only kind a new request has (ADR 0253). Explicit rather than left to the schema default:
+    // a receipt replay and an older server both read the body as sent.
+    kind: 'repair',
+    // The create schema's OUTPUT type has the defaulted field as required; the portal no longer
+    // asks it, so a new request is filed with the empty default the server would apply itself.
+    comment: '',
+    ...(ctx.customerDepartmentId ? { customerDepartmentId: ctx.customerDepartmentId } : {}),
     /*
      * У `objectId` ДВА СМЫСЛА, и различает их аппарат — ровно как на сервере (Р6).
      *
@@ -273,11 +270,12 @@ export async function submitServiceRequest(
      * БЕЗ АППАРАТА то же поле называет ЗАКАЗЧИКА-площадку: колонка `equipment_object_id` заведует
      * областью роли площадки, и завести туда заявку иначе нечем. Пара с пометкой здесь невозможна
      * (выше), поэтому два смысла не путаются: с пометкой — «не тот объект», без аппарата — «для
-     * кого». Вторую половину пары (отдел) шлёт `common` — обе сразу схема не принимает.
+     * кого». Вторая половина пары, отдел, тогда не уходит вовсе (форма его не передаёт): обе сразу
+     * схема не принимает.
      *
-     * У объектной оси на аппарате чужой площадки оба смысла СОВПАДАЮТ, и это не совмещение, а
-     * решение Р5: заявка записывается на ту самую свою площадку, которую человек назвал
-     * заказчиком, — иначе он отправил бы её и не увидел.
+     * У аппарата чужой площадки оба смысла СОВПАДАЮТ, и это не совмещение, а решение Р5: заявка
+     * записывается на ту самую свою площадку, которую человек назвал, — иначе он отправил бы её и
+     * не увидел.
      */
     objectOverridden: !candidate && objectOverridden,
     objectId: candidate
@@ -286,7 +284,7 @@ export async function submitServiceRequest(
         ? objectOverridden
           ? (overrideObjectId ?? undefined)
           : undefined
-        : (ctx.customerObjectId ?? undefined),
+        : (values.objectId ?? undefined),
     fileIds: ctx.fileIds,
   };
   // The candidate branch keeps its existing pair receipt; ordinary creation uses the shared

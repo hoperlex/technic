@@ -75,7 +75,7 @@ export function EquipmentHistoryModal({
           <Descriptions size="small" column={2} style={{ marginBottom: 8 }}>
             <Descriptions.Item label="Где сейчас">
               {placeOf(
-                `${equipment.object.code} — ${equipment.object.name}`,
+                equipment.object.name,
                 equipment.location,
                 stateOf(equipment.state, equipment.stateNote),
               )}

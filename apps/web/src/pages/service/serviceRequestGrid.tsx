@@ -343,7 +343,7 @@ export function serviceRequestColumns(
       ? [
           {
             key: 'contact',
-            title: 'Контакт',
+            title: 'Заявитель',
             dataIndex: 'responsibleName',
             width: 180,
             render: (_v: unknown, r: ServiceRequestDto) => (

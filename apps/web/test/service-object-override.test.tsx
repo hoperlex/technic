@@ -120,7 +120,7 @@ function bodyOf(http: HttpMock): Record<string, unknown> {
 describe('чекбокс «аппарат стоит на другом объекте» (Р16)', () => {
   it('нетронутая галочка не шлёт ни пометки, ни объекта', async () => {
     const http = renderForm();
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
     expect((await overrideBox()).checked).toBe(false);
     // Поля объекта у нетронутой галочки нет вовсе: выбирать не из чего, пока не заявили расхождение.
     expect(screen.queryByLabelText('Где он на самом деле')).toBeNull();
@@ -139,7 +139,7 @@ describe('чекбокс «аппарат стоит на другом объе�
 
   it('заявленное расхождение уходит парой: пометка вместе с объектом', async () => {
     const http = renderForm();
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
 
     fireEvent.click(await overrideBox());
     await selectOption('Где он на самом деле', /ЖК Южный/);
@@ -155,7 +155,7 @@ describe('чекбокс «аппарат стоит на другом объе�
 
   it('список объектов ограничен областью заявителя: чужой площадки в нём нет', async () => {
     renderForm();
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
     fireEvent.click(await overrideBox());
 
     // Справочник отдал три площадки, поле показывает две: чужую сервер всё равно отбил бы 422, и
@@ -163,14 +163,15 @@ describe('чекбокс «аппарат стоит на другом объе�
     const options = (await openSelectOptions('Где он на самом деле')).map(
       (el) => el.textContent ?? '',
     );
-    expect(options).toContain('ОБ-1 — ЖК Северный');
-    expect(options).toContain('ОБ-2 — ЖК Южный');
-    expect(options).not.toContain('ОБ-9 — ЖК Западный');
+    // Names without the code (ADR 0253): the code stays in the search only.
+    expect(options).toContain('ЖК Северный');
+    expect(options).toContain('ЖК Южный');
+    expect(options).not.toContain('ЖК Западный');
   });
 
   it('снятая галочка уносит и выбранный объект', async () => {
     const http = renderForm();
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
 
     fireEvent.click(await overrideBox());
     await selectOption('Где он на самом деле', /ЖК Южный/);
@@ -196,12 +197,12 @@ describe('чекбокс «аппарат стоит на другом объе�
    */
   it('смена аппарата уносит пару целиком: заявляли про другую единицу', async () => {
     const http = renderForm();
-    await selectOption('Какой аппарат', /Kyocera/);
+    await selectOption('Наименование аппарата', /Kyocera/);
     fireEvent.click(await overrideBox());
     await selectOption('Где он на самом деле', /ЖК Южный/);
     await waitFor(async () => expect((await overrideBox()).checked).toBe(true));
 
-    await selectOption('Какой аппарат', /Brother/);
+    await selectOption('Наименование аппарата', /Brother/);
 
     // Обе половины разом: галочка снята, поле объекта убрано. Снятая наполовину пара стоила бы
     // человеку 422 там, где он ничего не заявлял.

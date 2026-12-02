@@ -7,13 +7,15 @@ const SERVICE_REQUEST_ERROR_LABELS: Record<string, string> = {
   equipmentCandidate: 'Сообщение о технике',
   objectId: 'Объект',
   objectOverridden: 'Техника находится не на своём объекте',
-  kind: 'Чем помочь',
+  kind: 'Вид заявки',
   consumables: 'Номенклатура',
   consumableId: 'Позиция номенклатуры',
   requestedQuantity: 'Количество',
   description: 'Описание',
-  customerDepartmentId: 'Отдел-заказчик',
-  responsibleName: 'Ответственный',
+  // The form no longer shows this field (ADR 0253): the word names the department the author is
+  // filed under, which is what a refusal about it is about.
+  customerDepartmentId: 'Отдел заявителя',
+  responsibleName: 'Заявитель',
   responsiblePhone: 'Телефон ответственного',
   comment: 'Комментарий',
   warrantyClaim: 'Гарантийный случай',

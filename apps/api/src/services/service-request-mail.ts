@@ -1092,13 +1092,11 @@ export async function loadServiceLetterData(tx: Tx, requestId: string): Promise<
  * both where to go and why the request still says otherwise.
  */
 function placeLinesOf(data: ServiceLetterData): string[] {
-  const filed = `${data.objectCode ?? ''} — ${data.objectName ?? ''}${
-    data.equipmentLocation ? `, ${data.equipmentLocation}` : ''
-  }`;
+  // The site by name only (ADR 0253), like every other place wording of the module.
+  const filed = `${data.objectName ?? ''}${data.equipmentLocation ? `, ${data.equipmentLocation}` : ''}`;
   const now = data.currentPlace;
   if (!now) return [`Где стоит: ${filed}`];
   const words = officeEquipmentPlaceWords({
-    objectCode: now.object.code,
     objectName: now.object.name,
     location: now.location,
     state: now.state,
@@ -1379,7 +1377,7 @@ export function requestDetailLines(
       : []),
     ...(fields.department && data.departmentName ? [`Отдел: ${data.departmentName}`] : []),
     ...(fields.contact && (data.responsibleName || data.responsiblePhone)
-      ? [`Контакт: ${[data.responsibleName, data.responsiblePhone].filter(Boolean).join(', ')}`]
+      ? [`Заявитель: ${[data.responsibleName, data.responsiblePhone].filter(Boolean).join(', ')}`]
       : []),
     ...(fields.author && data.authorName ? [`Заявку завёл: ${data.authorName}`] : []),
     ...(fields.attachments && data.attachments > 0

@@ -489,6 +489,29 @@ describe.skipIf(!DB_URL)('заказчик заявки на обслужива�
     expect(after.customerDepartment?.id).toBe(ctx.ownDepartmentId);
   });
 
+  it('правка без полей заказчика и комментария оставляет обе записи как есть (форма без «Для кого заявка»)', async () => {
+    // The portal form no longer asks the customer or the comment (ADR 0253), so its edit body names
+    // neither. An absent field must read as "unchanged": a server that treated it as `null` or ''
+    // would wipe the saved comment and the saved customer on every edit of a phone number.
+    const dto = await createOk(ctx.dept, await ctx.newEquipment('keep-absent'), {
+      customerDepartmentId: ctx.ownDepartmentId,
+      comment: 'Ключ от кабинета у охраны',
+    });
+    expect(dto.comment).toBe('Ключ от кабинета у охраны');
+
+    const res = await inject('PATCH', `/api/v1/service-requests/${dto.id}`, ctx.dept, {
+      description: 'Не печатает после замены картриджа',
+      responsiblePhone: '+79994445566',
+      version: dto.version,
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const after = res.json() as ServiceRequestDto;
+    expect(after.description).toBe('Не печатает после замены картриджа');
+    expect(after.comment).toBe('Ключ от кабинета у охраны');
+    expect(after.customerDepartment?.id).toBe(ctx.ownDepartmentId);
+    expect(await customerColumn(dto.id)).toBe(ctx.ownDepartmentId);
+  });
+
   // ── «Аппарат стоит не на том объекте» на отдельской оси (Р16) ──
 
   /**

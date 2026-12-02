@@ -2,8 +2,9 @@ import type { ReactNode } from 'react';
 import { Form } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { departmentOptionsQuery } from '@entities/department';
-import { objectOptionsQuery } from '@entities/object';
-import { AutoSelect } from '@shared/ui';
+import { objectRecordsQuery } from '@entities/object';
+import { officeEquipmentObjectChoices } from '@entities/office-equipment';
+import { AutoSelect, FILTER_OPTION_SEARCH_PROPS } from '@shared/ui';
 
 /** Учётка заводящего: из её привязок и собирается поле. */
 interface Requester {
@@ -60,7 +61,16 @@ export function useRequesterPlace({
   /** `null` — правка заявки: подразделение снято снимком при заведении и задним числом не меняется. */
   user: Requester | null | undefined;
   open: boolean;
-}): { field: ReactNode; body: (placeId: string | undefined) => RequesterPlaceBody } {
+}): {
+  field: ReactNode;
+  body: (placeId: string | undefined) => RequesterPlaceBody;
+  /**
+   * The department the author named, when the axis is the department one. The form sends it as the
+   * request's customer too (ADR 0253): with several departments the server refuses to pick one for
+   * the author, and «Откуда обращаетесь» is the only place the portal asks.
+   */
+  departmentId: (placeId: string | undefined) => string | undefined;
+} {
   const axis = requesterPlaceAxis(user);
   const ids =
     axis === 'department' ? (user?.departmentIds ?? []) : (user?.constructionObjectIds ?? []);
@@ -71,7 +81,8 @@ export function useRequesterPlace({
   // Закрытые площадки тоже показываются: человек на такой числится, и «моей площадки в списке
   // нет» означало бы заявку, которую он не заведёт вовсе.
   const objects = useQuery({
-    ...objectOptionsQuery({ activeOnly: false }),
+    ...objectRecordsQuery(false),
+    select: officeEquipmentObjectChoices,
     enabled: open && axis === 'object',
   });
 
@@ -88,6 +99,7 @@ export function useRequesterPlace({
         : axis === 'object'
           ? { requesterObjectId: placeId }
           : {},
+    departmentId: (placeId) => (axis === 'department' ? placeId : undefined),
     field: axis && (
       <Form.Item
         name="requesterPlaceId"
@@ -96,14 +108,14 @@ export function useRequesterPlace({
         label="Откуда обращаетесь"
         extra={
           axis === 'department'
-            ? 'Где числится тот, кто заводит заявку: заказчик выше — про то, от чьего имени просят'
+            ? 'Отдел, в котором вы числитесь: от него и заводится заявка'
             : 'На какой площадке работает тот, кто заводит заявку'
         }
         rules={[{ required: true, message: 'Выберите подразделение заявителя' }]}
       >
         <AutoSelect
           showSearch
-          optionFilterProp="label"
+          optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
           loading={source.isFetching}
           options={options}
           placeholder={axis === 'department' ? 'Ваш отдел' : 'Ваша площадка'}

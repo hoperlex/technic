@@ -45,7 +45,7 @@ export function ServiceRequestContext({ request }: { request: ServiceRequestDto 
       items={[
         {
           key: 'equipment',
-          label: 'Какой аппарат',
+          label: 'Наименование аппарата',
           children: (
             <Space size={8} wrap>
               {/* Слова, а не пустое место: заявка без аппарата — законное состояние, и молчание

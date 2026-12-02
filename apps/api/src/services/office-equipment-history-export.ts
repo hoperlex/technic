@@ -86,8 +86,8 @@ function moscowDateTime(iso: string): string {
 }
 
 /** Место одной строкой: объект, уточнение внутри него и состояние — по ним технику и ищут. */
-function placeOf(objectCode: string, location: string, state: string): string {
-  return [objectCode, location, state].filter(Boolean).join(' · ');
+function placeOf(objectName: string, location: string, state: string): string {
+  return [objectName, location, state].filter(Boolean).join(' · ');
 }
 
 /**
@@ -118,8 +118,8 @@ function textOf(event: EquipmentHistoryEventDto): string {
           ? 'Карточка отправлена в архив'
           : 'Карточка восстановлена из архива';
     case 'movement': {
-      const from = placeOf(event.fromObject.code, event.fromLocation, stateOf(event.fromState, ''));
-      const to = placeOf(event.toObject.code, event.toLocation, stateOf(event.toState, ''));
+      const from = placeOf(event.fromObject.name, event.fromLocation, stateOf(event.fromState, ''));
+      const to = placeOf(event.toObject.name, event.toLocation, stateOf(event.toState, ''));
       return `${from} → ${to}`;
     }
     case 'service_request':
@@ -348,11 +348,11 @@ function movementsSheet(block: {
   const rows: string[][] = [MOVEMENTS_HEADER];
   for (const row of block.rows) {
     const from = placeOf(
-      row.fromObject.code,
+      row.fromObject.name,
       row.fromLocation,
       stateOf(row.fromState, row.fromStateNote),
     );
-    const to = placeOf(row.toObject.code, row.toLocation, stateOf(row.toState, row.toStateNote));
+    const to = placeOf(row.toObject.name, row.toLocation, stateOf(row.toState, row.toStateNote));
     rows.push([
       ru(row.movedOn),
       joined([

@@ -18,7 +18,7 @@ type MessageApi = ReturnType<typeof App.useApp>['message'];
  * и разбираются они по-разному:
  *
  *   * **403** — права заводить такую заявку нет. Полей в ответе нет и быть не может: отвечает
- *     страж права, а не проверка значения, — поэтому слова кладутся на поле «Какой аппарат». Оно
+ *     страж права, а не проверка значения, — поэтому слова кладутся на поле «Наименование аппарата». Оно
  *     тут не виновник, а ВЫХОД: отказ снимается тем, что аппарат называют. Тостом это сказать
  *     нельзя — он уедет в угол экрана, ничего не пометив и никуда не прокрутив;
  *   * **400** — отказ схемы (`validation_error`, поля приходят в `fields`);
@@ -41,7 +41,7 @@ type MessageApi = ReturnType<typeof App.useApp>['message'];
  * 409 «такой аппарат в справочнике уже есть»: что портал делает вместо человека.
  *
  * ИДЕНТИФИКАТОР ЗАПОЛНЕН РОВНО У ОДНОЙ ИЗ ТРЁХ РЕДАКЦИЙ отказа — у активной карточки в области
- * заявителя (Р10). Тогда портал ставит её в поле «Какой аппарат», убирает сообщение о технике и
+ * заявителя (Р10). Тогда портал ставит её в поле «Наименование аппарата», убирает сообщение о технике и
  * говорит словами, что произошло: человек искал этот аппарат и не нашёл (чаще всего из-за опечатки
  * в номере), а заявку он заводил не ради справочника — она должна уйти по найденной единице.
  *
@@ -77,7 +77,7 @@ export function reportServiceRequestFailure(
     message: MessageApi;
     /**
      * Сама форма — ею портал продолжает заявку после 409 дубля (Р10): найденная единица встаёт в
-     * поле «Какой аппарат», а сообщение о технике снимается. Двумя значениями, а не одним: отправь
+     * поле «Наименование аппарата», а сообщение о технике снимается. Двумя значениями, а не одним: отправь
      * форма оба предмета сразу, схема ответила бы отказом «предмет заявки один».
      *
      * Необязательна: правка и обычное заведение этой ветки не имеют вовсе.
@@ -104,13 +104,14 @@ export function reportServiceRequestFailure(
     return;
   }
   /*
-   * Имена полей заказчика — оба на одно поле формы: сервер знает пару колонок (`objectId` и
-   * `customerDepartmentId`), а человек видит один подбор «Для кого заявка», и без этого перевода
-   * отказ по нему потерялся бы в тосте. `objectId` переводится только у заявки без аппарата: с
-   * аппаратом это другое поле — «Где он на самом деле» (Р16), и оно в форме есть.
+   * The form has no field named after the customer department (ADR 0253), so a refusal about it
+   * would fall into a toast. It lands on «Откуда обращаетесь», the only place the portal asks for
+   * a department; when that field is not on screen (the department is derived), the lookup finds no
+   * field and the toast stays, which is the honest outcome — there is nothing the person can fix.
+   * `objectId` needs no alias: with a unit it is «Где он на самом деле» and without one it is
+   * «Объект», both named `objectId` in the form.
    */
-  const alias: Record<string, string> = { customerDepartmentId: 'customer' };
-  if (withoutEquipment) alias.objectId = 'customer';
+  const alias: Record<string, string> = { customerDepartmentId: 'requesterPlaceId' };
   // 409 «по этой технике уже есть открытая заявка» (Р21) — обычный ответ, а не сбой, и поля у него
   // нет: он про заявку целиком.
   if (!blockers.fromApi(error, alias)) message.error(errorMessage(error));

@@ -221,7 +221,7 @@ describe('окно кандидата заполняет форму, а не о�
     expect(
       await screen.findByText('Аппарат на проверке: Kyocera M3145 · инв. 0012345'),
     ).toBeDefined();
-    expect(screen.getByText(/МФУ · ОБ-1 — ЖК Северный · каб. 214/)).toBeDefined();
+    expect(screen.getByText(/МФУ · ЖК Северный · каб. 214/)).toBeDefined();
     expect(screen.getByRole('button', { name: 'Поправить' })).toBeDefined();
   });
 
@@ -345,7 +345,7 @@ describe('место аппарата: область сервера и толь
 
     expect(await placeOptions()).toEqual({
       groups: ['Площадки вашего отдела', 'Другие объекты'],
-      labels: ['ОБ-4 — Дельта', 'ОБ-3 — Гамма'],
+      labels: ['Дельта', 'Гамма'],
     });
     expect(shownPlace()).toBeNull();
   });
@@ -360,7 +360,7 @@ describe('место аппарата: область сервера и толь
 
       expect(await placeOptions()).toEqual({
         groups: [],
-        labels: ['ОБ-3 — Гамма', 'ОБ-4 — Дельта'],
+        labels: ['Гамма', 'Дельта'],
       });
       expect(shownPlace()).toBeNull();
       expect(http.lastCall('GET /objects')?.query.get('isActive')).toBe('true');
@@ -373,7 +373,7 @@ describe('место аппарата: область сервера и толь
 
     expect(await placeOptions()).toEqual({
       groups: [],
-      labels: ['ОБ-4 — Дельта'],
+      labels: ['Дельта'],
     });
   });
 
@@ -381,10 +381,10 @@ describe('место аппарата: область сервера и толь
     renderPlaces(placeUser({ role: 'shtab', constructionObjectIds: ['obj-4'] }));
     await openReport();
 
-    await waitFor(() => expect(shownPlace()).toBe('ОБ-4 — Дельта'));
+    await waitFor(() => expect(shownPlace()).toBe('Дельта'));
     expect(await placeOptions()).toEqual({
       groups: [],
-      labels: ['ОБ-4 — Дельта'],
+      labels: ['Дельта'],
     });
   });
 
@@ -416,7 +416,7 @@ describe('место аппарата: область сервера и толь
 
     expect(await placeOptions()).toEqual({
       groups: ['Ваши объекты', 'Другие объекты'],
-      labels: ['ОБ-4 — Дельта', 'ОБ-3 — Гамма'],
+      labels: ['Дельта', 'Гамма'],
     });
   });
 
@@ -428,7 +428,7 @@ describe('место аппарата: область сервера и толь
 
       expect(await placeOptions()).toEqual({
         groups: [],
-        labels: ['ОБ-3 — Гамма', 'ОБ-4 — Дельта'],
+        labels: ['Гамма', 'Дельта'],
       });
     },
   );
@@ -443,13 +443,13 @@ describe('место аппарата: область сервера и толь
     );
     await openReport();
     await selectOption('Что за аппарат', 'МФУ');
-    await selectOption('Где стоит', 'ОБ-3 — Гамма');
+    await selectOption('Где стоит', 'Гамма');
     fill('Модель с шильдика', 'Kyocera M3145');
     fill('Инвентарный номер', '0012345');
     fill('Место', 'каб. 214');
     fireEvent.click(screen.getByRole('button', { name: 'Отправить с заявкой' }));
 
-    expect(await screen.findByText(/МФУ · ОБ-3 — Гамма · каб\. 214/)).toBeDefined();
+    expect(await screen.findByText(/МФУ · Гамма · каб\. 214/)).toBeDefined();
     expect(http.calls.filter((c) => c.method === 'POST')).toHaveLength(0);
   });
 });

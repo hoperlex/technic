@@ -13,35 +13,35 @@ import { list } from './factories/common';
 import { equipmentSelectorOption, equipmentSelectorRoutes } from './factories/officeEquipment';
 import { serviceRequest } from './factories/service';
 import { objectDto } from './factories/waste';
-import { openSelectOptions, selectOption } from './antd';
+import { selectOption } from './antd';
+import { writeLocalFormDraft } from '@shared/lib';
 import { ServiceRequestForm } from '../src/pages/service/ServiceRequestForm';
 
 /**
- * Заказчик заявки на обслуживание оргтехники (план `docs/department-requests-plan.md`, Р11, Р11а,
- * Р11б, Р12, Р12а): «Отдел-заказчик» стал подбором «Заказчик» с площадкой выбранной единицы.
+ * Форма заявки на обслуживание оргтехники без «Для кого заявка» (ADR 0253, замечания заказчика
+ * 02.12.2026, пункт 3): один вид заявки, заявитель вместо «Кто обращается», нет вопроса «Что ещё
+ * важно знать».
  *
- * Проверяется то, что молча расходится с сервером. Площадку в этом поле не выбирают — она приходит
- * снимком техники, и оставшаяся от прежней единицы отнесла бы заявку не на тот объект (К10).
- * Правка читает снимки самой заявки, а не действующий справочник: карточку могли перевезти и
- * перезакрепить (Р11а). Роли отдела площадка положена только по технике её отдела — на прочую
- * сервер отвечает 403 (Р12), и предложенный порталом пункт стал бы отказом после заполнения формы.
- * И наконец, заказчик уходит в тело запроса **всегда**: пропуск сервер прочёл бы подсказкой и
- * подставил отдел за человека (Р12а, Р12б).
+ * Проверяется то, что молча расходится с сервером. Поля заказчика больше нет, и сервер должен
+ * получить то же, что получал от него раньше, но без вопроса к человеку:
  *
- * Роли по имени нигде не спрашиваются: сценарий задаёт учётку с отдельской осью либо без неё, а
- * состав поля считают те же `useObjectScope`/`useDepartmentScope`, по которым живёт портал.
- * Идентификаторы фикстур условны (`obj-1`, `dep-1`) — тем и ценны: ключ собирается и разбирается
- * по данным опции, а не разбором строки, который на не-UUID вернул бы пустоту (Р2а).
+ * - заведение шлёт отдел-заказчик только там, где портал знает его лучше сервера (отдел, названный
+ *   в «Откуда обращаетесь»), иначе поле ОТСУТСТВУЕТ — `null` прочиталось бы как «заявка от площадки»
+ *   и выключило подсказку владельцем;
+ * - правка не шлёт ни заказчика, ни комментарий: отсутствующее поле сервер читает как «не менялось»,
+ *   а пустая строка стёрла бы сохранённый комментарий при каждой правке телефона;
+ * - черновик, сохранённый до этого выпуска, не воскрешает вид «расходники», заказчика и комментарий.
+ *
+ * Роли по имени нигде не спрашиваются: сценарий задаёт учётку с отдельской осью либо без неё, а ось
+ * считают те же `useObjectScope`/`useDepartmentScope`, по которым живёт портал. Идентификаторы
+ * фикстур условны (`obj-1`, `dep-1`): тело собирается по данным опций, а не разбором строки.
  */
 
 const NORTH = { id: 'obj-1', code: 'ОБ-1', name: 'ЖК Северный' };
 const STORE = { id: 'obj-2', code: 'ОБ-2', name: 'Склад-2' };
 
-const NORTH_LABEL = 'ОБ-1 — ЖК Северный';
-const STORE_LABEL = 'ОБ-2 — Склад-2';
+const NORTH_LABEL = 'ЖК Северный';
 const PTO_LABEL = 'ПТО — Производственно-технический';
-const SNB_LABEL = 'СНБ — Снабжение';
-const IT_LABEL = 'ИТ — Служба ИТ';
 
 const IT_DEPARTMENT = { id: 'dep-9', code: 'ИТ', name: 'Служба ИТ' };
 
@@ -173,305 +173,266 @@ function renderForm(
   return http;
 }
 
-/** Что стоит в поле подбора: подпись выбранного варианта; `null` — поле пустое. */
-function shownCustomer(): string | null {
-  const field = document.getElementById('customer')?.closest('.ant-select');
-  return field?.querySelector('.ant-select-content')?.getAttribute('title') ?? null;
-}
-
-/** Заперто ли поле: antd отмечает это классом обёртки, а не признаком самого ввода. */
-function customerLocked(): boolean {
-  const field = document.getElementById('customer')?.closest('.ant-select');
-  return !!field?.classList.contains('ant-select-disabled');
-}
-
-/**
- * Дождаться собранного состава поля.
- *
- * Состав приезжает двумя справочниками, и до их ответа вариантов ноль — поле заперто (Р3а). У
- * заявки без аппарата справочник отделов вдобавок спрашивается **не сразу**: пока аппарат не
- * назван, роли площадки отделы не предлагаются вовсе (Р6), и запрос за ними уходит вместе с
- * выбором единицы. Открывать выпадашку до этого момента бессмысленно — заперто.
- */
-async function customerReady(): Promise<void> {
-  await waitFor(() => expect(customerLocked()).toBe(false));
-}
-
-/** Подписи вариантов подбора — в порядке показа, из выпадашки этого поля. */
-async function customerOptions(): Promise<string[]> {
-  await customerReady();
-  const options = await openSelectOptions('Для кого заявка');
-  return options.map((option) => option.textContent ?? '');
-}
-
-/** Заголовки групп подбора: «Площадка» и «Отделы» — по ним и видно состав поля. */
-async function customerGroups(): Promise<string[]> {
-  await customerReady();
-  const [first] = await openSelectOptions('Для кого заявка');
-  const dropdown = first!.closest('.ant-select-dropdown')!;
-  return [...dropdown.querySelectorAll('.ant-select-item-group')].map((el) => el.textContent ?? '');
-}
-
 /** Тело последнего запроса — им и проверяется, что ушло на сервер. */
 function bodyOf(http: HttpMock, route: string): Record<string, unknown> {
   return http.lastCall(route)?.body as Record<string, unknown>;
 }
 
-describe('смена единицы пересобирает площадку (Р11а, К10)', () => {
-  it('заказчик-площадка переезжает на объект выбранной сейчас единицы', async () => {
+const CREATE = {
+  'POST /service-requests/_create-with-receipt': () =>
+    json({ request: request(), mail: 'queued' }, 201),
+};
+const CREATE_ROUTE = 'POST /service-requests/_create-with-receipt';
+
+/** Заполнить описание, пока форма ждёт справочников, и нажать «Сохранить». */
+async function describeAndSave(http: HttpMock, route: string = CREATE_ROUTE): Promise<void> {
+  fireEvent.change(screen.getByLabelText('Описание'), {
+    target: { value: 'Не захватывает бумагу' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+  await waitFor(() => expect(http.countOf(route)).toBe(1));
+}
+
+describe('форма больше не спрашивает лишнего (ADR 0253)', () => {
+  it('заведение: нет ни «Для кого заявка», ни «Чем помочь», ни «Что ещё важно знать»', async () => {
     renderForm(OPERATOR);
-    // До выбора единицы площадки нет вовсе, и поле заперто (Р11).
-    expect(customerLocked()).toBe(true);
+    await screen.findByLabelText('Описание');
 
-    await selectOption('Какой аппарат', /Kyocera/);
-    await waitFor(() => expect(customerLocked()).toBe(false));
-    await waitFor(() => expect(shownCustomer()).toBe(NORTH_LABEL));
-
-    // Прежний ключ (`object:obj-1`) остался бы заявкой на чужой объект: техника уже на другой
-    // площадке, а объект в заявку уходит снимком выбранной единицы.
-    await selectOption('Какой аппарат', /Brother/);
-    await waitFor(() => expect(shownCustomer()).toBe(STORE_LABEL));
+    expect(screen.queryByLabelText('Для кого заявка')).toBeNull();
+    expect(document.getElementById('customer')).toBeNull();
+    expect(screen.queryByText('Чем помочь')).toBeNull();
+    expect(screen.queryByRole('radio', { name: 'Расходники' })).toBeNull();
+    expect(screen.queryByLabelText('Что ещё важно знать')).toBeNull();
+    // Заявитель — то же поле, что «Кто обращается»: переименовано, а не удалено.
+    expect(screen.getByLabelText('Заявитель')).toBeDefined();
+    expect(screen.queryByLabelText('Кто обращается')).toBeNull();
   });
 
-  it('отдел-заказчик сменой единицы не трогается', async () => {
-    renderForm(OPERATOR);
+  it('правка: тех же вопросов нет', async () => {
+    renderForm(OPERATOR, { request: request() });
+    await screen.findByLabelText('Описание');
 
-    await selectOption('Какой аппарат', /Kyocera/);
-    await customerReady();
-    await selectOption('Для кого заявка', PTO_LABEL);
-    await selectOption('Какой аппарат', /Brother/);
-
-    // Отдел про то, кто просит, а не про то, где стоит аппарат: единицу сменили — заказчик прежний.
-    expect(shownCustomer()).toBe(PTO_LABEL);
-    // А площадка в списке при этом уже новая — предлагается объект выбранной сейчас единицы.
-    expect(await customerOptions()).toEqual([STORE_LABEL, PTO_LABEL, SNB_LABEL, IT_LABEL]);
-  });
-
-  it('объектной роли видны все действующие отделы (Р11б)', async () => {
-    renderForm(OPERATOR);
-    await selectOption('Какой аппарат', /Kyocera/);
-
-    // Ось учётки объектная, но заказчиком она называет отдел: это «от чьего имени просят», а не
-    // «чья площадка», и сужать состав своей осью здесь нечем.
-    expect(await customerGroups()).toEqual(['Площадка', 'Отделы']);
-    expect(await customerOptions()).toEqual([NORTH_LABEL, PTO_LABEL, SNB_LABEL, IT_LABEL]);
+    expect(screen.queryByLabelText('Для кого заявка')).toBeNull();
+    expect(screen.queryByLabelText('Что ещё важно знать')).toBeNull();
+    expect(screen.getByLabelText('Заявитель')).toBeDefined();
   });
 });
 
-describe('умолчание поля', () => {
-  it('единственный отдел учётки остаётся умолчанием, а не площадка своей техники', async () => {
-    // Сотрудник отдела с одним отделом: до подбора его отдел подставлялся сам (ADR 0085 §8), и
-    // площадка на этом месте молча превратила бы заявку отдела о своём же принтере в заявку от
-    // площадки — заказчик у неё стал бы пустым.
-    const sole = departmentUser('dep-1', ['obj-1'], { phone: '9001234567' });
-    renderForm(sole, {
-      units: [equipment({ ownerDepartment: { id: 'dep-1', code: 'ПТО', name: 'ПТО' } })],
-    });
-
-    await waitFor(() => expect(shownCustomer()).toBe(PTO_LABEL));
-    // Площадка при этом доступна — техника отдела своя (Р12): умолчание её не отменяет.
-    expect(await customerOptions()).toEqual([NORTH_LABEL, PTO_LABEL]);
-  });
-});
-
-describe('правка читает снимок заявки (Р11а)', () => {
-  it('заказчик-отдел показан отделом, а не объектом заявки', async () => {
-    renderForm(OPERATOR, {
-      request: request({
-        customerDepartment: { id: 'dep-1', code: 'ПТО', name: 'Производственно-технический' },
-      }),
-    });
-
-    /*
-     * Ловушка `costTargetOf`: он смотрит `objectId` раньше `departmentId`, а у сервисной заявки
-     * объект и отдел заполнены одновременно — три снимка, а не альтернатива. Прогнанный через него
-     * заказчик-отдел показался бы площадкой, и сохранение перенесло бы заявку на объект.
-     */
-    await waitFor(() => expect(shownCustomer()).toBe(PTO_LABEL));
-    expect(shownCustomer()).not.toBe(NORTH_LABEL);
-  });
-});
-
-describe('площадка роли отдела ограничена принадлежностью техники (Р12)', () => {
-  const own = equipment({ ownerDepartment: { id: 'dep-1', code: 'ПТО', name: 'ПТО' } });
-  /*
-   * Чужая по владельцу, но СВОЯ по площадке (план предмета заявки, Р2): признаки области расходятся
-   * ровно на этом случае. Площадки такой единице роль отдела не получает (Р12) — не из-за области, а
-   * потому что заявка от площадки по чужой технике не держится ни одной её колонкой.
-   */
-  const foreign = equipment({
-    id: 'oe-3',
-    name: 'HP LaserJet 107w',
-    inventoryNumber: '0000779',
-    ownerDepartment: IT_DEPARTMENT,
-    inOwnScope: false,
-  });
-  const unmarked = equipment({ id: 'oe-2', name: 'Brother HL-1110R', inventoryNumber: '0000778' });
-
-  it('по технике своего отдела площадка предлагается', async () => {
-    renderForm(DEP_USER, { units: [own, foreign, unmarked] });
-    await selectOption('Какой аппарат', /Kyocera/);
-
-    expect(await customerGroups()).toEqual(['Площадка', 'Отделы']);
-    expect(await customerOptions()).toEqual([NORTH_LABEL, PTO_LABEL, SNB_LABEL]);
-  });
-
-  it('по чужой технике площадки нет: сервер ответил бы на неё 403', async () => {
-    renderForm(DEP_USER, { units: [own, foreign, unmarked] });
-    await selectOption('Какой аппарат', /HP LaserJet/);
-
-    expect(await customerGroups()).toEqual(['Отделы']);
-    expect(await customerOptions()).toEqual([PTO_LABEL, SNB_LABEL]);
-  });
-
-  it('по неразмеченной технике площадки нет тоже', async () => {
-    renderForm(DEP_USER, { units: [own, foreign, unmarked] });
-    await selectOption('Какой аппарат', /Brother/);
-
-    // Без отдела-заказчика такую заявку не держит ни одна отдельская колонка: автор перестал бы
-    // видеть то, что сам завёл, — потому сервер и отвечает на неё 403.
-    expect(await customerGroups()).toEqual(['Отделы']);
-    expect(await customerOptions()).toEqual([PTO_LABEL, SNB_LABEL]);
-  });
-});
-
-describe('правка без касания поля шлёт прежнего заказчика (Р12а, Р12б, К7)', () => {
-  const patch = { 'PATCH /service-requests/:id': () => json(request()) };
-
-  it('чужой отдел держится в поле и уходит прежним идентификатором', async () => {
-    // Так выглядит заявка, видимая по сквозной области «Согласования ИТ»: её заказчик в состав
-    // поля этой учётки не входит вовсе (Р11б).
-    const http = renderForm(DEP_USER, {
-      request: request({ customerDepartment: IT_DEPARTMENT }),
-      routes: patch,
-    });
-    await waitFor(() => expect(shownCustomer()).toBe(IT_LABEL));
-
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
-    await waitFor(() => expect(http.countOf('PATCH /service-requests/:id')).toBe(1));
-
-    const body = bodyOf(http, 'PATCH /service-requests/:id');
-    // Присутствующим, а не пропущенным: пропуск ушёл бы в серверную ветку `undefined`, и связка
-    // «портал шлёт всегда → сервер проверяет только изменившееся» осталась бы непроверенной.
-    expect('customerDepartmentId' in body).toBe(true);
-    expect(body.customerDepartmentId).toBe('dep-9');
-  });
-
-  it('заявка от площадки по чужой технике сохраняется явным `null`', async () => {
-    const http = renderForm(DEP_USER, {
-      request: request({
-        customerDepartment: null,
-        equipmentDepartment: IT_DEPARTMENT,
-      }),
-      routes: patch,
-    });
-    // Площадка этой учётке по чужой технике не положена (Р12), но заведённого заказчика правка не
-    // сбрасывает: иначе правка телефона роняла бы заказчика заявки или отвечала бы 403.
-    await waitFor(() => expect(shownCustomer()).toBe(NORTH_LABEL));
-
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
-    await waitFor(() => expect(http.countOf('PATCH /service-requests/:id')).toBe(1));
-
-    const body = bodyOf(http, 'PATCH /service-requests/:id');
-    expect('customerDepartmentId' in body).toBe(true);
-    expect(body.customerDepartmentId).toBeNull();
-  });
-});
-
-/**
- * Подразделение заявителя (Н11) — «откуда человек», а не «от чьего имени просят».
- *
- * Проверяется то, что иначе ловится только отказом сервера: у учётки с двумя отделами одно
- * значение не подставить, и сервер отвечает 422 «Укажите отдел, в котором числится заявитель».
- * Не спроси форма — заявка не заводилась бы вовсе, а человек видел бы отказ по полю, которого в
- * ней нет. Там же, где привязка одна, поля быть не должно: сервер подставит её сам, и
- * обязательное поле с единственным вариантом стоило бы человеку клика.
- */
-describe('подразделение заявителя (Н11)', () => {
-  const create = {
-    'POST /service-requests/_create-with-receipt': () =>
-      json({ request: request(), mail: 'queued' }, 201),
-  };
-
-  it('у двух отделов форма спрашивает свой и шлёт его идентификатором', async () => {
-    const http = renderForm(DEP_USER, { routes: create });
-    await selectOption('Какой аппарат', /Kyocera/);
-    await customerReady();
-    await selectOption('Для кого заявка', PTO_LABEL);
-    fireEvent.change(screen.getByLabelText('Описание'), {
-      target: { value: 'Не захватывает бумагу' },
-    });
-    await selectOption('Откуда обращаетесь', PTO_LABEL);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
-    await waitFor(() =>
-      expect(http.countOf('POST /service-requests/_create-with-receipt')).toBe(1),
-    );
-
-    const body = bodyOf(http, 'POST /service-requests/_create-with-receipt');
-    expect(body.requesterDepartmentId).toBe('dep-1');
-    // Площадка не уходит вовсе: подразделение — либо отдел, либо она, и оба сразу сервер отбивает.
-    expect('requesterObjectId' in body).toBe(false);
-  });
-
+describe('заведение: вид один, отдел-заказчика называет автор', () => {
   it('единственная привязка не спрашивается: её подставит сервер', async () => {
     // Оператор с одним объектом и без отделов — самый частый случай, и лишнее поле в форме тут
     // означало бы вопрос, ответ на который известен заранее.
-    renderForm(SOLE_OPERATOR, { routes: create });
-    await selectOption('Какой аппарат', /Kyocera/);
+    renderForm(SOLE_OPERATOR, { routes: CREATE });
+    await selectOption('Наименование аппарата', /Kyocera/);
 
     expect(document.getElementById('requesterPlaceId')).toBeNull();
   });
-});
 
-describe('заведение шлёт осознанное значение (Р12а)', () => {
-  const create = {
-    'POST /service-requests/_create-with-receipt': () =>
-      json({ request: request(), mail: 'queued' }, 201),
-  };
+  it('подсказка отдела не отсылает к убранному полю «Для кого заявка»', async () => {
+    renderForm(DEP_USER, { routes: CREATE });
+    await selectOption('Наименование аппарата', /Kyocera/);
 
-  it('заявка от площадки уходит явным `null`', async () => {
-    const http = renderForm(OPERATOR, { routes: create });
-    await selectOption('Какой аппарат', /Kyocera/);
-    await waitFor(() => expect(shownCustomer()).toBe(NORTH_LABEL));
-    fireEvent.change(screen.getByLabelText('Описание'), {
-      target: { value: 'Не захватывает бумагу' },
-    });
-    // Площадок у оператора две, и подразделение заявителя он называет сам (Н11): без этого форма
-    // встала бы на своём правиле, а проверка про заказчика до отправки не дошла бы.
-    await selectOption('Откуда обращаетесь', NORTH_LABEL);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
-    await waitFor(() =>
-      expect(http.countOf('POST /service-requests/_create-with-receipt')).toBe(1),
-    );
-
-    const body = bodyOf(http, 'POST /service-requests/_create-with-receipt');
-    // `null` здесь значит «заявка от площадки», а не «поле не заполнили»: подсказку по этому
-    // ответу сервер не применяет.
-    expect('customerDepartmentId' in body).toBe(true);
-    expect(body.customerDepartmentId).toBeNull();
+    expect(
+      await screen.findByText('Отдел, в котором вы числитесь: от него и заводится заявка'),
+    ).toBeDefined();
+    expect(screen.queryByText(/заказчик выше/)).toBeNull();
   });
 
-  it('выбранный отдел уходит идентификатором из опции', async () => {
-    const http = renderForm(OPERATOR, { routes: create });
-    await selectOption('Какой аппарат', /Kyocera/);
-    await customerReady();
-    await selectOption('Для кого заявка', PTO_LABEL);
-    fireEvent.change(screen.getByLabelText('Описание'), {
-      target: { value: 'Не захватывает бумагу' },
+  it('вид уходит явным «repair», комментарий пустой по умолчанию', async () => {
+    const http = renderForm(DEP_USER, { routes: CREATE });
+    await selectOption('Наименование аппарата', /Kyocera/);
+    await selectOption('Откуда обращаетесь', PTO_LABEL);
+    await describeAndSave(http);
+
+    const body = bodyOf(http, CREATE_ROUTE);
+    expect(body.kind).toBe('repair');
+    expect(body.comment).toBe('');
+  });
+
+  it('два отдела: названный в «Откуда обращаетесь» уходит и заказчиком, и подразделением заявителя', async () => {
+    const http = renderForm(DEP_USER, { routes: CREATE });
+    await selectOption('Наименование аппарата', /Kyocera/);
+    await selectOption('Откуда обращаетесь', PTO_LABEL);
+    await describeAndSave(http);
+
+    const body = bodyOf(http, CREATE_ROUTE);
+    // Из двух отделов сервер сам не выберет и ответит 422: единственное место, где портал спрашивает
+    // отдел, — «Откуда обращаетесь», и его ответ закрывает оба вопроса.
+    expect(body.customerDepartmentId).toBe('dep-1');
+    expect(body.requesterDepartmentId).toBe('dep-1');
+    expect('requesterObjectId' in body).toBe(false);
+  });
+
+  it('один отдел: поле заказчика ОТСУТСТВУЕТ — отдел подставит сервер, а не `null`', async () => {
+    const sole = departmentUser('dep-1', ['obj-1'], { phone: '9001234567' });
+    const http = renderForm(sole, {
+      routes: CREATE,
+      units: [equipment({ ownerDepartment: { id: 'dep-1', code: 'ПТО', name: 'ПТО' } })],
     });
+    await selectOption('Наименование аппарата', /Kyocera/);
+    await describeAndSave(http);
+
+    const body = bodyOf(http, CREATE_ROUTE);
+    // `null` значило бы «заявка от площадки, подсказку не применять» — а роль отдела по чужой для
+    // площадки технике получила бы 403. Отсутствие поля оставляет подсказку серверу.
+    expect('customerDepartmentId' in body).toBe(false);
+  });
+
+  it('объектная ось с аппаратом своей площадки: ни отдела, ни объекта в теле нет', async () => {
+    const http = renderForm(OPERATOR, { routes: CREATE });
+    await selectOption('Наименование аппарата', /Kyocera/);
     await selectOption('Откуда обращаетесь', NORTH_LABEL);
+    await describeAndSave(http);
+
+    const body = bodyOf(http, CREATE_ROUTE);
+    expect('customerDepartmentId' in body).toBe(false);
+    // Площадку заявки даёт карточка единицы, и присланный рядом `objectId` прочитался бы заявлением
+    // о расхождении, которого никто не делал.
+    expect('objectId' in body).toBe(false);
+    expect(body.objectOverridden).toBe(false);
+    expect(body.requesterObjectId).toBe('obj-1');
+  });
+
+  it('аппарат на другой площадке: объектная ось называет свою — «На какой вашей площадке он стоит»', async () => {
+    const stranger = equipment({
+      id: 'oe-9',
+      name: 'HP LaserJet 107w',
+      inventoryNumber: '0000999',
+      object: { id: 'obj-9', code: 'ОБ-9', name: 'Склад-9' },
+      objectInOwnScope: false,
+      inOwnScope: false,
+    });
+    const http = renderForm(OPERATOR, { routes: CREATE, units: [...UNITS, stranger] });
+    await selectOption('Наименование аппарата', /HP LaserJet/);
+
+    // Поле заказчика, где объектная ось прежде называла свою площадку, ушло — вопрос задан здесь.
+    await selectOption('На какой вашей площадке он стоит', 'Склад-2');
+    await selectOption('Откуда обращаетесь', NORTH_LABEL);
+    await describeAndSave(http);
+
+    const body = bodyOf(http, CREATE_ROUTE);
+    expect(body.objectOverridden).toBe(true);
+    expect(body.objectId).toBe('obj-2');
+    expect('customerDepartmentId' in body).toBe(false);
+  });
+});
+
+describe('правка не трогает заказчика и комментарий', () => {
+  const patch = { 'PATCH /service-requests/:id': () => json(request()) };
+  const PATCH = 'PATCH /service-requests/:id';
+
+  it('тело правки без `customerDepartmentId` и без `comment`', async () => {
+    // Заявка, видимая по сквозной области «Согласования ИТ»: её заказчик этой учётке не принадлежит, и
+    // портал, приславший его вместе с правкой телефона, получил бы 403 (Р11б) — а приславший пустую
+    // строку комментария, стёр бы сохранённый.
+    const http = renderForm(DEP_USER, {
+      request: request({ customerDepartment: IT_DEPARTMENT, comment: 'Принтер в 214 каб.' }),
+      routes: patch,
+    });
+    await screen.findByLabelText('Описание');
 
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(http.countOf(PATCH)).toBe(1));
+
+    const body = bodyOf(http, PATCH);
+    expect('customerDepartmentId' in body).toBe(false);
+    expect('comment' in body).toBe(false);
+    // Остальное уходит как прежде: правка телефона и описания не потеряна.
+    expect(body.responsibleName).toBe('Штабов С. И.');
+    expect(body.version).toBeDefined();
+  });
+
+  it('заявка от площадки сохраняется так же, без «null»', async () => {
+    const http = renderForm(DEP_USER, {
+      request: request({ customerDepartment: null, equipmentDepartment: IT_DEPARTMENT }),
+      routes: patch,
+    });
+    await screen.findByLabelText('Описание');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(http.countOf(PATCH)).toBe(1));
+
+    // Прежде здесь уходил явный `null` («заявка от площадки»); без поля заказчика его слать нечем, а
+    // отсутствие означает «не менялось» — и заведённая заявка остаётся такой, какой её завели.
+    expect('customerDepartmentId' in bodyOf(http, PATCH)).toBe(false);
+  });
+});
+
+const DRAFT_PREFIX = 'technic:form-draft:v1:';
+
+/** A draft written before the release: it still carries the three answers the form stopped asking. */
+function writeOldKindDraft(): void {
+  writeLocalFormDraft({
+    schema: 1,
+    id: 'draft-old-kind',
+    userId: OPERATOR.id,
+    form: 'service-request',
+    target: 'create',
+    savedAt: Date.now() - 60_000,
+    payload: {
+      officeEquipmentId: 'oe-1',
+      kind: 'consumable',
+      customer: 'department:dep-1',
+      comment: 'старый комментарий',
+      description: 'Закончился тонер',
+      responsibleName: 'Штабов С. И.',
+      responsiblePhone: '9001234567',
+      requesterPlaceId: 'obj-1',
+    },
+  });
+}
+
+/** The copy that `restore` made and the autosave then keeps rewriting from the form's own values. */
+function restoredDraftCopy(): { savedAt: number; payload: Record<string, unknown> } | null {
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(DRAFT_PREFIX) || key === `${DRAFT_PREFIX}draft-old-kind`) continue;
+    return JSON.parse(localStorage.getItem(key) ?? 'null') as {
+      savedAt: number;
+      payload: Record<string, unknown>;
+    };
+  }
+  return null;
+}
+
+describe('черновик, сохранённый до выпуска, восстанавливается одним видом (ADR 0253)', () => {
+  it('значения восстановленной формы не хранят вид, заказчика и комментарий старого черновика', async () => {
+    writeOldKindDraft();
+    renderForm(OPERATOR, { routes: CREATE });
+    fireEvent.click(await screen.findByText('Восстановить'));
+    // `restore` writes the copy at once, with the old payload as it was; only the autosave rewrites
+    // it from `form.getFieldsValue(true)`, so the copy is read after that rewrite, not before.
+    const written = restoredDraftCopy();
+    expect(written).not.toBeNull();
+    await waitFor(() => expect(restoredDraftCopy()?.savedAt).not.toBe(written?.savedAt), {
+      timeout: 5000,
+    });
+
+    const stored = restoredDraftCopy()!.payload;
+    expect(stored.description).toBe('Закончился тонер');
+    // Without `withoutRetiredFields` the form store keeps all three and the autosave writes them back.
+    expect('kind' in stored).toBe(false);
+    expect('customer' in stored).toBe(false);
+    expect('comment' in stored).toBe(false);
+  });
+
+  it('«расходники», заказчик и комментарий из старого черновика не возвращаются', async () => {
+    writeOldKindDraft();
+    const http = renderForm(OPERATOR, { routes: CREATE });
+    fireEvent.click(await screen.findByText('Восстановить'));
     await waitFor(() =>
-      expect(http.countOf('POST /service-requests/_create-with-receipt')).toBe(1),
+      expect((screen.getByLabelText('Описание') as HTMLTextAreaElement).value).toBe(
+        'Закончился тонер',
+      ),
     );
 
-    // Род и идентификатор берутся из выбранной опции (Р2а): разбор ключа на условном `dep-1` не
-    // прошёл бы проверку UUID, и отдел молча уехал бы на сервер площадкой.
-    expect(bodyOf(http, 'POST /service-requests/_create-with-receipt').customerDepartmentId).toBe(
-      'dep-1',
-    );
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(http.countOf(CREATE_ROUTE)).toBe(1));
+
+    const body = bodyOf(http, CREATE_ROUTE);
+    // Вид «расходники» завёл бы ремонт расходной заявкой, прежний заказчик — отдел, которого форма
+    // уже не показывает и не даёт поправить, а старый комментарий — текст, которого человек не видит.
+    expect(body.kind).toBe('repair');
+    expect('customerDepartmentId' in body).toBe(false);
+    expect(body.comment).toBe('');
   });
 });

@@ -2,7 +2,10 @@ import { serviceCompanyOptionsQuery } from '@entities/counterparty';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { type ServiceRequestDto } from '@technic/contracts';
-import { officeEquipmentTypeOptionsQuery } from '@entities/office-equipment';
+import {
+  officeEquipmentObjectChoices,
+  officeEquipmentTypeOptionsQuery,
+} from '@entities/office-equipment';
 import { objectRecordsQuery } from '@entities/object';
 import { departmentOptionsQuery } from '@entities/department';
 import { useAuth } from '@entities/session';
@@ -144,18 +147,6 @@ const candidateStatusOptions = [
   { value: 'rejected', label: 'Предмет отклонён' },
 ];
 
-/**
- * Object choices of this list: the NAME in the label, the code searchable but not shown (customer
- * remark 2, ADR 0252). Mapped here from the raw records instead of changing the shared
- * `objectOptionsQuery`, whose «code — name» label serves the vehicle, waste and mechanization forms
- * where the code is wanted.
- *
- * Two sites with the same name look alike in this list; the customer asked for it knowingly, and the
- * code is still what the search matches — type it to tell them apart.
- */
-const objectChoices = (records: { items: { id: string; code: string; name: string }[] }) =>
-  records.items.map((o) => ({ value: o.id, label: o.name, searchText: o.code }));
-
 export function useServiceRequestFilters({
   params,
   apply,
@@ -187,7 +178,7 @@ export function useServiceRequestFilters({
 
   const { data: objectOptions = [], isSuccess: objectsReady } = useQuery({
     ...objectRecordsQuery(false),
-    select: objectChoices,
+    select: officeEquipmentObjectChoices,
     enabled: objectsEnabled,
   });
   const { data: departmentOptions = [], isSuccess: departmentsReady } = useQuery({

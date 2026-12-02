@@ -5459,10 +5459,12 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
    * побеждает подсказку. Чужой отдел роли отдела недоступен — 403; несколько отделов без подсказки
    * из техники означают, что выбрать должен человек, — 422.
    *
-   * `null` и `undefined` — **разные** ответы, а не одно «пусто» (Р12). `null` присылает форма:
-   * человек выбрал «заявка от площадки», и подставлять ему отдел вместо явного выбора значит
-   * молча отменить решение. `undefined` — поля в теле нет вовсе: так приходят старые клиенты и
-   * интеграции, и для них подсказка остаётся единственным способом заполнить заказчика.
+   * `null` and `undefined` are **different** answers, not one "empty" (Р12). `null` is sent by old
+   * clients whose form offered «заявка от площадки»: substituting a department for that explicit
+   * choice would silently overrule the person. `undefined` — no field in the body at all: this is
+   * what clients that predate the field and integrations send, and what the current form (ADR 0253,
+   * it never sends `null`) sends unless the author's department is named; for them the hint is the
+   * only way to fill the customer.
    */
   async function resolveCustomerDepartment(
     p: Principal,
@@ -5736,7 +5738,8 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
        * Спрашивается ПО ЭФФЕКТУ, а не по присутствию полей, — тот же приём, что у `customerChanged`
        * ниже (Р12б), и по той же причине, только острее: форма шлёт пару ВСЕГДА, потому что порознь
        * её не принимают ни схема, ни `CHECK` базы. Условие «поле прислали» закрыло бы правом
-       * срочности всю форму заявителя — описание, телефон, заказчика, — а не красную метку.
+       * срочности всю форму заявителя — описание, телефон и (у старых клиентов) заказчика — а не
+       * красную метку.
        *
        * Склеенное состояние здесь то же, что уходит в патч: `PATCH` присылает половину пары, и
        * решение об очереди — это разница склейки со строкой, а не присланное значение само по себе.
@@ -5756,12 +5759,13 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
       const before = (await getFullDto(p, row.id))!;
 
       /**
-       * «Поле пришло» и «значение изменилось» — разные события (Р12б). Форма присылает заказчика
-       * всегда, поэтому сравнение идёт со строкой заявки, а не с телом запроса: прогоняй мы
-       * неизменившееся значение через ограничения заново, согласующий от ИТ, который видит чужую
-       * заявку сквозной областью, получал бы 403 на правку телефона — состав поля заказчика эта
-       * область ему не расширяет (Р11б). Заодно отсюда следует, что прежний площадочный заказчик
-       * правкой не сбрасывается: «не менял» никогда не означает «сбросил».
+       * "The field arrived" and "the value changed" are different events (Р12б). Old clients send
+       * the customer on every edit (the current form, ADR 0253, sends none), so the comparison goes
+       * against the request row, not the request body: were an unchanged value run through the
+       * restrictions again, an IT approver who sees a foreign request through the cross-cutting
+       * scope would get 403 on a phone edit — that scope does not widen the customer field for them
+       * (Р11б). It also follows that a previous site customer is not reset by an edit: "did not
+       * change" never means "reset".
        */
       const customerChanged =
         body.customerDepartmentId !== undefined &&

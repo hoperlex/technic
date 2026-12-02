@@ -1098,9 +1098,59 @@ describe.skipIf(!DB_URL)('перемещение оргтехники из ка�
         mail.loadServiceLetterData(tx, request.id),
       );
       const letter = mail.renderServiceLetter('service_request_created', data);
-      expect(letter.text).toContain(`Где стоит сейчас: MV-C-${RUN} — Площадка C ${RUN}`);
+      // The site goes by its name only: the code is no longer printed in office-equipment text.
+      expect(letter.text).toContain(`Где стоит сейчас: Площадка C ${RUN}`);
+      expect(letter.text).not.toContain(`MV-C-${RUN}`);
       expect(letter.text).toContain('кабинет 330 · в ремонте');
-      expect(letter.text).toContain(`В заявке указано: MV-B-${RUN} — Площадка B ${RUN}`);
+      expect(letter.text).toContain(`В заявке указано: Площадка B ${RUN}`);
+      expect(letter.text).not.toContain(`MV-B-${RUN}`);
+    });
+  });
+
+  describe('request history entries for moves', () => {
+    interface HistoryEntry {
+      kind: string;
+      changes: { field: string; from: string; to: string }[];
+    }
+
+    async function moveChanges(requestId: string): Promise<{ from: string; to: string }[]> {
+      const res = await inject('GET', `${REQUESTS}/${requestId}/history`, ctx.operator.auth);
+      expect(res.statusCode, res.body).toBe(200);
+      return (res.json() as HistoryEntry[])
+        .filter((entry) => entry.kind === 'equipmentMoved')
+        .flatMap((entry) => entry.changes.filter((c) => c.field === 'moveObject'))
+        .map(({ from, to }) => ({ from, to }));
+    }
+
+    it('names the sites, not their codes, and still lists a move between two same-named sites', async () => {
+      const id = await makeEquipment('hist-names');
+      const request = await createRequest(id, 'История переезда');
+      // A second site that shares the name of B: names repeat in the directory («Склад»), so the
+      // entry must be decided by the site ids, not by the shown text.
+      const twin = await ctx.db.execute<{ id: string }>(sql`
+        INSERT INTO construction_objects (code, name, address)
+        VALUES (${`MV-B2-${RUN}`}, ${`Площадка B ${RUN}`}, 'г Москва, ул Тестовая, д 2')
+        RETURNING id`);
+      const toB = await move(id, {
+        objectId: ctx.objectB,
+        location: 'кабинет 410',
+        reason: 'На площадку B',
+        serviceRequestId: request.id,
+      });
+      expect(toB.statusCode, toB.body).toBe(201);
+      const toTwin = await move(id, {
+        objectId: twin.rows[0]!.id,
+        location: 'кабинет 411',
+        reason: 'На одноимённую площадку',
+        serviceRequestId: request.id,
+      });
+      expect(toTwin.statusCode, toTwin.body).toBe(201);
+
+      const changes = await moveChanges(request.id);
+      expect(changes).toHaveLength(2);
+      expect(changes).toContainEqual({ from: `Площадка A ${RUN}`, to: `Площадка B ${RUN}` });
+      expect(changes).toContainEqual({ from: `Площадка B ${RUN}`, to: `Площадка B ${RUN}` });
+      expect(JSON.stringify(changes)).not.toContain('MV-');
     });
   });
 });
