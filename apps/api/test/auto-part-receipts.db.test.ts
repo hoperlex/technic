@@ -1245,13 +1245,16 @@ describe.skipIf(!DB_URL)('чеки на автозапчасти: ведение
       },
     );
 
-    it('в теле функции названы ровно одиннадцать таблиц, и они названы поимённо', async () => {
+    it('в теле функции названы ровно двенадцать таблиц, и они названы поимённо', async () => {
       // Утверждение о ПОЛНОТЕ перечня, а не о наличии новой строки. `CREATE OR REPLACE` заменяет
       // тело целиком, и забытая прежняя ветка — тихая потеря защиты: сравнение множеством ловит и
       // пропавшую ветку, и лишнюю (второй ответ на тот же вопрос запирает файл навсегда в первом же
       // расклеившемся случае).
-      // The eleventh branch is the lessor's invoice versions (migration 0420, ADR 0248); its link
-      // case lives in `file-linkage.db.test.ts`, the suite that owns every branch's case.
+      // The eleventh branch is the lessor's invoice versions (migration 0420, ADR 0248) and the
+      // twelfth is the files of a discussion message (ADR 0254). Their link cases live in
+      // `file-linkage.db.test.ts`, the suite that owns every branch's case and checks the list
+      // against the foreign keys to `files`; this test keeps only the by-name completeness of the
+      // function body, so a branch dropped by a later `CREATE OR REPLACE` still shows up here.
       expect(await tablesKnownToFunction()).toEqual([
         'auto_part_receipt_files',
         'mech_request_files',
@@ -1259,6 +1262,7 @@ describe.skipIf(!DB_URL)('чеки на автозапчасти: ведение
         'person_credential_files',
         'request_files',
         'service_request_files',
+        'service_request_message_files',
         'vehicle_maintenance_files',
         'vehicle_reading_files',
         'vehicle_request_files',

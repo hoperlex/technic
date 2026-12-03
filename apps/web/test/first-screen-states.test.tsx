@@ -287,12 +287,10 @@ describe('телефонный шит включает справочники ф
       page: <ServiceRequestsPage />,
       section: 'office-equipment' as const,
       user: serviceInHouseExecutor(),
-      requested: [
-        'GET /counterparties',
-        'GET /departments',
-        'GET /objects',
-        'GET /office-equipment-types',
-      ],
+      // The phone sheet of the requests tab has no «Тип техники» (ADR 0252, decision 7), so its
+      // type directory is not fetched even for a viewer who may read it; the desktop strip and the
+      // equipment tab below still ask for it.
+      requested: ['GET /counterparties', 'GET /departments', 'GET /objects'],
     },
     {
       name: 'Оргтехника — техника',

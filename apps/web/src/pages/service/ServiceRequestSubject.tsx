@@ -343,6 +343,12 @@ function ServiceRequestObjectOverride({
   );
 }
 
+function activeObjectChoices(records: {
+  items: readonly { id: string; code: string; name: string; isActive: boolean }[];
+}) {
+  return officeEquipmentObjectChoices({ items: records.items.filter((o) => o.isActive) });
+}
+
 /**
  * «Объект» — the whole customer answer of a request filed WITHOUT a unit by an author who is not
  * bound to a department (ADR 0253). It replaces «Для кого заявка»: there is no unit to take the site
@@ -358,8 +364,11 @@ export function ServiceRequestCustomerObject() {
   const { user } = useAuth();
   const objectScope = useObjectScope();
   const { data: objectOptions = [], isFetching } = useQuery({
-    ...objectRecordsQuery(true),
-    select: officeEquipmentObjectChoices,
+    // The historical key, with closed sites cut here: the form's «Откуда обращаетесь» and the list
+    // filters already ask this key, so opening the form costs no second `/objects` request. The
+    // active-only key would be a separate cache entry and a separate round trip for the same rows.
+    ...objectRecordsQuery(false),
+    select: activeObjectChoices,
   });
   const options = canPickAnyServiceSubject(user)
     ? objectOptions

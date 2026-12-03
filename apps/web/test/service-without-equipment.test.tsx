@@ -281,6 +281,18 @@ describe('без аппарата «Для кого заявка» заменё�
     expect(await objectOptions()).toEqual([NORTH_LABEL, SOUTH_LABEL]);
   });
 
+  it('закрытая площадка не предлагается, а перечень берётся тем же запросом, что у фильтров', async () => {
+    const http = renderForm(OPERATOR, {
+      'GET /objects': () => json(list([NORTH, { ...SOUTH, isActive: false }, FOREIGN])),
+    });
+
+    // The field asks the shared historical-site key and cuts closed sites itself; an `isActive`
+    // param would be a second cache entry and a second round trip for the same rows.
+    expect(await objectOptions()).toEqual([NORTH_LABEL]);
+    expect(http.countOf('GET /objects')).toBe(1);
+    expect(http.lastCall('GET /objects')?.query.get('isActive')).toBeNull();
+  });
+
   it('код остаётся поиском: по нему объект находится, хотя в подписи его нет', async () => {
     renderForm(OPERATOR);
     await openSelectOptions('Объект');
