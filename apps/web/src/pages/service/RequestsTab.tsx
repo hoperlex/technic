@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
-import { App, Button, Segmented, Space } from 'antd';
-import { useSearchParams } from 'react-router';
-import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { useMemo, useState } from 'react';
+import { App, Button, Space } from 'antd';
+import { PlusOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   canChangeRequestAsCustomer,
@@ -12,8 +11,7 @@ import {
 import { serviceRequestKeys, serviceRequestsApi } from '@entities/service-request';
 import { officeEquipmentKeys } from '@entities/office-equipment';
 import { useAuth } from '@entities/session';
-import { MarkAllChatReadButton } from '@features/service-chat';
-import { DataTable, DeferredSearchInput, PageTableLayout, sortOptionsFrom } from '@shared/ui';
+import { DataTable, PageTableLayout, sortOptionsFrom } from '@shared/ui';
 import { useIsMobile, useListParams, useOpenedRecord } from '@shared/lib';
 import { listQueryOptions } from '@shared/api';
 import { useActiveTabKey } from '@shared/ui';
@@ -21,14 +19,16 @@ import { serviceRequestErrorMessage as errorMessage } from '@entities/service-re
 import { serviceRequestColumns, serviceGridView } from './serviceRequestGrid';
 import { serviceRequestCard } from './serviceRequestCard';
 import {
-  SERVICE_FILTER_FIELDS,
   useServiceRequestFilters,
   withoutPhoneHiddenParams,
   type ServiceListFilters,
 } from './serviceRequestFilters';
+import { serviceRequestListSettings } from './serviceRequestListSettings';
+import { useServiceCardWindows } from './useServiceCardWindows';
 import { useServiceQueue } from './serviceRequestQueues';
 import { serviceRepeatQuery, useServiceRepeatMode } from './serviceRequestRepeat';
 import { ServiceFilterBar } from './ServiceFilterBar';
+import { ServiceRequestsToolbar } from './ServiceRequestsToolbar';
 import { useServiceRequestActions } from './serviceRequestActions';
 import { useServiceBulk } from './ServiceBulkBar';
 import type { ServiceMenuItem } from './serviceStatusChoices';
@@ -67,33 +67,12 @@ export function RequestsTab() {
   const view = useMemo(() => serviceGridView(user, can), [user, can]);
 
   const { params, setParams, setSort, onTableChange, filtersActive, resetFilters } =
-    useListParams<ServiceListFilters>(
-      {},
-      {
-        // Search lives in the «Что ищем?» box above the table, not in a column loupe: the server
-        // searches the number, the unit, the requester, the author, the executors, the service and
-        // the object at once (ADR 0252), and no single column owns that search. The empty key list
-        // tells the hook to leave the search string alone on a sort change — otherwise every click
-        // on a header would erase it.
-        searchKeys: [],
-        filterKeys: SERVICE_FILTER_FIELDS,
-        /*
-         * The filter set survives a reload and the morning login (ADR 0139): the operator works not
-         * with the list at large but with a slice of their own — their site, their contractor — and
-         * must not set it up anew after every `F5`.
-         *
-         * The queue preset above the table is saved together with the filters: they are the same
-         * parameters (`waitingOnMe`, `urgent`), and separating them would mean an exception. The
-         * chosen queue is always visible in the switch — «why do I not see everything» is answered
-         * by the screen, not by guessing. The set is shared by the desktop and the phone; what the
-         * phone does not show it does not send (`withoutPhoneHiddenParams`).
-         */
-        persist: { scope: 'service-requests', userId: user?.id },
-      },
-    );
+    useListParams<ServiceListFilters>({}, serviceRequestListSettings(user?.id));
 
   const applyFilter = (patch: ServiceListFilters) =>
     setParams((p) => ({ ...p, ...patch, page: 1 }));
+  const changeSearch = (search: string | undefined) =>
+    setParams((p) => ({ ...p, search, page: 1 }));
 
   // The default is the number, descending (the reason is in the file header); a chosen sort wins.
   const sortBy = params.sortBy ?? 'num';
@@ -150,42 +129,12 @@ export function RequestsTab() {
    */
   const repeat = useServiceRepeatMode({ params, setParams, onEnter: () => setViewRecord(null) });
 
-  /*
-   * `?open=<id>&chat=1` — карточка с раскрытым обсуждением (§3.7). Заведено не сегодняшнему
-   * порталу, а завтрашнему письму «перейти к обсуждению»: адрес обязан существовать раньше
-   * ссылки, иначе первое же письмо потребует выката портала.
-   *
-   * Окно открывается набором КАРТОЧКИ (ADR 0140) — карточка тут открыта, и снаружи переписка
-   * ушла бы под неё. Параметр после открытия снимается: оставленный, он выкидывал бы окно заново
-   * при каждом закрытии — человек закрыл переписку, а адрес просит её открыть.
-   */
-  const [searchParams, setSearchParams] = useSearchParams();
-  const chatRequested = activeTab && searchParams.get('chat') === '1';
-  const openCardChat = cardActions.openChat;
-  useEffect(() => {
-    if (!chatRequested || !shown) return;
-    openCardChat(shown);
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev);
-        next.delete('chat');
-        return next;
-      },
-      { replace: true },
-    );
-  }, [chatRequested, shown, openCardChat, setSearchParams]);
-
-  /*
-   * Закрылась карточка — гаснут и её окна (ADR 0140). Карточку закрывают не только её кнопками:
-   * «Назад» браузера снимает `?open=…`, а на телефоне тот же жест закрывает полноэкранный шит.
-   * Элемент окна уезжает вместе с детьми карточки, но взведённая цель осталась бы в наборе — и
-   * следующее открытие той же заявки выкидывало бы окно само, без нажатия и с ревизией, которая к
-   * тому времени устарела. Списку такой уборки не нужно: его окна карточке не подчинены.
-   */
-  const closeCardModals = cardActions.close;
-  useEffect(() => {
-    if (!shown) closeCardModals();
-  }, [shown, closeCardModals]);
+  useServiceCardWindows({
+    active: activeTab,
+    shown,
+    openChat: cardActions.openChat,
+    closeModals: cardActions.close,
+  });
 
   const removeMutation = useMutation({
     mutationFn: (id: string) => serviceRequestsApi.remove(id),
@@ -336,41 +285,19 @@ export function RequestsTab() {
         />
       }
       toolbar={
-        <Space wrap>
-          {/* One box for everything a request is recognised by (customer remark 1, ADR 0252). It
-              also stands in the «предыдущие» mode: typing in it drops the mode silently
-              (`serviceRepeatQuery`) — the same door the column loupe was. On the phone the search
-              lives in the bar above the list. */}
-          {!isMobile && (
-            <DeferredSearchInput
-              value={params.search}
-              prefix={<SearchOutlined />}
-              placeholder="Что ищем?"
-              aria-label="Поиск по заявкам"
-              title="Номер заявки, техника, инвентарный и серийный номер, заявитель, автор, исполнитель, сервис, объект"
-              style={{ width: 280 }}
-              onChange={(v) => setParams((p) => ({ ...p, search: v, page: 1 }))}
-            />
-          )}
-          {/* In the «предыдущие» mode the mode banner stands instead of the queues: a queue would add
-              to `repeatFor` a filter the server refuses, and «Отметить все прочитанными» is the one
-              handler that applies the set WITHOUT this mode: it would clear not what is visible but
-              the reader's whole scope. */}
-          {repeat.banner ?? (
-            <>
-              {/* No queues on the phone: one list, «Все заявки» (customer remark 6). */}
-              {!isMobile && <Segmented {...queue} />}
-              {/* The same filter that selected the list goes along: the button clears exactly what is visible. */}
-              <MarkAllChatReadButton filters={query} />
-            </>
-          )}
-        </Space>
+        <ServiceRequestsToolbar
+          search={params.search}
+          onSearch={changeSearch}
+          banner={repeat.banner}
+          queue={queue}
+          query={query}
+        />
       }
       mobile={{
         search: {
           value: params.search,
           placeholder: 'Номер, модель, инв. номер, заявитель, исполнитель, объект',
-          onChange: (v) => setParams((p) => ({ ...p, search: v, page: 1 })),
+          onChange: changeSearch,
         },
         filters: repeat.active ? [] : filters,
         // Toggles as checkboxes, statuses as a column of checkboxes (customer remark 6): that is how the phone reads them.

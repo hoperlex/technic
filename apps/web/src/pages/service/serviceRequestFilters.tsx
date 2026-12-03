@@ -1,13 +1,4 @@
-import { serviceCompanyOptionsQuery } from '@entities/counterparty';
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { type ServiceRequestDto } from '@technic/contracts';
-import {
-  officeEquipmentObjectChoices,
-  officeEquipmentTypeOptionsQuery,
-} from '@entities/office-equipment';
-import { objectRecordsQuery } from '@entities/object';
-import { departmentOptionsQuery } from '@entities/department';
 import { useAuth } from '@entities/session';
 import { type FilterDefinition } from '@shared/ui';
 import { useIsMobile, usePruneMissingFilters } from '@shared/lib';
@@ -17,6 +8,10 @@ import {
   serviceStatusOptions,
   useStatusSetPrune,
 } from './serviceStatusFilter';
+import { useServiceFilterOptions } from './useServiceFilterOptions';
+
+// The helper lives in its own file for length; the list page and the tests import it from here.
+export { withoutPhoneHiddenParams } from './serviceFilterPhone';
 
 /**
  * Фильтры списка заявок на обслуживание — **одним описанием** на десктоп и телефон (§9.2).
@@ -107,28 +102,6 @@ export const SERVICE_FILTER_FIELDS = [
   'createdTo',
 ] as const satisfies readonly (keyof ServiceListFilters)[];
 
-/**
- * Filters the phone does not have (customer remark 6, ADR 0252): «Ждут меня» (a queue is an entry
- * into work, and the phone list is one), «Тип техники» and «Предмет заявки». The filter set of the
- * desktop and the phone is ONE and the same (ADR 0139: the storage key has no mode), so hiding the
- * field in the sheet is not enough: a value set at the desk would ride along in the phone's query
- * INVISIBLY, and the person would get a narrowed list with no sign of why.
- */
-const PHONE_HIDDEN_PARAMS = ['waitingOnMe', 'equipmentTypeId', 'candidateStatus'] as const;
-
-/**
- * The phone's list query: the hidden filters are removed. REMOVED FROM THE QUERY, NOT FROM THE
- * STORAGE — the set is shared, and erasing a value from the phone would lose the slice the person
- * set up at the desk. Called before the «предыдущие» mode (`serviceRepeatQuery`): that one counts any
- * set filter as busy, and a hidden `waitingOnMe` would silently switch the mode off.
- */
-export function withoutPhoneHiddenParams<T extends ServiceListFilters>(params: T): T {
-  if (PHONE_HIDDEN_PARAMS.every((key) => params[key] === undefined)) return params;
-  const next = { ...params };
-  for (const key of PHONE_HIDDEN_PARAMS) next[key] = undefined;
-  return next;
-}
-
 /** Признак включён — уходит строкой; выключен — не уходит вовсе, а не приходит `'false'`. */
 const flag = (checked: boolean) => (checked ? 'true' : undefined);
 
@@ -164,37 +137,18 @@ export function useServiceRequestFilters({
   // The phone sheet offers fewer filters than the desktop strip (customer remark 6): the same
   // description feeds both, so the cut is made here, in one place, and not in the sheet.
   const isMobile = useIsMobile();
-  const [opened, setOpened] = useState<Set<string>>(() => new Set());
-  const reveal = (key: string) => setOpened((previous) => new Set(previous).add(key));
-  const wanted = (key: string, value?: string) => opened.has(key) || !!value;
-  const objectsEnabled = wanted('objectId', params.objectId);
-  const departmentsEnabled = wanted('departmentId', params.departmentId);
-  const servicesEnabled = wanted('serviceCounterpartyId', params.serviceCounterpartyId);
-  // No type list is fetched for a filter the phone does not show, even when a desktop-saved value
-  // names one: the saved value is stripped from the phone query (`withoutPhoneHiddenParams`), not
-  // pruned, so it is still there when the person returns to the desktop.
-  const typesEnabled =
-    !isMobile && can('officeEquipment.read') && wanted('equipmentTypeId', params.equipmentTypeId);
-
-  const { data: objectOptions = [], isSuccess: objectsReady } = useQuery({
-    ...objectRecordsQuery(false),
-    select: officeEquipmentObjectChoices,
-    enabled: objectsEnabled,
-  });
-  const { data: departmentOptions = [], isSuccess: departmentsReady } = useQuery({
-    ...departmentOptionsQuery(),
-    enabled: departmentsEnabled,
-  });
   const {
-    data: serviceOptions = [],
-    isLoading: servicesLoading,
-    isSuccess: servicesReady,
-  } = useQuery({ ...serviceCompanyOptionsQuery(), enabled: servicesEnabled });
-  // The equipment type directory has its own grant; a request-only service account would get 403.
-  const { data: typeOptions = [], isSuccess: typesReady } = useQuery({
-    ...officeEquipmentTypeOptionsQuery(),
-    enabled: typesEnabled,
-  });
+    reveal,
+    objectOptions,
+    objectsReady,
+    departmentOptions,
+    departmentsReady,
+    serviceOptions,
+    servicesLoading,
+    servicesReady,
+    typeOptions,
+    typesReady,
+  } = useServiceFilterOptions(params, !isMobile && can('officeEquipment.read'));
 
   /**
    * A restored set may outlive the very thing it filters by: a site closed, a department switched off,
@@ -221,25 +175,25 @@ export function useServiceRequestFilters({
         key: 'objectId',
         value: params.objectId,
         options: objectOptions,
-        ready: objectsEnabled && objectsReady,
+        ready: objectsReady,
       },
       {
         key: 'departmentId',
         value: params.departmentId,
         options: departmentOptions,
-        ready: departmentsEnabled && departmentsReady,
+        ready: departmentsReady,
       },
       {
         key: 'serviceCounterpartyId',
         value: params.serviceCounterpartyId,
         options: serviceOptions,
-        ready: servicesEnabled && servicesReady,
+        ready: servicesReady,
       },
       {
         key: 'equipmentTypeId',
         value: params.equipmentTypeId,
         options: typeOptions,
-        ready: typesEnabled && typesReady,
+        ready: typesReady,
       },
     ],
     (keys) => apply(Object.fromEntries(keys.map((key) => [key, undefined]))),
