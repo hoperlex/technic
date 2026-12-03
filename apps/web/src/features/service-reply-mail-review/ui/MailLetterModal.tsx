@@ -164,7 +164,7 @@ export function MailLetterModal({
             <Alert
               type="warning"
               showIcon
-              message={letter.rawAvailable ? UNREADABLE_TEXT : RAW_GONE_TEXT}
+              title={letter.rawAvailable ? UNREADABLE_TEXT : RAW_GONE_TEXT}
               style={{ marginBottom: 12 }}
             />
           ) : null}
