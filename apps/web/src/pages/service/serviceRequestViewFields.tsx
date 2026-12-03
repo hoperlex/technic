@@ -206,11 +206,11 @@ export function serviceRequestViewFields({
       ),
     },
     /*
-     * Повторное обращение по тому же аппарату — следом за его реквизитами (Р10 плана повторов):
-     * признак говорит про аппарат, и читают его вместе с ним. Наблюдение, а не основание — ни
-     * срочности, ни писем за собой не тянет (Р9), а ссылка ведёт в список тех самых предыдущих
-     * заявок, которые признак и посчитал. Строка со ссылкой собирается своим модулем: там же
-     * лежит режим списка, в который она ведёт, и порознь эти две половины разъезжаются молча.
+     * Other requests on the same unit (ADR 0259) — right after the unit's own fields: the mark
+     * speaks about the unit, and people read it together with it. An observation, not a ground — it
+     * pulls no urgency or mail after it, and the link leads to the list of the very neighbours the
+     * mark counted. The line with the link is built by its own module, where the list mode it leads
+     * to also lives: kept apart, the two halves part silently.
      */
     ...serviceRepeatFields(request),
     {

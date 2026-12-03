@@ -21,7 +21,7 @@ export function ServiceRequestsToolbar({
 }: {
   search: string | undefined;
   onSearch: (value: string | undefined) => void;
-  /** The «предыдущие» mode banner; present only while the mode is on. */
+  /** The neighbours mode banner (ADR 0259); present only while the mode is on. */
   banner: ReactNode;
   queue: ServiceQueueControl;
   /** The list query that selected the rows on screen. */
@@ -31,9 +31,8 @@ export function ServiceRequestsToolbar({
   return (
     <Space wrap>
       {/* One box for everything a request is recognised by (customer remark 1, ADR 0252). It
-          also stands in the «предыдущие» mode: typing in it drops the mode silently
-          (`serviceRepeatQuery`) — the same door the column loupe was. On the phone the search
-          lives in the bar above the list. */}
+          also stands in the neighbours mode: typing in it drops the mode silently
+          (`serviceRepeatQuery`). On the phone the search lives in the bar above the list. */}
       {!isMobile && (
         <DeferredSearchInput
           value={search}
@@ -45,7 +44,7 @@ export function ServiceRequestsToolbar({
           onChange={onSearch}
         />
       )}
-      {/* In the «предыдущие» mode the mode banner stands instead of the queues: a queue would add
+      {/* In the neighbours mode the banner stands instead of the queues: a queue would add
           to `repeatFor` a filter the server refuses, and «Отметить все прочитанными» is the one
           handler that applies the set WITHOUT this mode: it would clear not what is visible but
           the reader's whole scope. */}

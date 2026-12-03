@@ -15,6 +15,7 @@ import { ServiceStatusCell } from './ServiceStatusCell';
 import { cardListMenuItems } from './serviceMenuPlacement';
 import type { ServiceGridOptions } from './serviceRequestGrid';
 import { amountLabel, ExemptionTag } from './serviceRequestCells';
+import { repeatCardTone } from './serviceRequestRepeat';
 
 /**
  * Карточка заявки на телефоне (§9.7): номер и статус в шапке, дальше — техника и суть.
@@ -77,6 +78,8 @@ export function serviceRequestCard(opts: ServiceGridOptions): CardConfig<Service
       (r) => serviceStatusLine(r, opts.user, opts.can)?.text ?? null,
     ],
     onOpen: opts.onOpen,
+    // The highlight of a request with neighbours on its unit — the phone twin of the table row class.
+    tone: repeatCardTone,
     actions: (r) => [
       {
         key: 'open',

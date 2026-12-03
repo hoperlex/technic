@@ -9,6 +9,14 @@ import { SearchOutlined } from '@ant-design/icons';
  */
 export const NO_ROW_CLICK = 'no-row-click';
 
+/**
+ * Row class of the opt-in highlight (`DataTable` `rowClassName`; the phone twin is `CardConfig.tone`
+ * = `'notice'`). The class and the card's `list-card--notice` share one look (`styles.css`), so a
+ * list reads the same as a table and as cards. Off by default: a list that gives no row class is
+ * drawn as before.
+ */
+export const ROW_NOTICE = 'data-row--notice';
+
 /** Поисковый filterDropdown в заголовке столбца (server-side поиск). */
 function searchableHeader<T>(placeholder = 'Поиск'): Partial<TableColumnType<T>> {
   return {

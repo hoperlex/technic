@@ -268,13 +268,13 @@ import {
 } from '../services/service-request-diff';
 import { loadServiceRequestHistory } from '../services/service-request-history';
 /*
- * Признак повторного обращения по аппарату (план `docs/office-equipment-repeat-request-plan.md`).
- * Правило живёт одним builder'ом на сервере: список, карточка и отбор зовут его же, и второй
- * записи условия — ни в контрактах, ни здесь — не заводится.
+ * The mark "other requests on the same unit within the window" (ADR 0259). The rule lives in one
+ * server builder: the list, the card and the filter call it, and no second spelling of the
+ * condition is made, in contracts or here.
  */
 import {
   serviceRequestRepeatByRequest,
-  serviceRequestRepeatPreviousWhere,
+  serviceRequestRepeatNeighboursWhere,
   serviceRequestRepeatWhere,
 } from '../services/service-request-repeat';
 /*
@@ -805,10 +805,10 @@ function toDto(
   seesEquipmentDirectory: boolean,
   inCustomerScope: boolean,
   /**
-   * Признак повторного обращения (план `docs/office-equipment-repeat-request-plan.md`).
-   * `undefined` — признак не применяется вовсе: окно выключено настройкой, либо у заявки нет
-   * аппарата, либо это не ремонт. Отличие от `count: 0` («считали, повторов нет») содержательное, и
-   * держится оно спредом в теле: поля не должно быть в объекте, а не только в его JSON.
+   * The mark of other requests on the same unit (ADR 0259). `undefined` means the mark does not
+   * apply at all: the window is switched off, or the request has no unit, or it is cancelled or
+   * archived. The difference from `count: 0` ("counted, no neighbours") is substantive and is held
+   * by a spread in the body: the field must be absent from the object, not only from its JSON.
    */
   repeat: ServiceRequestRepeatDto | undefined,
   /**
@@ -1183,11 +1183,11 @@ function toDto(
 async function loadFullDtos(p: Principal, rows: HeaderRow[]): Promise<ServiceRequestDto[]> {
   const ids = rows.map((row) => row.r.id);
   /*
-   * Признак повторного обращения считается ОДНИМ запросом на страницу и идёт в общий `Promise.all`:
-   * от остальных блоков он не зависит вовсе. Окно у каждой строки своё — от её собственного
-   * `created_at`, — поэтому builder берёт страницу списком троек и считает боковым соединением;
-   * группировка по аппарату приписала бы прошлогодней заявке свежий счёт (план повторов, Р6).
-   * При выключенном окне карта приходит пустой, не потревожив базу.
+   * The neighbours mark is counted by ONE query per page and goes into the common `Promise.all`:
+   * it depends on none of the other blocks. The window of every row is its own, from its own
+   * `created_at`, so the builder takes the page as a list of ids and counts each request by a
+   * lateral join; a group by unit would hand a fresh count to a request filed a year ago (ADR 0170,
+   * decision 3). With the window switched off the map comes back empty, without touching the base.
    */
   const [
     items,
@@ -3723,12 +3723,12 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
           )
         : undefined,
       /*
-       * «Только повторные» (план `docs/office-equipment-repeat-request-plan.md`, Р10): условие
-       * приходит готовым `EXISTS` из общего builder'а — второй копии правила у списка нет. При
-       * выключенном окне (`SERVICE_REQUEST_REPEAT_WINDOW_DAYS = 0`) builder отдаёт ложь, то есть
-       * пустую выдачу, а не отказ: параметр остаётся законным запросом с пустым итогом (Р5).
-       * Соединений условие не требует и потому годится и счётчику страницы, и `read-all`, которые
-       * зовут этот же `listWhere`.
+       * "Has other requests within the window" (ADR 0259): the condition arrives as a ready `EXISTS`
+       * from the common builder, the list has no second copy of the rule. With the window switched
+       * off (`SERVICE_REQUEST_NEIGHBOUR_WINDOW_DAYS=0`) the builder returns false, an empty answer
+       * rather than a refusal: the parameter stays a legal query with an empty result. The
+       * condition needs no joins, so it suits the page counter and `read-all`, which call this very
+       * `listWhere`.
        */
       q.repeat ? serviceRequestRepeatWhere(p) : undefined,
       q.createdFrom
@@ -3744,28 +3744,30 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
   }
 
   /**
-   * Список «предыдущих» по ссылке из тега повтора (Р10 плана повторов).
+   * The neighbours list behind the link of the mark (ADR 0170 decision 11, ADR 0259).
    *
-   * Сначала ищется сама `R` — и ищется ПОД ОБЩИМ ПРЕДИКАТОМ ВИДИМОСТИ, тем же, которым отвечает
-   * карточка. Невидимая заявка даёт обычный `404`, неотличимый от «нет такой»: иначе ссылка стала
-   * бы оракулом — подставляя чужие идентификаторы, можно было бы узнавать, какие заявки вообще
-   * существуют.
+   * `R` itself is looked up first, UNDER THE COMMON VISIBILITY PREDICATE, the one the card answers
+   * by. An invisible request gives an ordinary `404`, indistinguishable from "there is none":
+   * otherwise the link would become an oracle — by substituting foreign ids one could learn which
+   * requests exist at all.
    *
-   * Условие для самих `P` строит общий builder, а не этот маршрут: длина всех страниц обязана
-   * совпасть с `repeat.count`, который человек только что видел в теге, — а совпадёт она лишь
-   * тогда, когда условий не шесть похожих, а те же шесть.
+   * The condition for the `P` themselves is built by the common builder, not by this route: the
+   * length of all pages has to equal the `repeat.count` the person has just seen in the tag, and it
+   * will only when the conditions are not six similar ones but the same six.
    *
-   * ДАТЫ ЗАВЕДЕНИЯ ЭТО ЧТЕНИЕ НЕ БЕРЁТ, и это не экономия колонки: окно builder отсчитывает от
-   * `created_at` самой `R`, но читает его колонкой базы. Проехав здесь через `Date`, дата потеряла
-   * бы микросекунды `timestamptz`, окно съехало бы вниз на этот хвост — и ссылка отвечала бы
-   * пустым списком там, где метка обещала повтор.
+   * THE FILING DATE IS NOT TAKEN BY THIS READ, and that is not saving a column: the builder counts
+   * the window from the `created_at` of `R` itself but reads it as a DB column. Passed through a
+   * `Date` here, the date would lose the microseconds of `timestamptz`, the window would slide by
+   * that tail — and the link would answer with an empty list where the mark promised neighbours.
+   * Status and archive mark do travel: they decide whether the mark applies at all.
    */
-  async function previousWhere(p: Principal, requestId: string): Promise<SQL> {
+  async function neighboursWhere(p: Principal, requestId: string): Promise<SQL> {
     const [subject] = await db
       .select({
         id: serviceRequests.id,
-        kind: serviceRequests.kind,
         officeEquipmentId: serviceRequests.officeEquipmentId,
+        status: serviceRequests.status,
+        deletedAt: serviceRequests.deletedAt,
       })
       .from(serviceRequests)
       .where(
@@ -3773,16 +3775,16 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
       )
       .limit(1);
     if (!subject) throw err.notFound(NOT_FOUND);
-    return serviceRequestRepeatPreviousWhere(p, subject);
+    return serviceRequestRepeatNeighboursWhere(p, subject);
   }
 
   // ── Список ──
   r.get('/', { ...auth, schema: { querystring: serviceRequestListQuerySchema } }, async (req) => {
     const p = requirePrincipal(req);
     const q = req.query;
-    // Режим «предыдущие» отбор не дополняет, а заменяет: схема запретила их сочетание, поэтому
-    // здесь именно `или`, а не `and` с остатками `listWhere`.
-    const where = q.repeatFor ? await previousWhere(p, q.repeatFor) : listWhere(p, q);
+    // The neighbours mode replaces the filter rather than adding to it: the schema forbade their
+    // combination, so it is an `or` here, not an `and` with the leftovers of `listWhere`.
+    const where = q.repeatFor ? await neighboursWhere(p, q.repeatFor) : listWhere(p, q);
 
     const sortColumns = {
       num: serviceRequests.num,

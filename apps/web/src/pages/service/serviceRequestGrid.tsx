@@ -183,9 +183,9 @@ export function serviceRequestColumns(
             {/* Срочность — у номера, а не в отдельной колонке: список читают слева направо, и
                 признак, ради которого заявку берут вне очереди, обязан попасться первым. */}
             {r.isUrgent && <UrgentTag reason={r.urgencyReason} />}
-            {/* «Повтор ×N» — там же (план повторов, Р10): признак читается вместе с номером, по
-                нему заявку и берут в разговор с подрядчиком. Метка ничего не запускает (Р9):
-                ни срочности, ни письма — решение принимает человек, посмотрев предыдущие. */}
+            {/* «+N по аппарату» sits there too (ADR 0259): the mark is read together with the
+                number, and by it a request is taken into a talk with the contractor. It starts
+                nothing — no urgency, no mail; a person decides after opening the neighbours. */}
             <RepeatTag repeat={r.repeat} />
             {/* Непрочитанное обсуждение — там же и по той же причине: колонки с текстом реплик в
                 списке нет вовсе (решение опроса), и метка у номера — единственное место, где

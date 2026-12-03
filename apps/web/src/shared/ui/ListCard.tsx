@@ -4,6 +4,9 @@ import { MoreOutlined } from '@ant-design/icons';
 import { ActionSheet, type ActionSheetItem } from './ActionSheet';
 import { NO_ROW_CLICK } from './columns';
 
+/** The opt-in highlight of a card; the table twin is the `ROW_NOTICE` class of `rowClassName`. */
+export type CardTone = 'notice';
+
 /** Mobile rendering of the same row shown by DataTable (ADR 0030). */
 export interface CardConfig<T> {
   title: (record: T) => ReactNode;
@@ -12,6 +15,8 @@ export interface CardConfig<T> {
   lines?: ((record: T) => ReactNode)[];
   actions?: (record: T) => ActionSheetItem[];
   onOpen?: (record: T) => void;
+  /** Highlight of a card that deserves a look. Absent — the card is drawn as before. */
+  tone?: (record: T) => CardTone | undefined;
 }
 
 /**
@@ -33,10 +38,11 @@ export function ListCard<T>({ record, card }: { record: T; card: CardConfig<T> }
   const actions = card.actions?.(record) ?? [];
   const lines = (card.lines ?? []).map((line) => line(record)).filter(Boolean);
   const openable = !!card.onOpen;
+  const tone = card.tone?.(record);
 
   return (
     <div
-      className={`list-card${openable ? ' list-card--openable' : ''}`}
+      className={`list-card${openable ? ' list-card--openable' : ''}${tone ? ` list-card--${tone}` : ''}`}
       role={openable ? 'button' : undefined}
       tabIndex={openable ? 0 : undefined}
       onClick={

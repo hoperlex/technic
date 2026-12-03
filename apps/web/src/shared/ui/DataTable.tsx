@@ -22,7 +22,7 @@ import { useScopedSelection, withSelectionColumn, type SelectionConfig } from '.
  */
 export { listScopeKey, type SelectionConfig } from './tableSelection';
 
-export type { CardConfig } from './ListCard';
+export type { CardConfig, CardTone } from './ListCard';
 
 interface DataTableProps<T> {
   rowKey?: string;
@@ -68,6 +68,13 @@ interface DataTableProps<T> {
    * список для человека один, и открываться он должен одинаково с любого экрана.
    */
   onRowClick?: (record: T) => void;
+  /**
+   * An extra class of a row — the opt-in highlight (`ROW_NOTICE`). Absent or empty for a row means
+   * the row is drawn as before; the table never colours a row on its own, and the page owns the
+   * reason. The phone twin is `card.tone`: a list that highlights rows on a desktop owes the same
+   * on its cards.
+   */
+  rowClassName?: (record: T) => string | undefined;
   onChange: (change: TableChange) => void;
   /**
    * A summary row under the list: a ready `Table.Summary` element from the page, not a function of
@@ -182,16 +189,26 @@ export function DataTable<T extends object>(props: DataTableProps<T>) {
     props.onChange({ page, pageSize, sortBy: props.sortBy, sortOrder: props.sortOrder });
 
   const onRowClick = props.onRowClick;
-  const rowProps: Pick<TableProps<T>, 'onRow' | 'rowClassName'> = onRowClick
-    ? {
-        onRow: (record) => ({
-          onClick: (e) => {
-            if (opensRow(e)) onRowClick(record);
-          },
-        }),
-        rowClassName: 'data-row--clickable',
-      }
-    : {};
+  const extraRowClass = props.rowClassName;
+  const rowProps: Pick<TableProps<T>, 'onRow' | 'rowClassName'> = {
+    ...(onRowClick
+      ? {
+          onRow: (record: T) => ({
+            onClick: (e) => {
+              if (opensRow(e)) onRowClick(record);
+            },
+          }),
+        }
+      : {}),
+    ...(onRowClick || extraRowClass
+      ? {
+          rowClassName: (record: T) =>
+            [onRowClick ? 'data-row--clickable' : '', extraRowClass?.(record) ?? '']
+              .filter(Boolean)
+              .join(' '),
+        }
+      : {}),
+  };
 
   if (isMobile) {
     /*

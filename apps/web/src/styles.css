@@ -512,6 +512,20 @@ body,
   cursor: default;
 }
 
+/* The opt-in highlight of a list row that deserves a look (DataTable `rowClassName`, the phone twin
+   is `.list-card--notice` below). The tint alone is not enough: antd paints its own hover and its
+   fixed cells over a row, so a marker on the first cell stays visible whatever they do. The selector
+   starts at the wrapper to outweigh antd's hover rule and keep the tint under the pointer. */
+.ant-table-wrapper .ant-table-tbody > tr.data-row--notice > td.ant-table-cell {
+  background: #fff7e6;
+}
+.ant-table-wrapper .ant-table-tbody > tr.data-row--notice:hover > td.ant-table-cell {
+  background: #ffe7ba;
+}
+.ant-table-wrapper .ant-table-tbody > tr.data-row--notice > td.ant-table-cell:first-child {
+  box-shadow: inset 3px 0 0 #fa8c16;
+}
+
 /* A collapsible cell (ExpandableCell): collapsed, it takes as many lines as the neighbouring
    columns; expanded, it shows the whole content. The room for the toggle is reserved on the right
    by padding equal to the toggle's width — otherwise the last visible line would go under it. */
@@ -1004,6 +1018,15 @@ body,
 }
 .list-card--openable:active {
   background: #fafafa;
+}
+/* The opt-in highlight of a card (CardConfig `tone: 'notice'`), the twin of `.data-row--notice`. */
+.list-card--notice {
+  border-color: #ffd591;
+  border-left: 3px solid #fa8c16;
+  background: #fff7e6;
+}
+.list-card--notice.list-card--openable:active {
+  background: #ffe7ba;
 }
 .list-card__head {
   display: flex;

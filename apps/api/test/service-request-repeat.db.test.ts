@@ -1,12 +1,13 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { eq, sql } from 'drizzle-orm';
+import { eq, sql, type SQL } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { SERVICE_REQUEST_REPEAT_KIND } from '@technic/contracts';
+import { SERVICE_REQUEST_REPEAT_WINDOW_DEFAULT_DAYS } from '@technic/contracts';
 import type { ServiceRequestDto, ServiceRequestRepeatDto } from '@technic/contracts';
 import { applyMigrations } from '../src/db/migration-journal';
-// Схема — значением: конфигурации она не читает и до подготовки окружения импортируется свободно.
-// Всё остальное (клиент базы, приложение, сам предикат) приезжает `await import` уже после неё.
+// The schema comes as a value: it reads no configuration and imports freely before the environment
+// is prepared. Everything else (the DB client, the app, the predicate itself) arrives by
+// `await import` after it.
 import { serviceRequests } from '../src/db/schema';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
@@ -15,63 +16,53 @@ import type * as RepeatService from '../src/services/service-request-repeat';
 import { officeEquipmentModelId } from './office-equipment-model';
 
 /**
- * ПРИЗНАК ПОВТОРНОГО ОБРАЩЕНИЯ ПО АППАРАТУ — набор §10.1 плана
- * `docs/office-equipment-repeat-request-plan.md` (правило Р1, этапы Э1 и Э2).
+ * "OTHER REQUESTS ON THE SAME UNIT WITHIN THE WINDOW" — the rule of ADR 0259, which changes ADR 0170.
  *
- * ЗАЧЕМ ФАЙЛ. Правило пишется один раз и читается четырьмя способами: меткой строки списка,
- * строкой карточки, отбором «только повторные» и ссылкой «предыдущие». Разъедься они хоть в одном
- * условии — метка обещала бы одно, а ссылка показывала бы другое, и §11 плана считает это провалом
- * приёмки (К3). Здесь проверяется не «функция возвращает число», а то, что число это ОДНО И ТО ЖЕ
- * во всех местах, где его спрашивают, и что оно меняется ровно тогда, когда меняются данные.
+ * WHY THE FILE EXISTS. The rule is written once and read four ways: by the mark of a list row, by
+ * the line of the card, by the list filter `repeat=true` and by the neighbours link `repeatFor`. Let
+ * them part in one condition, and the mark promises one thing while the link shows another — the
+ * failure ADR 0170 calls K3. So this file checks not "a function returns a number" but that the
+ * number is THE SAME everywhere it is asked, and that it changes exactly when the data change.
  *
- * ЧТО ЗАКРЕПЛЕНО — случаи §10.1 в том же порядке:
+ * WHAT IS PINNED:
  *
- *   1. обе границы окна включены, за границей — ничего; и рядом сторож дороги данных:
- *      субмиллисекундная часть `created_at` не разводит между собой метку, отбор и ссылку
- *      «предыдущие» — все трое читают дату заведения колонкой базы;
- *   2. отменённая предшественница считается, незакрытая — нет («Решена» тоже нет);
- *   3. архив совпадение снимает, восстановление возвращает;
- *   4. соседний аппарат не считается, у заявки без аппарата признака нет вовсе;
- *   5. расходники ни метки не получают, ни предшественницами не бывают;
- *   6. откат приёмки предшественницы гасит метку у соседней, ничего в соседней не тронув;
- *   7. область признака — область читателя, и число совпадает со списком «предыдущих»;
- *   8. нулевое окно: ни поля в ответе, ни пустой выдачи с ошибкой, ни единого запроса в базу;
- *   9. у каждой строки страницы своё окно, а запрос на всю страницу один;
- *  10. отбор «только повторные» ложится на частичный индекс `service_requests_repeat_idx`;
- *  11. время идёт, метка стоит: окно привязано к `created_at` заявки, а не к сегодняшнему дню;
- *  12. отбор помечает ровно то множество, которое помечает метка (остаток п. 12 — ниже).
+ *   1. both borders of the two-sided window are included, one millisecond past them is out — in
+ *      both directions; and the sub-millisecond part of `created_at` does not part the mark, the
+ *      filter and the link, since all three read the filing date as a database column;
+ *   2. a pair marks BOTH requests, a cluster marks every request with its own number: filed at
+ *      0 / 25 / 50 days it gives 1 / 2 / 1, not one number for the unit;
+ *   3. a neighbour of any kind and any status counts, except a cancelled one; an archived one does
+ *      not, and returns on restore; `R` itself carries no mark while cancelled or archived;
+ *   4. another unit does not count, a request without a unit has no mark at all;
+ *   5. the mark is computed, not stored: cancelling a neighbour changes an untouched request;
+ *   6. the reader's scope is part of the rule, and the number equals the neighbours list;
+ *   7. the default window is thirty days with nothing set, and zero switches the mark off wholly;
+ *   8. a page is one query, and every row has its own window;
+ *   9. the filter selects exactly the set the mark marks;
+ *  10. the live index is the partial one of the migration and the filter lies on it.
  *
- * ЧЕГО ЗДЕСЬ НЕТ И ПОЧЕМУ. Пункт 12 §10.1 спрашивает с режима `repeatFor` (`404` у невидимой `R`,
- * `422` в паре с `repeat=true`, постраничная выдача) — а его в маршруте и query-схеме сегодня нет:
- * реализованы поле ответа и отбор `repeat=true`, ссылка же существует только builder'ом
- * (`serviceRequestRepeatPreviousWhere`), которым и проверяется главное её свойство — «в списке
- * ровно те `P`, которые посчитала метка» (случай 7). Коды ответов ручки закрываются вместе с самой
- * ручкой.
+ * STATUSES AND DATES ARE SET BY DIRECT SQL, deliberately — the technique and the reason of
+ * `equipment-history-blocks.db.test.ts`. The subject is the READING rule: it looks at `status`,
+ * `created_at`, `deleted_at` and `office_equipment_id` and at nothing else. Driving every
+ * neighbour through the real cycle would test the cycle routes, the subject of other files, and a
+ * filing date in the past cannot be given by hand at all: the borders are counted in fractions of a
+ * second from the `created_at` of a request, and the server accepts no such dates from anywhere.
+ * Dates are therefore set RELATIVE to another request, `anchor ± interval`, which does not depend on
+ * the machine clock or the length of the run.
  *
- * ИСХОДЫ И ДАТЫ ЗАЯВОК СТАВЯТСЯ ПРЯМЫМ SQL, и это осознанно — тот же приём и та же причина, что в
- * `equipment-history-blocks.db.test.ts`. Предмет файла — ЧИТАЮЩЕЕ правило: оно смотрит на `status`,
- * `status_changed_at`, `deleted_at`, `kind` и `office_equipment_id`, и больше ни на что. Провести
- * каждую предшественницу настоящим циклом (смета → предъявление → согласование → закрытие →
- * приёмка) значило бы проверять здесь маршруты цикла — предмет соседнего файла
- * (`service-request-warranty-transitions.db.test.ts`), — а главное, ручками НЕВОЗМОЖНО задать
- * прошлое: границы окна считаются долями секунды от `created_at` заявки, и сервер такие даты не
- * принимает ниоткуда. Даты поэтому и ставятся относительно самой заявки, а не абсолютным моментом:
- * `R.created_at ± интервал` не зависит ни от часов машины, ни от длительности прогона.
+ * The counterparty is set TOGETHER with the status: a request in work or accepted without an
+ * executor does not pass the deferred trigger `service_requests_executor_present`.
  *
- * Контрагент проставляется ВМЕСТЕ со статусом: заявка в рабочем или принятом статусе без
- * исполнителя не проходит отложенный триггер `service_requests_executor_present` (миграция 0178).
+ * ITS OWN DATABASE, NOT THE SHARED ONE: half of the cases read the WHOLE set of requests of a
+ * unit and compare the count with a selection, and the shared base is visited by parallel runs.
+ * The database is created, migrated from scratch and dropped in `afterAll`.
  *
- * СВОЯ БАЗА, А НЕ ОБЩАЯ `technic_archive_test` (образец — `service-request-warranty-transitions`):
- * половина случаев читает ВЕСЬ набор совпадений по аппарату и сверяет счёт с выборкой, а по общей
- * базе идут параллельные прогоны и лежит копия боевого парка — чужая строка сделала бы «×1» и «×2»
- * вопросом расписания. База заводится, мигрируется с нуля и сносится в `afterAll`.
- *
- * Запуск (базу тест заводит и сносит сам; `TEST_DATABASE_URL` нужен лишь ради адреса кластера):
+ * Run (the test creates and drops the base itself; `TEST_DATABASE_URL` is needed for the cluster):
  *
  *   TEST_DATABASE_URL=postgres://technic:technic@localhost:5433/technic_dev \
- *     pnpm --filter @technic/api exec vitest run --maxWorkers=1 test/service-request-repeat.db.test.ts
+ *     pnpm check:db service-request-repeat
  *
- * Без `TEST_DATABASE_URL` файл пропускается — как и остальные `*.db.test.ts`.
+ * Without `TEST_DATABASE_URL` the file is skipped, like the other `*.db.test.ts`.
  */
 
 const DB_URL = process.env.TEST_DATABASE_URL;
@@ -85,11 +76,11 @@ const REQUESTS = '/api/v1/service-requests';
 const EQUIPMENT = '/api/v1/office-equipment';
 
 /**
- * Окно прогона — ненулевое, потому что нулевое означает «признака нет вовсе» (Р5), и с ним не
- * проверить ни одного правила. Тридцать дней — кандидат замера §8, а не утверждённый порог: ни один
- * случай ниже на самом числе не держится, все считают границы ОТНОСИТЕЛЬНО него.
+ * The window of the run is NOT set by the environment: the server starts with the variable removed,
+ * so every case reads the code default. That makes the default itself part of what the file
+ * proves, and no case below holds on the number — all count the borders relative to it.
  */
-const WINDOW_DAYS = 30;
+const WINDOW_DAYS = SERVICE_REQUEST_REPEAT_WINDOW_DEFAULT_DAYS;
 
 interface Auth {
   authorization: string;
@@ -107,21 +98,21 @@ interface Ctx {
   closeDb: () => Promise<void>;
   repeat: typeof RepeatService;
   /**
-   * Читатель без сужения области: администратор видит заявки всех площадок. Он же заводит фикстуры
-   * — областью роли они не ограничены, и «оператор с площадки А не может завести заявку на Б» не
-   * должно мешать проверять правило, к заведению отношения не имеющее.
+   * A reader with no narrowing of scope: the administrator sees the requests of every site. The
+   * fixtures are made by him too — a role's scope must not interfere with a rule that has nothing
+   * to do with creation.
    */
   admin: TestUser;
   adminPrincipal: Principal;
   /**
-   * Читатель ОДНОЙ площадки: «Оргтехника: ведение» на объекте Б и ничего сверх. Ради него и
-   * заведён второй объект — Р8 проверяется только тем, что у двух читателей числа РАЗНЫЕ.
+   * A reader of ONE site: "Оргтехника: ведение" on object B and nothing else. The second object
+   * exists for him: the scope of the rule is proved only by two readers getting DIFFERENT numbers.
    */
   siteReader: TestUser;
   siteReaderPrincipal: Principal;
-  /** Площадка, с которой аппарат уехал: заявки, заведённые на ней, читателю объекта Б не видны. */
+  /** The site the unit moved away from: requests filed there are invisible to the reader of B. */
   objectA: string;
-  /** Площадка читателя `siteReader`. */
+  /** The site of `siteReader`. */
   objectB: string;
   typeId: string;
   serviceCounterpartyId: string;
@@ -129,7 +120,7 @@ interface Ctx {
 
 let ctx: Ctx;
 
-/** Конфиг читается при импорте, поэтому окружение выставляется до первого `import('../src/...')`. */
+/** The config is read on import, so the environment is set before the first `import('../src/...')`. */
 function prepareEnv(databaseUrl: string): void {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   process.env.DATABASE_URL = databaseUrl;
@@ -144,19 +135,21 @@ function prepareEnv(databaseUrl: string): void {
   process.env.S3_SECRET_ACCESS_KEY ??= 'test-secret';
   process.env.LOG_LEVEL ??= 'error';
   process.env.MAIL_ENABLED ??= 'false';
-  // Признак включается ИМЕННО ЗДЕСЬ, а не умолчанием: кодовое умолчание — ноль, то есть «выключен»
-  // (Р5), и прогон с ним проверял бы отсутствие метки двенадцатью способами.
-  process.env.SERVICE_REQUEST_REPEAT_WINDOW_DAYS = String(WINDOW_DAYS);
+  // Removed, not set: a host that exports the variable must not turn the default into a local value.
+  delete process.env.SERVICE_REQUEST_NEIGHBOUR_WINDOW_DAYS;
+  // The retired name is set to the old pin on purpose: a `prod.env` copied from the old
+  // `.env.example` carries `=0`, and the default test below proves the server does not read it.
+  process.env.SERVICE_REQUEST_REPEAT_WINDOW_DAYS = '0';
 }
 
-/** Свой адрес на каждое обращение: общий ограничитель считает запросы с адреса (`app.ts`). */
+/** A separate address per call: the shared limiter counts requests per address (`app.ts`). */
 let requestNo = 0;
 function nextAddress(): string {
   requestNo += 1;
   return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
 }
 
-/** Десятизначный ИНН с настоящей контрольной суммой: портал проверяет её при заведении. */
+/** A ten-digit INN with a real check digit: the portal verifies it on creation. */
 function innOf(base9: string): string {
   const weights = [2, 4, 10, 3, 5, 9, 4, 6, 8];
   const sum = weights.reduce((acc, w, i) => acc + w * Number(base9[i]), 0);
@@ -184,7 +177,7 @@ async function card(id: string, auth: Auth = ctx.admin.auth): Promise<ServiceReq
   return res.json() as ServiceRequestDto;
 }
 
-/** Признак из карточки. `undefined` — «признака нет вовсе», и это не то же, что `count: 0` (§6). */
+/** The mark from the card. `undefined` is "no mark at all" and differs from `count: 0`. */
 async function repeatOf(
   id: string,
   auth: Auth = ctx.admin.auth,
@@ -203,10 +196,10 @@ async function list(query: string, auth: Auth = ctx.admin.auth): Promise<ListPag
   return res.json() as ListPage;
 }
 
-// ── Фикстуры ──
+// ── Fixtures ──
 
 let unitNo = 0;
-/** A unit of its own per case: the repeat count reads every request of the unit, so cases must not share one. */
+/** A unit of its own per case: the count reads every request of the unit, so cases must not share one. */
 async function makeEquipment(tag: string, objectId?: string): Promise<string> {
   unitNo += 1;
   const res = await inject('POST', EQUIPMENT, ctx.admin.auth, {
@@ -238,7 +231,7 @@ async function createRequest(
 
 type FixtureStatus = 'new' | 'in_work' | 'done' | 'accepted' | 'cancelled';
 
-/** Исход заявки — прямым SQL (см. шапку). Контрагент идёт вместе со статусом: триггер 0178. */
+/** A request's status by direct SQL (see the header). The counterparty goes with the status: trigger. */
 async function settle(id: string, status: FixtureStatus): Promise<void> {
   await ctx.db.execute(sql`
     UPDATE service_requests
@@ -248,24 +241,24 @@ async function settle(id: string, status: FixtureStatus): Promise<void> {
 }
 
 /**
- * Момент закрытия предшественницы — ОТНОСИТЕЛЬНО `created_at` заявки, для которой считают признак.
+ * The filing date of `id` set RELATIVE to the filing date of `anchorId`: `anchor + offset`.
  *
- * Именно так написано условие 4 правила Р1, и проверять его абсолютными датами значило бы проверять
- * заодно часы машины и длительность прогона: между заведением заявки и `UPDATE` проходит время, и
- * «минус тридцать дней от сейчас» уже не равно «минус тридцать дней от `created_at`». Микросекунда
- * в случае 1 — ровно та разница, на которой это ломается.
+ * Relative, because the borders of the rule are counted from the `created_at` of a request and a
+ * test over absolute dates would test the machine clock and the length of the run as well: between
+ * the creation of two requests and the `UPDATE` time passes, and "thirty days before now" is no
+ * longer "thirty days before the anchor". A microsecond is exactly the difference that breaks it.
  */
-async function closedAt(prevId: string, requestId: string, offset: string): Promise<void> {
+async function filedAt(id: string, anchorId: string, offset: string): Promise<void> {
   await ctx.db.execute(sql`
     UPDATE service_requests
-       SET status_changed_at =
-             (SELECT r.created_at FROM service_requests r WHERE r.id = ${requestId})
+       SET created_at =
+             (SELECT a.created_at FROM service_requests a WHERE a.id = ${anchorId})
              ${sql.raw(offset)}
-     WHERE id = ${prevId}`);
+     WHERE id = ${id}`);
 }
 
-/** Заявка, заведённая в прошлом: `created_at` ручками не задаётся ниоткуда. */
-async function createdAgo(id: string, offset: string): Promise<void> {
+/** A request filed in the past: `created_at` is not settable from anywhere by hand. */
+async function filedAgo(id: string, offset: string): Promise<void> {
   await ctx.db.execute(sql`
     UPDATE service_requests SET created_at = now() ${sql.raw(offset)} WHERE id = ${id}`);
 }
@@ -279,62 +272,79 @@ async function archive(id: string, archived: boolean): Promise<void> {
 
 interface Pair {
   equipmentId: string;
-  /** Предшественница `P`: принята и закрыта внутри окна. */
-  prevId: string;
-  /** Заявка `R`, у которой спрашивают признак. */
-  id: string;
+  /** The first request of the pair. */
+  a: string;
+  /** The second one, filed after the first within milliseconds. */
+  b: string;
+}
+
+/** Two requests on one unit, filed together — neighbours by construction, the entry of most cases. */
+async function pair(tag: string, objectId?: string): Promise<Pair> {
+  const equipmentId = await makeEquipment(tag, objectId);
+  const a = await createRequest(equipmentId, `Не печатает — первая заявка, случай ${tag}`);
+  const b = await createRequest(equipmentId, `Опять не печатает — вторая заявка, случай ${tag}`);
+  return { equipmentId, a, b };
 }
 
 /**
- * Пара «принятая предшественница + заведённая после неё заявка» — общий вход почти всех случаев.
- *
- * `P` is closed before `R` is filed: the rule counts only predecessors that closed within the
- * window before `R` was created, so a still-open `P` would give no repeat at all. (The order was
- * once forced by the "one open request per unit" lock as well; ADR 0236 removed the lock.)
+ * Three requests of one unit filed 0, 25 and 50 days after the first one. With a thirty-day window
+ * the first and the last are NOT neighbours, so the middle one has two and the ends one each — the
+ * very shape a count grouped by unit cannot give.
  */
-async function pair(tag: string, objectId?: string): Promise<Pair> {
-  const equipmentId = await makeEquipment(tag, objectId);
-  const prevId = await createRequest(equipmentId, `Не печатает — первый раз, случай ${tag}`);
-  await settle(prevId, 'accepted');
-  const id = await createRequest(equipmentId, `Опять не печатает — случай ${tag}`);
-  await closedAt(prevId, id, `- interval '1 day'`);
-  return { equipmentId, prevId, id };
+async function chain(tag: string) {
+  const equipmentId = await makeEquipment(tag);
+  const first = await createRequest(equipmentId, `Заявка в начале цепочки, случай ${tag}`);
+  const middle = await createRequest(equipmentId, `Заявка в середине цепочки, случай ${tag}`);
+  const last = await createRequest(equipmentId, `Заявка в конце цепочки, случай ${tag}`);
+  await filedAgo(first, `- interval '100 days'`);
+  await filedAt(middle, first, `+ interval '25 days'`);
+  await filedAt(last, first, `+ interval '50 days'`);
+  return { equipmentId, first, middle, last };
 }
 
-/** Заявка в объёме правила Р1 — то, что builder принимает на вход от списка и от карточки. */
+/** A request in the scope of the rule — what the builder takes from the list and from the card. */
 async function subjectOf(id: string): Promise<RepeatService.ServiceRequestRepeatSubject> {
   const [row] = await ctx.db
     .select({
       id: serviceRequests.id,
       officeEquipmentId: serviceRequests.officeEquipmentId,
-      kind: serviceRequests.kind,
+      status: serviceRequests.status,
+      deletedAt: serviceRequests.deletedAt,
     })
     .from(serviceRequests)
     .where(eq(serviceRequests.id, id));
-  if (!row) throw new Error(`Заявки ${id} нет в базе`);
+  if (!row) throw new Error(`No request ${id} in the base`);
   return row;
 }
 
 /**
- * «Предыдущие» глазами читателя — то, что покажет ссылка метки (Р10). Пока это builder, а не ручка,
- * и в этом весь смысл сверки: длина выдачи обязана совпасть с `repeat.count`, посчитанным меткой.
+ * The neighbours as the reader sees them — what the link of the mark shows. The length has to
+ * equal the `count` of the mark, and that comparison is the point of every case that uses it.
  */
-async function previousIds(
+async function neighbourIds(
   p: Principal,
   subject: RepeatService.ServiceRequestRepeatSubject,
 ): Promise<string[]> {
   const rows = await ctx.db
     .select({ id: serviceRequests.id })
     .from(serviceRequests)
-    .where(ctx.repeat.serviceRequestRepeatPreviousWhere(p, subject));
+    .where(ctx.repeat.serviceRequestRepeatNeighboursWhere(p, subject));
   return rows.map((row) => row.id).sort();
 }
 
-describe.skipIf(!DB_URL)('повторное обращение по аппарату: правило и границы (§10.1 плана)', () => {
+async function isoCreatedAt(id: string): Promise<string> {
+  const res = await ctx.db.execute<{ at: Date | string }>(
+    sql`SELECT created_at AS at FROM service_requests WHERE id = ${id}`,
+  );
+  return new Date(res.rows[0]!.at).toISOString();
+}
+
+describe.skipIf(!DB_URL)('other requests on the same unit within the window (ADR 0259)', () => {
   beforeAll(async () => {
     /*
-     * СВОЯ БАЗА С НУЛЯ. Первые миграции требуют расширений, которых в свежей базе нет вовсе
-     * (`pgcrypto` для `gen_random_uuid`, `citext` для адреса учётки, `pg_trgm` для поиска).
+     * ITS OWN BASE FROM SCRATCH. The first migrations need extensions that a fresh base does not
+     * have (`pgcrypto` for `gen_random_uuid`, `citext` for the account address, `pg_trgm` for
+     * search).
      */
     const admin = new pg.Client({ connectionString: ADMIN_DB });
     await admin.connect();
@@ -370,19 +380,19 @@ describe.skipIf(!DB_URL)('повторное обращение по аппар�
         RETURNING id`);
       return res.rows[0]!.id;
     };
-    const objectA = await object(`RP-A-${RUN}`, `Площадка повторов А ${RUN}`);
-    const objectB = await object(`RP-B-${RUN}`, `Площадка повторов Б ${RUN}`);
+    const objectA = await object(`RP-A-${RUN}`, `Площадка соседей А ${RUN}`);
+    const objectB = await object(`RP-B-${RUN}`, `Площадка соседей Б ${RUN}`);
 
     const counterpartyRow = await db.execute<{ id: string }>(sql`
       INSERT INTO counterparties (type, name, inn)
-      VALUES ('service'::counterparty_type, ${`Сервис-Повтор ${RUN}`},
+      VALUES ('service'::counterparty_type, ${`Сервис-Соседи ${RUN}`},
               ${innOf(`77${String(Date.now()).slice(-6)}0`)})
       RETURNING id`);
     const serviceCounterpartyId = counterpartyRow.rows[0]!.id;
 
     /*
-     * Учётки — прямым SQL: форма учётки предмет своего теста, а здесь она декорация, без которой не
-     * разложить двух читателей с разными областями.
+     * Accounts by direct SQL: the shape of an account is the subject of its own test, and here it
+     * is a decoration without which two readers of different scope cannot be laid out.
      */
     async function makeUser(tag: string, role: string): Promise<{ id: string; email: string }> {
       const email = `db-rp-${tag}-${RUN}@example.invalid`;
@@ -402,11 +412,11 @@ describe.skipIf(!DB_URL)('повторное обращение по аппар�
       VALUES (${siteUser.id}, ${objectB})`);
 
     /*
-     * «Оргтехника: ведение» — сервисом, а не прямой вставкой: с шага 1a перехода на назначаемые
-     * полномочия (ADR 0106) выдача пишет две таблицы одной транзакцией. Набор нужен ради
-     * `serviceRequests.read`: базовая роль площадки заявок на обслуживание не читает вовсе, а
-     * сквозной области модуля этот набор не даёт (`GRANT_MODULE_WIDE_SCOPE`) — читатель остаётся
-     * ровно при своём объекте, что случаю 7 и требуется.
+     * "Оргтехника: ведение" through the service, not by a direct insert: since the move to
+     * assignable authorities (ADR 0106) a grant writes two tables in one transaction. The set is
+     * needed for `serviceRequests.read`: the base site role reads no service requests at all, and
+     * the set gives no module-wide scope (`GRANT_MODULE_WIDE_SCOPE`), so the reader stays exactly
+     * at his object, which the scope case requires.
      */
     const { replaceUserAddons } = await import('../src/services/user-scopes');
     await db.transaction(async (tx) => {
@@ -417,7 +427,7 @@ describe.skipIf(!DB_URL)('повторное обращение по аппар�
       sql`SELECT id FROM office_equipment_types WHERE code = 'mfp'`,
     );
     const typeId = typeRow.rows[0]?.id;
-    if (!typeId) throw new Error('В базе нет типов оргтехники: миграция 0104 не применена');
+    if (!typeId) throw new Error('No office equipment types in the base: the seed is not applied');
 
     const app = await buildApp();
     await app.ready();
@@ -438,7 +448,7 @@ describe.skipIf(!DB_URL)('повторное обращение по аппар�
     });
     const principalOf = async (id: string): Promise<Principal> => {
       const p = await loadPrincipal(id);
-      if (!p) throw new Error(`Принципал учётки ${id} не собрался`);
+      if (!p) throw new Error(`The principal of account ${id} was not built`);
       return p;
     };
 
@@ -459,8 +469,8 @@ describe.skipIf(!DB_URL)('повторное обращение по аппар�
   }, 300_000);
 
   afterAll(async () => {
-    // База своя — уносим её целиком: чужих строк в ней нет по построению, а оставленная помешала бы
-    // следующему прогону завести её заново.
+    // The base is our own — drop it whole: there are no foreign rows in it by construction, and a
+    // leftover would stop the next run from creating it anew.
     await ctx?.app?.close();
     await ctx?.closeDb?.();
     if (!ADMIN_DB) return;
@@ -473,188 +483,262 @@ describe.skipIf(!DB_URL)('повторное обращение по аппар�
     }
   }, 60_000);
 
-  // ── 1 и 11. Окно ──
+  // ── 1. The window ──
 
-  describe('окно', () => {
-    it('обе границы включены, а за границей ничего (§10.1, случай 1)', async () => {
+  describe('the window', () => {
+    it('both borders are included in both directions, one millisecond further is out', async () => {
       /*
-       * Ради этого случая правило и написано интервалом по timestamp, а не сравнением календарных
-       * дат: сравнение по датам сдвинуло бы обе границы на часовой пояс сервера и растянуло бы окно
-       * на неполные сутки в одну сторону — молча и ровно на тех заявках, которые заведены поздно
-       * вечером. Четыре положения одной и той же предшественницы, а не четыре пары: разница между
-       * «попало» и «не попало» здесь измеряется одним шагом, и любое второе отличие между случаями
-       * объясняло бы результат вместо него.
+       * The reason the rule is an interval by timestamp rather than a comparison of calendar dates:
+       * a date comparison would shift both borders by the server time zone and stretch the window
+       * by an incomplete day on one side, silently and exactly on requests filed late in the
+       * evening. Four positions of one and the same neighbour, not four pairs: the difference
+       * between "in" and "out" is one step, and any second difference between cases would explain
+       * the result instead of it.
        *
-       * ШАГ — МИЛЛИСЕКУНДА, А НЕ МИКРОСЕКУНДА, КАК В §10.1: это выбор шага, а не предел точности
-       * признака. Субмиллисекундную часть `created_at` правило различает — тем и занят следующий
-       * случай; здесь же спрашивают про сами границы, и миллисекунды им довольно.
+       * The step is a millisecond, not the microsecond of the sentinel below: it is the choice of a
+       * step, not the limit of precision.
        */
-      const { prevId, id } = await pair('window');
-      const countAt = async (offset: string): Promise<number> => {
-        await closedAt(prevId, id, offset);
+      const { a, b } = await pair('window');
+      const countOf = async (id: string): Promise<number> => {
         const dto = await repeatOf(id);
         expect(dto?.windowDays).toBe(WINDOW_DAYS);
         return dto!.count;
       };
+      const at = async (offset: string): Promise<[number, number]> => {
+        await filedAt(b, a, offset);
+        return [await countOf(a), await countOf(b)];
+      };
 
-      // Нижняя граница — ровно `W` дней назад: включена.
-      expect(await countAt(`- interval '${WINDOW_DAYS} days'`)).toBe(1);
-      // Шаг за неё — и предшественницы нет: «через полгода сломалось другое» повтором не считается.
-      expect(await countAt(`- interval '${WINDOW_DAYS} days' - interval '1 millisecond'`)).toBe(0);
-      // Верхний край окна — момент заведения заявки (сама точка — в находке ниже).
-      expect(await countAt(`- interval '1 millisecond'`)).toBe(1);
-      // Заявка, закрытая ПОСЛЕ заведения нашей, предшественницей не бывает по определению: правило
-      // отвечает на «чинили и опять сломалось», а не «чинят прямо сейчас» (на это отвечает замок).
-      expect(await countAt(`+ interval '1 microsecond'`)).toBe(0);
+      // The lower border — exactly `W` days BEFORE: in, and for both requests of the pair.
+      expect(await at(`- interval '${WINDOW_DAYS} days'`)).toEqual([1, 1]);
+      // One step past it and there is no neighbour: "a different breakdown half a year later".
+      expect(await at(`- interval '${WINDOW_DAYS} days' - interval '1 millisecond'`)).toEqual([
+        0, 0,
+      ]);
+      // The upper border — exactly `W` days AFTER: in. This is what the first version never had.
+      expect(await at(`+ interval '${WINDOW_DAYS} days'`)).toEqual([1, 1]);
+      expect(await at(`+ interval '${WINDOW_DAYS} days' + interval '1 millisecond'`)).toEqual([
+        0, 0,
+      ]);
     });
 
-    it('субмиллисекундная часть `created_at` не разводит метку, отбор и ссылку (§10.1, случай 1; К3)', async () => {
+    it('the sub-millisecond part of `created_at` does not part the mark, the filter and the link', async () => {
       /*
-       * СЛУЧАЙ-СТОРОЖ НАД ДОРОГОЙ ДАННЫХ, А НЕ НАД САМИМ ПРАВИЛОМ. `timestamptz` хранит
-       * микросекунды, `Date` в JavaScript заканчивается миллисекундой. Пока пакетный счёт получал
-       * `created_at` строкой из JS, обе границы окна уезжали вниз на этот хвост — а отбор «только
-       * повторные» брал ту же дату колонкой, с полной точностью. На заявке ниже расхождение было
-       * видно прямо: метка отвечала «повторов нет», и та же заявка стояла в списке повторных.
+       * A SENTINEL OVER THE ROAD OF DATA, NOT OVER THE RULE. `timestamptz` keeps microseconds, a JS
+       * `Date` ends at a millisecond. While the batch count received `created_at` as a string from
+       * JS, both borders of the window slid down by that tail, whereas the list filter read the
+       * same date as a column, at full precision.
        *
-       * Цена ошибки микроскопическая — чтобы попасть в зазор, предшественницу надо закрыть в ту же
-       * миллисекунду, в которую заведена заявка, — но класс её ровно тот, против которого правило
-       * и сведено в один builder (К3): числу метки и составу списка расходиться нельзя вовсе.
-       * Поэтому проверяется здесь не «правильное число», а СОВПАДЕНИЕ ответов; правильное число
-       * проверено соседним случаем на границах окна.
+       * The neighbour sits exactly on the UPPER border: `R.created_at + W`. Had the date travelled
+       * through JS and lost its 400 microseconds, the upper border would be lower by them and the
+       * neighbour would fall out of the mark while staying in the filtered list (and in the link
+       * when that one lost the date alike). The price of an error is microscopic, but its class is
+       * exactly what the rule is gathered into one builder against: the number of the mark and the
+       * content of the list must not differ at all.
        *
-       * СПРАШИВАЮТСЯ ВСЕ ТРИ ПОТРЕБИТЕЛЯ, А НЕ ДВА. Ссылка «предыдущие» ходила за датой в JS дольше
-       * прочих, и обещание метки рвалось на ней нагляднее всего: «Повтор ×1» вело в пустой список —
-       * ровно тот исход, который §11 плана считает провалом приёмки.
+       * So what is checked is not "the right number" but THE AGREEMENT of all three consumers,
+       * and the content of the link, not only its length: equal sizes happen with different sets.
        */
-      const { equipmentId, prevId, id } = await pair('microsecond');
+      const { equipmentId, a, b } = await pair('microsecond');
       await ctx.db.execute(sql`
         UPDATE service_requests
            SET created_at = date_trunc('milliseconds', created_at) + interval '400 microseconds'
-         WHERE id = ${id}`);
-      await closedAt(prevId, id, `+ interval '0 days'`);
+         WHERE id = ${a}`);
+      await filedAt(b, a, `+ interval '${WINDOW_DAYS} days'`);
 
-      // Верхняя граница включена: момент закрытия совпал с моментом заведения — повтор есть.
-      const marked = await repeatOf(id);
+      const marked = await repeatOf(a);
       expect(marked?.count).toBe(1);
-      // И отбор говорит ровно то же: одно правило, один ответ.
       const filtered = await list(`equipmentId=${equipmentId}&repeat=true`);
-      expect(filtered.items.map((row) => row.id)).toEqual([id]);
-      // И ссылка показывает ровно ту заявку, которую метка посчитала. Сверяется СОСТАВ, а не длина:
-      // одинаковый размер бывает и у разных наборов, а обещание метки — про сами строки.
-      const previous = await previousIds(ctx.adminPrincipal, await subjectOf(id));
-      expect(previous).toEqual([prevId]);
-      expect(previous.length).toBe(marked?.count);
+      expect(filtered.items.map((row) => row.id).sort()).toEqual([a, b].sort());
+      const neighbours = await neighbourIds(ctx.adminPrincipal, await subjectOf(a));
+      expect(neighbours).toEqual([b]);
+      expect(neighbours.length).toBe(marked?.count);
     });
 
-    it('месяцы спустя метка та же: окно привязано к заявке, а не к сегодня (§10.1, случай 11)', async () => {
+    it('a month later the mark is the same: the window is tied to the request, not to today', async () => {
       /*
-       * Прямая проверка против самого соблазнительного упрощения — сравнить `status_changed_at` с
-       * `now()`. С ним признак «истекал» бы по ночам: заявка, законно помеченная в день заведения,
-       * теряла бы метку сама собой, а история переставала бы объяснять, почему тег вчера был.
-       * Здесь пара целиком в прошлом — и метка обязана стоять ровно та же.
+       * A direct check against the most tempting simplification — comparing `created_at` with
+       * `now()`. With it the mark would "expire" at night: a request legally marked on the day of
+       * filing would lose the mark by itself, and the history would stop explaining why the tag was
+       * there yesterday. The pair here lies wholly in the past, and the mark has to stand just the
+       * same.
        */
-      const { prevId, id } = await pair('frozen');
-      await createdAgo(id, `- interval '200 days'`);
-      await closedAt(prevId, id, `- interval '5 days'`);
+      const { a, b } = await pair('frozen');
+      await filedAgo(a, `- interval '200 days'`);
+      await filedAt(b, a, `+ interval '5 days'`);
 
-      const dto = await repeatOf(id);
+      const dto = await repeatOf(a);
       expect(dto?.count).toBe(1);
-      // Подсказка «последний раз чинили тогда-то» смотрит туда же, в прошлое, а не на сегодня.
-      const at = new Date(dto!.lastAt!).getTime();
-      expect(Date.now() - at).toBeGreaterThan(200 * 24 * 3600 * 1000);
+      // The line of the card reads the filing date of the newest neighbour, and it is in the past.
+      expect(dto?.lastAt).toBe(await isoCreatedAt(b));
+      expect(Date.now() - new Date(dto!.lastAt!).getTime()).toBeGreaterThan(150 * 24 * 3600 * 1000);
     });
   });
 
-  // ── 2, 3, 5. Какая предшественница считается ──
+  // ── 2. Pairs and clusters ──
 
-  describe('какая предшественница считается', () => {
-    it('отменённая считается наравне с принятой, незакрытая — нет (§10.1, случай 2)', async () => {
-      const { prevId, id } = await pair('status');
-      expect((await repeatOf(id))?.count).toBe(1);
+  describe('pairs and clusters', () => {
+    it('both requests of a pair are marked, each with the other as its only neighbour', async () => {
+      const { a, b } = await pair('pair');
 
-      // Отменённая входит (Р11, развилка В3): «завели, отменили, завели снова» — это и есть
-      // обращение второй раз, а причина отмены («дубль») читается в самой заявке.
-      await settle(prevId, 'cancelled');
-      expect((await repeatOf(id))?.count).toBe(1);
+      expect((await repeatOf(a))?.count).toBe(1);
+      expect((await repeatOf(b))?.count).toBe(1);
+      // The link goes both ways: from the earlier request to the later one and back.
+      expect(await neighbourIds(ctx.adminPrincipal, await subjectOf(a))).toEqual([b]);
+      expect(await neighbourIds(ctx.adminPrincipal, await subjectOf(b))).toEqual([a]);
+    });
 
+    it('a cluster filed at 0, 25 and 50 days marks 1, 2 and 1 — a number per request, not per unit', async () => {
       /*
-       * `R` is closed next only to show that its own status is irrelevant to the rule: a repeat
-       * may be a new request or one closed long ago. (This step was once forced by the "one open
-       * request per unit" lock; ADR 0236 removed it, and the case keeps its order.)
+       * THE CASE AGAINST A GROUP BY UNIT. The window is counted from the filing date of the
+       * CURRENT request. Grouped by unit, the server would count one number per unit and hand it
+       * to all three; here the ends see only the middle one (25 days), while the middle sees both.
+       * The three rows come in ONE page, since the grouping error does not reproduce otherwise.
        */
-      await settle(id, 'cancelled');
-      expect((await repeatOf(id))?.count).toBe(1);
+      const { equipmentId, first, middle, last } = await chain('cluster');
 
-      // «Решена» терминальной для правила НЕ считается намеренно: работы закрыты, но заявку ещё
-      // принимают, и повтором по ней считалась бы заявка, заведённая до того, как первую досмотрели.
-      for (const open of ['done', 'in_work', 'new'] as const) {
-        await settle(prevId, open);
-        expect((await repeatOf(id))?.count, `предшественница в статусе ${open}`).toBe(0);
+      const page = await list(`equipmentId=${equipmentId}&pageSize=50`);
+      const counts = new Map(page.items.map((row) => [row.id, row.repeat?.count]));
+      expect(counts.get(first)).toBe(1);
+      expect(counts.get(middle)).toBe(2);
+      expect(counts.get(last)).toBe(1);
+
+      // The link of every row shows exactly the requests that its mark counted, set for set.
+      for (const [id, expected] of [
+        [first, [middle]],
+        [middle, [first, last]],
+        [last, [middle]],
+      ] as const) {
+        const ids = await neighbourIds(ctx.adminPrincipal, await subjectOf(id));
+        expect(ids, id).toEqual([...expected].sort());
+        expect(ids.length).toBe(counts.get(id));
+        // The request itself is not in its own list — nothing to subtract from the counter.
+        expect(ids).not.toContain(id);
       }
     });
 
-    it('архив совпадение снимает, восстановление возвращает (§10.1, случай 3)', async () => {
+    it('the whole page is one query, and the tag line shows the newest neighbour', async () => {
       /*
-       * Второй довод против хранимого признака (Р6): архивирование и восстановление ПРЕДШЕСТВЕННИЦЫ
-       * мгновенно меняют результат у соседней заявки, к которой никто не прикасался. Архив ставится
-       * SQL, а не ручкой, по простой причине: принятую заявку ручка удаления не сносит вовсе, а
-       * правило читает саму колонку `deleted_at` — и обязано читать её при любом происхождении.
+       * The price of a page (K5): one query regardless of the number of rows. It is counted on the
+       * builder, not on the route — the counter would catch attachments, executors, chat and the
+       * other blocks of the card as well, and "one" would need arithmetic to explain.
        */
-      const { prevId, id } = await pair('archive');
-      expect((await repeatOf(id))?.count).toBe(1);
-
-      await archive(prevId, true);
-      expect((await repeatOf(id))?.count).toBe(0);
-
-      await archive(prevId, false);
-      expect((await repeatOf(id))?.count).toBe(1);
-    });
-
-    it('расходники ни метки не получают, ни предшественницами не бывают (§10.1, случай 5)', async () => {
-      /*
-       * Р3 целиком: повторная заявка на расходники — норма, а не сигнал. Картридж кончается
-       * регулярно, и «Повтор ×5» у принтера, которому пять раз меняли тонер, обесценило бы саму
-       * метку. Обе половины правила проверяются порознь, потому что ломаются они порознь: забыв вид
-       * у `R`, мы пометили бы заявку на тонер; забыв у `P` — посчитали бы тонер ремонтом.
-       */
-      const first = await makeEquipment('kind-r');
-      const repairPrev = await createRequest(first, 'Замяло бумагу, чинили');
-      await settle(repairPrev, 'accepted');
-      const consumable = await createRequest(first, 'Закончился тонер', 'consumable');
-      await closedAt(repairPrev, consumable, `- interval '1 day'`);
-      const consumableDto = await card(consumable);
-      expect(Object.hasOwn(consumableDto, 'repeat')).toBe(false);
-
-      const second = await makeEquipment('kind-p');
-      const consumablePrev = await createRequest(second, 'Меняли картридж', 'consumable');
-      await settle(consumablePrev, 'accepted');
-      const repair = await createRequest(second, 'Не печатает');
-      await closedAt(consumablePrev, repair, `- interval '1 day'`);
-      // Не `undefined`: признак посчитан и честно отвечает «повторов нет» — иначе отбор «только
-      // повторные» на этой строке было бы нечем объяснить (§6).
-      expect(await repeatOf(repair)).toEqual({ count: 0, windowDays: WINDOW_DAYS, lastAt: null });
+      const { first, middle, last } = await chain('page');
+      const subjects = await Promise.all([first, middle, last].map(subjectOf));
+      const spy = vi.spyOn(ctx.db, 'execute');
+      try {
+        const map = await ctx.repeat.serviceRequestRepeatByRequest(ctx.adminPrincipal, subjects);
+        expect(map.size).toBe(3);
+        expect(spy).toHaveBeenCalledTimes(1);
+        // `lastAt` is the filing date of the newest neighbour: of the last one for the middle
+        // request, of the middle one for both ends.
+        expect(map.get(middle)?.lastAt).toBe(await isoCreatedAt(last));
+        expect(map.get(first)?.lastAt).toBe(await isoCreatedAt(middle));
+        expect(map.get(last)?.lastAt).toBe(await isoCreatedAt(middle));
+      } finally {
+        spy.mockRestore();
+      }
     });
   });
 
-  // ── 4. К какой заявке признак применяется ──
+  // ── 3. Which neighbour counts ──
 
-  describe('предмет заявки', () => {
-    it('соседний аппарат не считается, у заявки без аппарата признака нет (§10.1, случай 4)', async () => {
+  describe('which neighbour counts', () => {
+    it('any status counts except cancelled', async () => {
+      const { a, b } = await pair('status');
+      expect((await repeatOf(a))?.count).toBe(1);
+
+      // A neighbour that is still being worked counts: the first version waited for the closing
+      // and never marked "two requests are open on this unit right now".
+      for (const live of ['new', 'in_work', 'done', 'accepted'] as const) {
+        await settle(b, live);
+        expect((await repeatOf(a))?.count, `neighbour in status ${live}`).toBe(1);
+      }
+
+      // "Filed, cancelled as a duplicate" — the act of cleaning up takes the mark away from the
+      // request it was filed next to.
+      await settle(b, 'cancelled');
+      expect((await repeatOf(a))?.count).toBe(0);
+    });
+
+    it('a request of any kind counts, and a consumable request is marked itself', async () => {
+      /*
+       * The kind is no condition any more (ADR 0259): a toner request next to an open repair of
+       * the same unit is a pair, and the owner decided to light it up. Both halves are checked
+       * apart, because they break apart: forget the kind of `R` and the consumable request stays
+       * unmarked; forget it on `P` and the toner is not counted as a neighbour of the repair.
+       */
+      const equipmentId = await makeEquipment('kind');
+      const repair = await createRequest(equipmentId, 'Замяло бумагу, не печатает');
+      const consumable = await createRequest(equipmentId, 'Закончился тонер', 'consumable');
+
+      expect((await repeatOf(repair))?.count).toBe(1);
+      expect((await repeatOf(consumable))?.count).toBe(1);
+    });
+
+    it('an archived neighbour does not count and returns on restore', async () => {
+      /*
+       * The second argument against a stored flag (ADR 0170, decision 2): archiving and restoring a
+       * NEIGHBOUR changes the result of a request nobody touched. The archive is set by SQL, not by
+       * the route, for a simple reason: the rule reads the very column `deleted_at` and has to
+       * read it whatever the origin.
+       */
+      const { a, b } = await pair('archive');
+      expect((await repeatOf(a))?.count).toBe(1);
+
+      await archive(b, true);
+      expect((await repeatOf(a))?.count).toBe(0);
+
+      await archive(b, false);
+      expect((await repeatOf(a))?.count).toBe(1);
+    });
+
+    it('a cancelled or archived request carries no mark itself', async () => {
+      const { equipmentId, a, b } = await pair('own-state');
+
+      // Cancelled: no field at all (the mark does not apply), not `count: 0`. And it is not a
+      // neighbour of the other one — the other loses its mark, no stale count is left behind.
+      await settle(a, 'cancelled');
+      expect(Object.hasOwn(await card(a), 'repeat')).toBe(false);
+      expect(await repeatOf(b)).toEqual({ count: 0, windowDays: WINDOW_DAYS, lastAt: null });
+      // The link of a request the mark does not apply to is empty rather than an error.
+      expect(await neighbourIds(ctx.adminPrincipal, await subjectOf(a))).toEqual([]);
+      await settle(a, 'new');
+      expect((await repeatOf(a))?.count).toBe(1);
+
+      // Archived: the builder never marks it, and the filter does not select it, although its
+      // neighbour is alive. The row is read through the archive filter of the list, the only door
+      // to an archived request.
+      await archive(a, true);
+      const archived = await list(`equipmentId=${equipmentId}&archive=only`);
+      expect(archived.items.map((row) => row.id)).toEqual([a]);
+      expect(Object.hasOwn(archived.items[0]!, 'repeat')).toBe(false);
+      const map = await ctx.repeat.serviceRequestRepeatByRequest(ctx.adminPrincipal, [
+        await subjectOf(a),
+      ]);
+      expect(map.size).toBe(0);
+      const filtered = await list(`equipmentId=${equipmentId}&repeat=true&archive=include`);
+      expect(filtered.items.map((row) => row.id)).not.toContain(a);
+    });
+  });
+
+  // ── 4. Which request has a mark at all ──
+
+  describe('the subject of a request', () => {
+    it('another unit does not count, and a request without a unit has no mark at all', async () => {
       const neighbour = await makeEquipment('other-unit');
-      const neighbourPrev = await createRequest(neighbour, 'Чинили соседний аппарат');
-      await settle(neighbourPrev, 'accepted');
+      await createRequest(neighbour, 'Чинили соседний аппарат');
 
       const own = await makeEquipment('own-unit');
       const id = await createRequest(own, 'Не печатает');
-      await closedAt(neighbourPrev, id, `- interval '1 day'`);
-      // Условие 1 правила — «тот же аппарат», и никакого «та же модель» или «тот же тип» в нём нет:
-      // подменой была бы любая из них (Р4).
+      // Condition 1 of the rule is "the same unit": no "the same model" or "the same type"
+      // substitutes for it.
       expect(await repeatOf(id)).toEqual({ count: 0, windowDays: WINDOW_DAYS, lastAt: null });
 
       /*
-       * Заявка от площадки без аппарата (розетка, сеть, «поставьте новый») — у неё признака нет
-       * ВОВСЕ, а не ноль совпадений: сравнивать не с чем. Разница видна порталу — при отсутствии
-       * поля тега нет и места под него не рисуется.
+       * A request from a site without a unit (a socket, a network, "bring a new one") has no mark
+       * AT ALL rather than zero matches: there is nothing to compare with. The portal sees the
+       * difference — with the field missing there is no tag and no room is drawn for it.
        */
       const res = await inject('POST', REQUESTS, ctx.admin.auth, {
         objectId: ctx.objectB,
@@ -669,56 +753,54 @@ describe.skipIf(!DB_URL)('повторное обращение по аппар�
     });
   });
 
-  // ── 6. Признак не хранится ──
+  // ── 5. The mark is computed, not stored ──
 
-  describe('признак не хранится', () => {
-    it('откат приёмки предшественницы гасит метку у соседней, не тронув соседнюю (§10.1, случай 6)', async () => {
+  describe('the mark is not stored', () => {
+    it('cancelling a neighbour switches the mark of an untouched request off and back', async () => {
       /*
-       * Первый довод Р6 против материализации: терминальность обратима, и откат приёмки ЧУЖОЙ
-       * заявки меняет признак у нашей. Храни мы флаг колонкой — его пришлось бы обновлять каскадом
-       * при каждом переходе соседней заявки, а промах каскада читался бы как «повтор был, да сплыл».
+       * The first argument of ADR 0170 against materialising: the state of a NEIGHBOUR is
+       * reversible, and a change in somebody else's request changes ours. Were the flag a column, it
+       * would have to be cascaded on every transition of a neighbour, and a missed cascade would read
+       * as "was a neighbour, then not".
        *
-       * Что здесь считается доказательством: `version` и `updated_at` заявки `R` до и после отката
-       * ОДИНАКОВЫ. Никто в неё не писал — а число изменилось.
-       *
-       * `R` is closed beforehand. That was once forced by the "one open request per unit" lock,
-       * which ADR 0236 removed; the case keeps it, since the proof is about `R` staying untouched
-       * whatever its own status.
+       * What counts as proof here: `version` and `updated_at` of request `a` are the SAME before
+       * and after. Nobody wrote into it, and the number changed.
        */
-      const { prevId, id } = await pair('rollback');
-      await settle(id, 'accepted');
-      const before = await card(id);
+      const { a, b } = await pair('rollback');
+      const before = await card(a);
       expect(before.repeat?.count).toBe(1);
 
-      await settle(prevId, 'done');
-
-      const after = await card(id);
+      await settle(b, 'cancelled');
+      const after = await card(a);
       expect(after.repeat?.count).toBe(0);
       expect(after.version).toBe(before.version);
       expect(after.updatedAt).toBe(before.updatedAt);
+
+      await settle(b, 'new');
+      expect((await repeatOf(a))?.count).toBe(1);
     });
   });
 
-  // ── 7. Область признака ──
+  // ── 6. The reader's scope ──
 
-  describe('область читателя', () => {
-    it('у каждого читателя своё число, и оно равно списку «предыдущих» (§10.1, случай 7)', async () => {
+  describe("the reader's scope", () => {
+    it('every reader has his own number, equal to his neighbours list', async () => {
       /*
-       * ГЛАВНЫЙ ТЕСТ Р8. Число совпадений — свойство ПАРЫ «читатель ↔ заявка», а не заявки: считай
-       * мы его по всем строкам, оно само стало бы оракулом (находка Н4) — заявитель узнал бы, что по
-       * «его» аппарату есть заявки соседнего отдела, не увидев ни одной из них.
+       * THE MAIN CASE OF THE SCOPE. The count is a property of the PAIR "reader ↔ request", not of
+       * the request: counted over all rows, it would be an oracle by itself (finding N4) — a
+       * requester would learn that "his" unit has requests of a neighbouring department without
+       * seeing any of them.
        *
-       * Расхождение строится переездом аппарата — единственным способом, каким у заявок ОДНОЙ
-       * единицы оказываются разные площадки: снимок площадки заявка берёт при заведении и потом не
-       * меняет (перемещение правит карточку парка, а не историю обращений). Поэтому `P1` навсегда
-       * остаётся заявкой площадки А, а `P2` и `R` — заявками площадки Б.
+       * The divergence is built by moving the unit — the only way in which requests of ONE unit get
+       * different sites: a request takes the site snapshot when filed and never changes it (a move
+       * edits the fleet card, not the history). So `prevA` stays a request of site A for good, while
+       * `prevB` and `id` are requests of site B.
        *
-       * И второе утверждение того же случая, ради которого метку вообще делают ссылкой: число
-       * обязано совпасть с тем, что человек УВИДИТ, перейдя по ней. У обоих читателей.
+       * And the second statement of the case, for which the mark is made a link at all: the number
+       * has to match what a person SEES behind it. For both readers.
        */
       const equipmentId = await makeEquipment('scope', ctx.objectA);
       const prevA = await createRequest(equipmentId, 'Чинили, пока стоял на площадке А');
-      await settle(prevA, 'accepted');
 
       const moved = await inject('POST', `${EQUIPMENT}/${equipmentId}/move`, ctx.admin.auth, {
         objectId: ctx.objectB,
@@ -728,12 +810,12 @@ describe.skipIf(!DB_URL)('повторное обращение по аппар�
       expect(moved.statusCode, moved.body).toBe(201);
 
       const prevB = await createRequest(equipmentId, 'Чинили уже на площадке Б');
-      await settle(prevB, 'accepted');
       const id = await createRequest(equipmentId, 'Опять не печатает');
-      // Позже закрыта та, которой узкий читатель НЕ видит: иначе «последний раз чинили тогда-то»
-      // совпало бы у обоих случайно, и подсказка проверялась бы совпадением, а не правилом.
-      await closedAt(prevA, id, `- interval '2 days'`);
-      await closedAt(prevB, id, `- interval '5 days'`);
+      // The one the narrow reader does NOT see is filed LATER: otherwise the date of the newest
+      // neighbour would coincide for both readers by chance, and the tag line would be checked by a
+      // coincidence rather than by the rule.
+      await filedAt(prevB, id, `- interval '5 days'`);
+      await filedAt(prevA, id, `- interval '2 days'`);
 
       const wide = await repeatOf(id);
       const narrow = await repeatOf(id, ctx.siteReader.auth);
@@ -741,63 +823,69 @@ describe.skipIf(!DB_URL)('повторное обращение по аппар�
       expect(narrow?.count).toBe(1);
 
       const subject = await subjectOf(id);
-      const widePrevious = await previousIds(ctx.adminPrincipal, subject);
-      const narrowPrevious = await previousIds(ctx.siteReaderPrincipal, subject);
-      expect(widePrevious).toEqual([prevA, prevB].sort());
-      // Ровно та заявка, которую этот читатель и так видит списком, — и ни одной сверх.
-      expect(narrowPrevious).toEqual([prevB]);
-      // Само обещание метки (К3): сколько сказано, столько человек и увидит, перейдя по ссылке.
-      expect(widePrevious.length).toBe(wide?.count);
-      expect(narrowPrevious.length).toBe(narrow?.count);
-      // Текущая заявка в «предыдущие» не входит — вычитать её из счётчика поэтому не приходится.
-      expect(widePrevious).not.toContain(id);
+      const wideNeighbours = await neighbourIds(ctx.adminPrincipal, subject);
+      const narrowNeighbours = await neighbourIds(ctx.siteReaderPrincipal, subject);
+      expect(wideNeighbours).toEqual([prevA, prevB].sort());
+      // Exactly the request that this reader sees in his list anyway, and not one above it.
+      expect(narrowNeighbours).toEqual([prevB]);
+      // The very promise of the mark (K3): as many as said, as many as the person will see.
+      expect(wideNeighbours.length).toBe(wide?.count);
+      expect(narrowNeighbours.length).toBe(narrow?.count);
 
-      /*
-       * Подсказка «последний раз чинили тогда-то» тоже считается в области читателя: возьми она
-       * максимум по всем совпадениям, узкий читатель прочёл бы дату заявки, которой не видит.
-       * Здесь обе даты разные, и совпасть они не могут случайно.
-       */
-      expect(wide?.lastAt).not.toBe(narrow?.lastAt);
+      // The tag line is counted in the reader's scope too: a maximum over all neighbours would let
+      // the narrow reader read the date of a request he cannot see.
+      expect(wide?.lastAt).toBe(await isoCreatedAt(prevA));
+      expect(narrow?.lastAt).toBe(await isoCreatedAt(prevB));
     });
   });
 
-  // ── 8. Выключенный признак ──
+  // ── 7. The default and the switch ──
 
-  describe('нулевое окно', () => {
-    it('поля в ответе нет, отбор пуст и не ошибочен, в базу за признаком не ходят (§10.1, случай 8)', async () => {
+  describe('the window setting', () => {
+    it('the default is thirty days with nothing set, and the mark is on', async () => {
+      // The server of this file was started with the new variable removed and the RETIRED one
+      // pinned to 0 (`prepareEnv`): the mark is still on, so the old name is not read.
+      expect(process.env.SERVICE_REQUEST_REPEAT_WINDOW_DAYS).toBe('0');
+      const { config } = await import('../src/config');
+      expect(config.serviceRequests.repeatWindowDays).toBe(30);
+      expect(SERVICE_REQUEST_REPEAT_WINDOW_DEFAULT_DAYS).toBe(30);
+
+      const { a } = await pair('default');
+      expect(await repeatOf(a)).toMatchObject({ count: 1, windowDays: 30 });
+    });
+
+    it('zero: no field, an empty and error-free filter, no query to the database', async () => {
       /*
-       * Ноль — не «окно нулевой длины», а рубильник признака целиком (Р5), и он же безопасное
-       * состояние первого выката (Э4). Проверяются все три его обещания разом, потому что порознь
-       * каждое выглядит выполненным: поле можно не показать, продолжая считать; отбор можно
-       * «выключить» ошибкой 422 — и список сломается у человека, который ничего сегодня не нажимал,
-       * а всего лишь помнит фильтр с прошлого сеанса (ADR 0139).
+       * Zero is not "a window of zero length" but the switch of the whole mark, the emergency off.
+       * All three of its promises are checked at once, since apart each of them looks kept: the
+       * field may be hidden while the count goes on; the filter may be "switched off" by a 422 —
+       * and the list breaks for a person who pressed nothing today but remembers the filter from
+       * the last session (ADR 0139).
        *
-       * Окно подменяется в самой настройке, а не переменной окружения: конфиг читается при импорте,
-       * и второе приложение в том же процессе завести нечем. Значение возвращается в `finally` —
-       * следующие случаи считают по включённому признаку.
+       * The window is replaced in the setting itself, not in the environment: the config is read on
+       * import and a second app cannot be made in the same process. The value is restored in
+       * `finally` — the cases that follow count with the mark on.
        */
-      const { equipmentId, id } = await pair('disabled');
-      expect((await repeatOf(id))?.count).toBe(1);
+      const { equipmentId, a } = await pair('disabled');
+      expect((await repeatOf(a))?.count).toBe(1);
 
       const { config } = await import('../src/config');
       const saved = config.serviceRequests.repeatWindowDays;
       (config.serviceRequests as { repeatWindowDays: number }).repeatWindowDays = 0;
       try {
-        expect(Object.hasOwn(await card(id), 'repeat')).toBe(false);
+        expect(Object.hasOwn(await card(a), 'repeat')).toBe(false);
 
         const filtered = await list(`equipmentId=${equipmentId}&repeat=true`);
         expect(filtered.items).toEqual([]);
         expect(filtered.total).toBe(0);
 
-        /*
-         * «Не ходим в базу вовсе» — утверждение о ЦЕНЕ выключенного признака, и проверить его можно
-         * только счётчиком обращений: пустая карта возвращается и в том случае, когда запрос всё же
-         * ушёл, а совпадений не нашлось.
-         */
+        // "Not touching the database at all" is a statement about the COST of the switched-off
+        // mark, and only a counter of calls can check it: an empty map comes back when the query
+        // did go out and found nothing.
         const spy = vi.spyOn(ctx.db, 'execute');
         try {
           const map = await ctx.repeat.serviceRequestRepeatByRequest(ctx.adminPrincipal, [
-            await subjectOf(id),
+            await subjectOf(a),
           ]);
           expect(map.size).toBe(0);
           expect(spy).not.toHaveBeenCalled();
@@ -810,77 +898,20 @@ describe.skipIf(!DB_URL)('повторное обращение по аппар�
     });
   });
 
-  // ── 9. Страница ──
+  // ── 8. The list filter ──
 
-  describe('страница списка', () => {
-    it('у каждой строки своё окно, и запрос на всю страницу один (§10.1, случай 9)', async () => {
+  describe('the list filter "has other requests within the window"', () => {
+    it('selects exactly the set the mark marks', async () => {
       /*
-       * ПРЯМОЙ ТЕСТ ПРОТИВ НАИВНОЙ ГРУППИРОВКИ ПО АППАРАТУ (Р6). Условие 4 правила сравнивает
-       * закрытие предшественницы с `created_at` ТЕКУЩЕЙ заявки, а у строк страницы эти даты разные.
-       * Сгруппировав по аппарату, сервер посчитал бы одно число на единицу техники и приписал бы
-       * свежий счёт заявке, заведённой полгода назад, — метка «Повтор» появилась бы в архиве, где
-       * повторяться было нечему.
-       *
-       * Обе заявки лежат на ОДНОМ аппарате и приходят одной страницей: порознь ошибка группировки
-       * не воспроизводится вовсе.
+       * One rule — four consumers (ADR 0170, decision 4), and they must not part by a row: a mark
+       * that promised a neighbour and a filter that did not show the request are not "a small
+       * divergence" but two different answers of the server to one question. The sets are
+       * compared whole, not by counter: equal sizes happen with different sets.
        */
-      const equipmentId = await makeEquipment('page');
-      const old = await createRequest(equipmentId, 'Полгода назад чинили и закрыли');
-      await settle(old, 'cancelled');
-      await createdAgo(old, `- interval '200 days'`);
-      await closedAt(old, old, `+ interval '0 days'`);
-
-      const prevId = await createRequest(equipmentId, 'Чинили на прошлой неделе');
-      await settle(prevId, 'accepted');
-      const fresh = await createRequest(equipmentId, 'Опять не печатает');
-      await closedAt(prevId, fresh, `- interval '1 day'`);
-
-      const page = await list(`equipmentId=${equipmentId}&pageSize=50`);
-      const byId = new Map(page.items.map((row) => [row.id, row.repeat]));
-      expect(byId.size).toBe(3);
-      expect(byId.get(fresh)?.count).toBe(1);
-      // У старой заявки в её собственном окне не закрывалось ничего — и метки у неё нет.
-      expect(byId.get(old)?.count).toBe(0);
-      // Предшественница сама повтором не стала: до неё в её окне тоже пусто.
-      expect(byId.get(prevId)?.count).toBe(0);
-
-      /*
-       * Цена страницы (К5): один дополнительный запрос независимо от числа строк. Считается на
-       * builder'е, а не на ручке, — иначе счётчик поймал бы заодно вложения, исполнителей, чат и
-       * прочие блоки карточки, и «один» пришлось бы объяснять арифметикой.
-       */
-      const subjects = await Promise.all([old, prevId, fresh].map(subjectOf));
-      const spy = vi.spyOn(ctx.db, 'execute');
-      try {
-        const map = await ctx.repeat.serviceRequestRepeatByRequest(ctx.adminPrincipal, subjects);
-        expect(map.size).toBe(3);
-        expect(spy).toHaveBeenCalledTimes(1);
-      } finally {
-        spy.mockRestore();
-      }
-    });
-  });
-
-  // ── 10 и 12. Отбор «только повторные» ──
-
-  describe('отбор «только повторные»', () => {
-    it('отбирает ровно то множество, которое помечает метка (§10.1, случай 12)', async () => {
-      /*
-       * Одно правило — четыре потребителя (Р4), и разъехаться им нельзя ни на строку: метка,
-       * обещавшая «Повтор», и отбор, этой заявки не показавший, — это не «мелкое расхождение», а
-       * два разных ответа сервера на один вопрос. Множества сверяются целиком, а не по счётчику:
-       * совпадение размеров бывает и у разных наборов.
-       */
-      const equipmentId = await makeEquipment('filter');
-      const old = await createRequest(equipmentId, 'Давняя заявка');
-      await settle(old, 'cancelled');
-      await createdAgo(old, `- interval '200 days'`);
-      await closedAt(old, old, `+ interval '0 days'`);
-
-      const prevId = await createRequest(equipmentId, 'Чинили на прошлой неделе');
-      await settle(prevId, 'accepted');
-      const fresh = await createRequest(equipmentId, 'Опять не печатает');
-      await closedAt(prevId, fresh, `- interval '1 day'`);
+      const { equipmentId, first, middle } = await chain('filter');
+      // A fourth request, a hundred days away from everything: no neighbour, no mark.
+      const alone = await createRequest(equipmentId, 'Давняя заявка, соседей нет');
+      await filedAt(alone, first, `- interval '100 days'`);
 
       const all = await list(`equipmentId=${equipmentId}&pageSize=50`);
       const marked = all.items
@@ -889,59 +920,162 @@ describe.skipIf(!DB_URL)('повторное обращение по аппар�
         .sort();
       const filtered = await list(`equipmentId=${equipmentId}&repeat=true&pageSize=50`);
       expect(filtered.items.map((row) => row.id).sort()).toEqual(marked);
-      expect(marked).toEqual([fresh]);
-      // Счётчик страницы зовёт тот же `listWhere`: разойдись он с выдачей, список показывал бы
-      // «показано 1 из 3».
-      expect(filtered.total).toBe(1);
+      expect(marked.length).toBe(3);
+      expect(marked).not.toContain(alone);
+      expect(marked).toContain(middle);
+      // The page counter calls the same `listWhere`: let it diverge from the selection, and the
+      // list would show "shown 3 of 4".
+      expect(filtered.total).toBe(3);
     });
 
-    it('ложится на частичный индекс `service_requests_repeat_idx` (§10.1, случай 10)', async () => {
+    it('a cancelled request is not selected even when it has a live neighbour', async () => {
       /*
-       * Отбор — единственный потребитель правила, у которого условие попадает в `WHERE` самой
-       * выборки, и ради него индекс Р7 (миграция 0276) и заводился: без него `EXISTS` брал бы все
-       * заявки аппарата и отбрасывал бы лишнее уже после чтения.
-       *
-       * ЧТО ИМЕННО ПРОВЕРЯЕТСЯ: что весь предикат ложится в `Index Cond`, а не остаётся фильтром
-       * после чтения. Одного упоминания индекса в плане мало — он попадает туда и тогда, когда по
-       * нему прочитаны все терминальные ремонты подряд, а аппарат и окно проверены уже строками.
-       * Снаружи остаётся только `id <> id` — шестое условие Р1, ключом ему быть незачем.
-       *
-       * ВЫКЛЮЧЕННЫЕ ПЕРЕКЛЮЧАТЕЛИ ПЛАНИРОВЩИКА — не подгонка ответа, а единственный способ задать
-       * вопрос на тестовых данных. В таблице десяток строк, и планировщик прав, выбирая по ним
-       * последовательное чтение и хеш-соединение: на такой таблице ЛЮБОЙ индекс дороже. Запреты
-       * спрашивают другое — «существует ли вообще индексный путь к этому условию и покрывает ли он
-       * его целиком», а это свойство самого индекса, а не объёма данных. `SET LOCAL` внутри
-       * транзакции: соединение возвращается в пул чистым.
+       * The outer half of the filter: `EXISTS` alone would return a cancelled `R` whose neighbour is
+       * alive, while the mark (`serviceRequestRepeatApplies`) says such a request has no mark at
+       * all. Both halves are part of the rule — drop `status <> 'cancelled'` from the outer
+       * condition of `serviceRequestRepeatWhere` and this case fails.
        */
-      const equipmentId = await makeEquipment('explain');
-      const prevId = await createRequest(equipmentId, 'Чинили');
-      await settle(prevId, 'accepted');
-      const id = await createRequest(equipmentId, 'Опять не печатает');
-      await closedAt(prevId, id, `- interval '1 day'`);
+      const { equipmentId, a, b } = await pair('filter-cancelled');
+      await settle(a, 'cancelled');
+
+      const filtered = await list(`equipmentId=${equipmentId}&repeat=true&pageSize=50`);
+      // `b` is alive, but its only neighbour is the cancelled `a`, which does not count: nobody.
+      expect(filtered.items.map((row) => row.id)).toEqual([]);
+      expect(filtered.total).toBe(0);
+
+      // With a second live neighbour the live ones are selected and the cancelled one still is not.
+      const c = await createRequest(equipmentId, 'Третья заявка по тому же аппарату');
+      const again = await list(`equipmentId=${equipmentId}&repeat=true&pageSize=50`);
+      expect(again.items.map((row) => row.id).sort()).toEqual([b, c].sort());
+      expect(again.items.map((row) => row.id)).not.toContain(a);
+    });
+  });
+
+  // ── 8b. The neighbours link as a route ──
+
+  describe('the neighbours link, `GET /service-requests?repeatFor=`', () => {
+    it('lists the neighbours in both directions', async () => {
+      /*
+       * Through the route, not the builder: the builder case above proves the condition, this one the
+       * wiring — the schema accepts the mode alone, the route reads the subject and the list shows
+       * the very rows of the mark. An earlier request lists the later one and the other way round.
+       */
+      const { a, b } = await pair('link-both');
+
+      const fromA = await list(`repeatFor=${a}`);
+      expect(fromA.items.map((row) => row.id)).toEqual([b]);
+      expect(fromA.total).toBe(1);
+      const fromB = await list(`repeatFor=${b}`);
+      expect(fromB.items.map((row) => row.id)).toEqual([a]);
+      expect(fromB.total).toBe(1);
+
+      // A chain end sees only the middle, the middle sees both: the link equals the count.
+      const { first, middle, last } = await chain('link-chain');
+      expect((await list(`repeatFor=${first}`)).items.map((row) => row.id)).toEqual([middle]);
+      expect((await list(`repeatFor=${middle}`)).items.map((row) => row.id).sort()).toEqual(
+        [first, last].sort(),
+      );
+    });
+
+    it('an archived subject is 404, a cancelled one is an empty list', async () => {
+      /*
+       * The subject lookup of the route filters `deleted_at IS NULL` under the common visibility
+       * predicate, so an archived `<id>` answers the same `404` as an unknown one — the link must
+       * not become an oracle. A cancelled `<id>` is a live, visible request to which the mark does
+       * not apply: an empty list, not an error.
+       */
+      const { a, b } = await pair('link-states');
+
+      await settle(a, 'cancelled');
+      const cancelled = await list(`repeatFor=${a}`);
+      expect(cancelled.items).toEqual([]);
+      expect(cancelled.total).toBe(0);
+      await settle(a, 'new');
+
+      await archive(a, true);
+      const archived = await inject('GET', `${REQUESTS}?repeatFor=${a}`, ctx.admin.auth);
+      expect(archived.statusCode).toBe(404);
+      // The neighbour keeps answering for itself: archived `a` is not its neighbour any more.
+      expect((await list(`repeatFor=${b}`)).items).toEqual([]);
+      await archive(a, false);
+    });
+  });
+
+  // ── 9. The index ──
+
+  describe('the index', () => {
+    it('is the partial one of the migration: the unit, the filing date, no archived or cancelled', async () => {
+      const res = await ctx.db.execute<{ indexdef: string }>(sql`
+        SELECT indexdef FROM pg_indexes
+         WHERE tablename = 'service_requests' AND indexname = 'service_requests_repeat_idx'`);
+      expect(res.rows).toHaveLength(1);
+      const def = res.rows[0]!.indexdef;
+      expect(def).toContain('(office_equipment_id, created_at)');
+      expect(def).toContain('deleted_at IS NULL');
+      expect(def).toMatch(/status <> 'cancelled'/);
+      // The migration builds under a temporary name and renames: no leftover of the first step.
+      const leftover = await ctx.db.execute<{ indexname: string }>(sql`
+        SELECT indexname FROM pg_indexes
+         WHERE tablename = 'service_requests' AND indexname = 'service_requests_repeat_idx_new'`);
+      expect(leftover.rows).toHaveLength(0);
+    });
+
+    it('the list filter and the neighbours link lie on it', async () => {
+      /*
+       * The filter is the one consumer whose condition lands in the `WHERE` of the selection itself,
+       * and the index was rebuilt for it: without it `EXISTS` would take every request of the unit
+       * and drop the surplus after reading.
+       *
+       * WHAT IS CHECKED: that the unit and BOTH borders of the window lie in the `Index Cond` of
+       * some scan of the index, rather than remaining a filter after reading. The mere mention of
+       * the index in a plan is not enough: it gets there too when the whole table is read through
+       * it. The outer scan of the filter may use the same partial index (its condition is covered
+       * as well), so every scan of it is looked at, not the first.
+       *
+       * THE PLANNER SWITCHES ARE NOT A FIT OF THE ANSWER but the only way to put the question on
+       * test data. The table holds a few dozen rows, and the planner is right to choose a
+       * sequential read and a hash join: on such a table ANY index is dearer. The bans ask another
+       * question — "is there an index path to this condition at all, and does it cover it whole",
+       * which is a property of the index, not of the volume. `SET LOCAL` inside a transaction: the
+       * connection returns to the pool clean.
+       */
+      const { a } = await pair('explain');
       await ctx.db.execute(sql`ANALYZE service_requests`);
 
-      const where = ctx.repeat.serviceRequestRepeatWhere(ctx.adminPrincipal);
-      const plan = await ctx.db.transaction(async (tx) => {
-        await tx.execute(sql`SET LOCAL enable_seqscan = off`);
-        await tx.execute(sql`SET LOCAL enable_hashjoin = off`);
-        await tx.execute(sql`SET LOCAL enable_mergejoin = off`);
-        await tx.execute(sql`SET LOCAL enable_bitmapscan = off`);
-        await tx.execute(sql`SET LOCAL enable_material = off`);
-        const res = await tx.execute<{ 'QUERY PLAN': string }>(
-          sql`EXPLAIN SELECT ${serviceRequests.id} FROM ${serviceRequests} WHERE ${where}`,
+      const planOf = async (where: SQL): Promise<string> =>
+        ctx.db.transaction(async (tx) => {
+          await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+          await tx.execute(sql`SET LOCAL enable_hashjoin = off`);
+          await tx.execute(sql`SET LOCAL enable_mergejoin = off`);
+          await tx.execute(sql`SET LOCAL enable_bitmapscan = off`);
+          await tx.execute(sql`SET LOCAL enable_material = off`);
+          const res = await tx.execute<{ 'QUERY PLAN': string }>(
+            sql`EXPLAIN SELECT ${serviceRequests.id} FROM ${serviceRequests} WHERE ${where}`,
+          );
+          return res.rows.map((row) => row['QUERY PLAN']).join('\n');
+        });
+      const indexConds = (plan: string): string[] => {
+        const lines = plan.split('\n');
+        return lines.flatMap((line, i) =>
+          line.includes('Index Scan using service_requests_repeat_idx')
+            ? lines.slice(i + 1, i + 4).filter((next) => next.includes('Index Cond:'))
+            : [],
         );
-        return res.rows.map((row) => row['QUERY PLAN']).join('\n');
-      });
-      expect(plan).toContain('Index Scan using service_requests_repeat_idx');
-      const cond =
-        plan
-          .slice(plan.indexOf('service_requests_repeat_idx'))
-          .split('\n')
-          .find((line) => line.includes('Index Cond:')) ?? '';
-      expect(cond).toContain('office_equipment_id =');
-      expect(cond).toContain(`kind = '${SERVICE_REQUEST_REPEAT_KIND}'`);
-      expect(cond).toContain('status_changed_at >=');
-      expect(cond).toContain('status_changed_at <=');
+      };
+      const coversWholeRule = (cond: string): boolean =>
+        cond.includes('office_equipment_id =') &&
+        cond.includes('created_at >=') &&
+        cond.includes('created_at <=');
+
+      const filterPlan = await planOf(ctx.repeat.serviceRequestRepeatWhere(ctx.adminPrincipal));
+      expect(filterPlan).toContain('Index Scan using service_requests_repeat_idx');
+      expect(indexConds(filterPlan).some(coversWholeRule), filterPlan).toBe(true);
+
+      const linkPlan = await planOf(
+        ctx.repeat.serviceRequestRepeatNeighboursWhere(ctx.adminPrincipal, await subjectOf(a)),
+      );
+      expect(linkPlan).toContain('Index Scan using service_requests_repeat_idx');
+      expect(indexConds(linkPlan).some(coversWholeRule), linkPlan).toBe(true);
     });
   });
 });

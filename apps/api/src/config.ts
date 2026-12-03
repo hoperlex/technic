@@ -5,9 +5,9 @@ import {
   MAIL_ACCOUNTS,
   emailSchema,
   mailAccountEnvPrefix,
-  // Умолчание окна повторов приходит из контрактов, а не пишется здесь нулём второй раз: тем же
-  // значением предикат объявляет себя выключенным, и разъехаться этим двум местам нечем.
-  SERVICE_REQUEST_REPEAT_WINDOW_DISABLED,
+  // The default of the neighbours window comes from contracts rather than being written here a
+  // second time: the portal spells the same number in its filter label before any row arrives.
+  SERVICE_REQUEST_REPEAT_WINDOW_DEFAULT_DAYS,
   type MailAccount,
 } from '@technic/contracts';
 import {
@@ -198,30 +198,31 @@ const rawSchema = z.object({
     .pipe(z.array(emailSchema))
     .transform((emails) => [...new Set(emails.map((email) => email.toLowerCase()))]),
   /**
-   * ОКНО ПРИЗНАКА ПОВТОРНОГО ОБРАЩЕНИЯ, ДНЯМИ (план
-   * `docs/office-equipment-repeat-request-plan.md`, Р5). Заявка помечается повтором, если по тому
-   * же аппарату есть закрытый либо отменённый ремонт, вставший в свой статус в окне
-   * `[created_at − W; created_at]`.
+   * THE WINDOW OF THE "OTHER REQUESTS ON THE SAME UNIT" MARK, IN DAYS (ADR 0259, which changes
+   * ADR 0170). A request is marked when another live, not cancelled request on the same unit was
+   * filed within `[created_at − W; created_at + W]` of it.
    *
-   * `0` — ПРИЗНАК ВЫКЛЮЧЕН ЦЕЛИКОМ, и это кодовое умолчание, а не «нулевое окно»: сервер не ходит
-   * в базу вовсе, поля `repeat` в ответе нет ни у одной строки, отбор «только повторные» отдаёт
-   * пустую выдачу. Так устроен первый выкат (Э4) и так же выглядит аварийное выключение — одним
-   * изменением настройки и без мёртвых полей в интерфейсе (К6).
+   * THE CODE DEFAULT IS THIRTY, so the mark is ON after a release without any step on the host:
+   * the owner chose the number by survey, and ADR 0170 only waited for it. A circuit that does set
+   * the variable keeps its own value.
    *
-   * ПОЧЕМУ УМОЛЧАНИЕ ИМЕННО НОЛЬ, А НЕ «РАЗУМНЫЕ 30». Порог отбирается по данным пилота (§8):
-   * метка, стоящая у половины заявок, не метка (К1), а порог с потолка хуже отсутствия метки.
-   * Умолчание 30 включило бы эвристику на каждом контуре, где переменную не выставили, — то есть
-   * ровно там, где о ней не думали.
+   * THE VARIABLE WAS RENAMED (it was `SERVICE_REQUEST_REPEAT_WINDOW_DAYS`) AND THE OLD NAME IS NOT
+   * READ. The old `.env.example` declared `=0`, a `prod.env` may be a copy of it, and nobody can
+   * look at prod from the repository: reading the old name would let a forgotten `=0` keep the mark
+   * off silently after a release that promises "no manual step". A leftover old line is harmless.
    *
-   * Настройкой окружения, а не таблицей: экранов настроек у модуля нет вовсе (есть рубильники
-   * писем), и заводить один ради единственного числа несоразмерно. Умолчание живёт в контрактах
-   * (`SERVICE_REQUEST_REPEAT_WINDOW_DISABLED`) — тем же нулём предикат объявляет себя выключенным.
+   * `0` IS THE SWITCH, NOT A "ZERO WINDOW": the server does not touch the database, no row carries
+   * `repeat`, and the list filter answers an empty list. It is the emergency off — one setting and
+   * no dead field in the interface.
+   *
+   * An environment setting rather than a table: the module has no settings screens (there are mail
+   * switches), and making one for a single number would be out of proportion.
    */
-  SERVICE_REQUEST_REPEAT_WINDOW_DAYS: z.coerce
+  SERVICE_REQUEST_NEIGHBOUR_WINDOW_DAYS: z.coerce
     .number()
     .int()
     .min(0)
-    .default(SERVICE_REQUEST_REPEAT_WINDOW_DISABLED),
+    .default(SERVICE_REQUEST_REPEAT_WINDOW_DEFAULT_DAYS),
   /**
    * МАССОВЫЕ ДЕЙСТВИЯ НАД ЗАЯВКАМИ (план `docs/office-equipment-bulk-actions-plan.md`, Р7).
    *
@@ -691,8 +692,8 @@ function loadConfig() {
       autoCloseBatch: env.SERVICE_REQUEST_AUTO_CLOSE_BATCH,
       mailMaxPerRequestHour: env.SERVICE_MAIL_MAX_PER_REQUEST_HOUR,
       mailExtraRecipients: env.SERVICE_MAIL_EXTRA_RECIPIENTS,
-      /** Окно признака повтора, днями; `0` — признак выключен целиком (Р5 плана повторов). */
-      repeatWindowDays: env.SERVICE_REQUEST_REPEAT_WINDOW_DAYS,
+      /** Window of the neighbours mark, days; `0` switches the mark off wholly (ADR 0259). */
+      repeatWindowDays: env.SERVICE_REQUEST_NEIGHBOUR_WINDOW_DAYS,
       /**
        * Протокол массовых действий (Р7). Потолок пачки сюда НЕ приезжает: он живёт в контрактах
        * (`SERVICE_REQUEST_BULK_LIMIT`), потому что его спрашивает и схема тела, и выбор строк в

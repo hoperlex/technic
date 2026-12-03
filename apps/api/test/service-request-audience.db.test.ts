@@ -914,6 +914,14 @@ describe.skipIf(!DB_URL)('карточка заявки на обслужива�
       executors: [],
       itApproval: null,
       warrantyClaim: null,
+      /*
+       * The "other requests on the same unit" mark (ADR 0259) is on by default, so every request of
+       * a unit carries the field. A matcher on the window and not on the count: the count is made in
+       * the READER's scope and the seven accounts of this file legitimately get different numbers;
+       * the audience map keeps the field for all (`repeat: 'all'`), so only its presence and the
+       * window belong to this baseline.
+       */
+      repeat: expect.objectContaining({ windowDays: 30 }),
       estimateRevision: 1,
       estimatePendingRevision: null,
       estimateSubmittedAt: expect.any(String),

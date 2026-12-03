@@ -1,5 +1,6 @@
 import { type ServiceRequestDto } from '@technic/contracts';
 import { useAuth } from '@entities/session';
+import { serviceRepeatFilterLabel } from '@entities/service-request';
 import { type FilterDefinition } from '@shared/ui';
 import { useIsMobile, usePruneMissingFilters } from '@shared/lib';
 import {
@@ -40,16 +41,16 @@ export interface ServiceListFilters {
   warrantyClaim?: string;
   urgent?: string;
   /**
-   * Только повторные (план `docs/office-equipment-repeat-request-plan.md`, Р10): по аппарату
-   * заявки уже есть закрытая соседка в окне признака. Что попадает в окно, решает сервер — окно у
-   * каждой строки своё, а совпадения считаются в области смотрящего (Р8).
+   * Has other requests within the window (ADR 0259; the parameter keeps its first name, old bundles
+   * send it): requests that have a neighbour on the same unit. What falls into the window is decided
+   * by the server — the window is per row, and neighbours are counted in the viewer's scope.
    */
   repeat?: string;
   /**
-   * РЕЖИМ «предыдущие» — те самые заявки, которые посчитал тег (Р10), и потому его нет в
-   * `SERVICE_FILTER_FIELDS` ниже: запомнись он между сеансами (ADR 0139), человек утром открыл бы
-   * вкладку в списке вчерашних «предыдущих». Ставит его `useServiceRepeatMode` — сервер принимает
-   * параметр только в одиночестве.
+   * THE NEIGHBOURS MODE — the very requests the tag counted (ADR 0259), so it is not in
+   * `SERVICE_FILTER_FIELDS` below: remembered between sessions (ADR 0139), it would open the tab
+   * in the morning in yesterday's list of neighbours. It is set by `useServiceRepeatMode`; the
+   * server accepts the parameter only alone.
    */
   repeatFor?: string;
   /**
@@ -128,8 +129,9 @@ export function useServiceRequestFilters({
   params: ServiceListFilters;
   apply: (patch: ServiceListFilters) => void;
   /**
-   * Строки страницы — ради одного вопроса: включён ли признак повтора (Р5). Портал его иначе не
-   * задаст: у выключенного поля `repeat` нет вовсе, а `count: 0` — «считали, не нашли».
+   * The rows of the page — for one question: is the neighbours mark on (and for the window it
+   * counted with, in the filter label). The portal cannot learn it otherwise: a switched-off mark
+   * has no `repeat` field at all, while `count: 0` means "counted, none found".
    */
   rows: readonly ServiceRequestDto[];
 }): FilterDefinition[] {
@@ -231,22 +233,22 @@ export function useServiceRequestFilters({
       onChange: (v) => apply({ urgent: flag(v) }),
     },
     /*
-     * «Только повторные» — ОТБОР, а не очередь-пресет (Р10 плана повторов): пресетом стоит то, с
-     * чего начинают день и что кто-то обязан разобрать, а повтор ничьей работы не назначает и
-     * ничего не запускает (Р9) — с ним приходят к уже открытому списку.
+     * «Есть другие за N дней» is a FILTER, not a queue preset (ADR 0259): a preset is what the day
+     * starts with and somebody has to work through, while the mark assigns nobody's work and starts
+     * nothing (ADR 0170, decision 8) — people come to it with a list already open.
      *
-     * ПОКАЗЫВАЕТСЯ, ПОКА ПРИЗНАК ВКЛЮЧЁН (§10.2, п. 4): строка с полем `repeat` означает, что окно
-     * задано и сервер считал; нет таких строк — признак выключен либо на странице одни расходники,
-     * и переключатель, ничего не меняющий, обещал бы работу, которой нет. Включённым отбор виден
-     * всегда: набор переживает сеанс (ADR 0139), а выключенный признак отвечает пустой выдачей —
-     * снять его человеку обязано быть чем.
+     * SHOWN WHILE THE MARK IS ON: a row with the `repeat` field means the window is set and the
+     * server counted; with no such rows the mark is off (or the page is all cancelled or without a
+     * unit), and a switch that changes nothing would promise work that is not there. Once on, the
+     * filter is always visible: the set outlives the session (ADR 0139), and a switched-off mark
+     * answers an empty list — a person must have something to clear it with.
      */
     ...(params.repeat === 'true' || rows.some((r) => r.repeat !== undefined)
       ? [
           {
             kind: 'toggle' as const,
             key: 'repeat',
-            label: 'Только повторные',
+            label: serviceRepeatFilterLabel(rows),
             value: params.repeat === 'true',
             onChange: (v: boolean) => apply({ repeat: flag(v) }),
           },

@@ -3707,21 +3707,21 @@ export const serviceRequests = pgTable(
      */
     createdByIdx: index('service_requests_created_by_idx').on(t.createdBy),
     /**
-     * Признак повторного обращения (план `docs/office-equipment-repeat-request-plan.md`, Р7;
-     * миграция `0276`). Частичный: повтор ищется только среди закрытых и отменённых живых заявок,
-     * и индекс остаётся размером с архив терминальных, а не со всей таблицей.
+     * "Other requests on the same unit within the window" (ADR 0259; the migration is
+     * `0439_service_requests_repeat_idx_neighbours.sql`, which replaced the index of
+     * `0276_service_requests_repeat_idx.sql`). Equality on the unit, then a range on the filing
+     * date — the two-sided window of the rule — and the partial condition is the two rows that
+     * never count as a neighbour: archived and cancelled. It must stay word for word equal to
+     * `SERVICE_REQUEST_REPEAT_EXCLUDED_STATUS` in contracts; if they part, the index stops covering
+     * the query silently, by speed and not by error. The query spells the status as a literal so
+     * that the planner can prove the implication (see `services/service-request-repeat.ts`).
      *
-     * Порядок колонок — по тому, как читается предикат: аппарат, вид, окно. `kind` ключом, а не
-     * условием, — тогда индекс отвечает и соседям («что закрывали по этому аппарату»), а
-     * расширение правила на расходники не потребует новой миграции. `status` в условии — константный
-     * предикат без функций, поэтому он одинаково ложится на прод (PostgreSQL 17) и на дев (16).
-     *
-     * Объявлен здесь ради `drizzle-kit generate`: индекс, живущий только в миграции, следующая
-     * генерация предложила бы снести — и однажды кто-нибудь согласится.
+     * Declared here for `drizzle-kit generate`: an index that lives only in a migration would be
+     * proposed for removal by the next generation, and one day somebody would agree.
      */
     repeatIdx: index('service_requests_repeat_idx')
-      .on(t.officeEquipmentId, t.kind, sql`${t.statusChangedAt} DESC`)
-      .where(sql`${t.deletedAt} IS NULL AND ${t.status} IN ('accepted','cancelled')`),
+      .on(t.officeEquipmentId, t.createdAt)
+      .where(sql`${t.deletedAt} IS NULL AND ${t.status} <> 'cancelled'`),
   }),
 );
 

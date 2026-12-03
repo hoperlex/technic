@@ -36,7 +36,12 @@ export {
 export { serviceRequestDisplayStatusOf } from './model/displayStatus';
 export { serviceRequestRequesterLine } from './model/requester';
 export { serviceChatErrorLabels } from './model/fieldLabels';
-export { serviceRepeatHint, serviceRepeatSummary } from './model/repeat';
+export {
+  serviceRepeatFilterLabel,
+  serviceRepeatHint,
+  serviceRepeatSummary,
+  serviceRepeatTagLabel,
+} from './model/repeat';
 export { serviceDocumentCounts } from './model/documents';
 export {
   serviceRequestCurrentPlaceLine,

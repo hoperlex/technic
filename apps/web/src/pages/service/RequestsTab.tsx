@@ -26,7 +26,7 @@ import {
 import { serviceRequestListSettings } from './serviceRequestListSettings';
 import { useServiceCardWindows } from './useServiceCardWindows';
 import { useServiceQueue } from './serviceRequestQueues';
-import { serviceRepeatQuery, useServiceRepeatMode } from './serviceRequestRepeat';
+import { repeatRowClass, serviceRepeatQuery, useServiceRepeatMode } from './serviceRequestRepeat';
 import { ServiceFilterBar } from './ServiceFilterBar';
 import { ServiceRequestsToolbar } from './ServiceRequestsToolbar';
 import { useServiceRequestActions } from './serviceRequestActions';
@@ -77,7 +77,7 @@ export function RequestsTab() {
   // The default is the number, descending (the reason is in the file header); a chosen sort wins.
   const sortBy = params.sortBy ?? 'num';
   const sortOrder = params.sortBy ? params.sortOrder : 'desc';
-  // The «предыдущие» mode does not combine with a filter (Р10): the combination is dropped BEFORE the network, not by an effect.
+  // The neighbours mode never meets a filter: the combination is cleared BEFORE the network.
   // The filters hidden on the phone are removed before it: what is invisible does not count as busy.
   const query = serviceRepeatQuery({
     ...(isMobile ? withoutPhoneHiddenParams(params) : params),
@@ -92,8 +92,8 @@ export function RequestsTab() {
     }),
   );
 
-  // Строки страницы спрашивают трое: таблица, набор колонок (ADR 0160) и набор отборов — «Только
-  // повторные» показывается, лишь когда признак повтора включён (Р5).
+  // Three readers need the rows of the page: the table, the column set (ADR 0160) and the
+  // filter set, which shows «Есть другие за N дней» only while the neighbours mark is on.
   const items = data?.items ?? [];
   const filters = useServiceRequestFilters({ params, apply: applyFilter, rows: items });
   // Очереди-пресеты живут рядом с отборами: это те же параметры запроса, и состав их зависит от
@@ -123,9 +123,9 @@ export function RequestsTab() {
   const shown = viewRecord ?? opened.record;
 
   /*
-   * Ссылка «предыдущие» из карточки (Р10 плана повторов): режим приходит адресом и ЗАМЕЩАЕТ отбор
-   * целиком — иначе запомненный с прошлого сеанса фильтр (ADR 0139) дал бы 422 либо список, не
-   * совпадающий с числом в теге. Карточку он закрывает: ссылку нажимают в ней, а ведёт она вниз.
+   * The neighbours link of the card (ADR 0259): the mode arrives by address and REPLACES the filter
+   * whole — a remembered filter (ADR 0139) would give a 422 or a list unlike the number in the tag.
+   * It closes the card: the link is pressed in it and leads to the list below.
    */
   const repeat = useServiceRepeatMode({ params, setParams, onEnter: () => setViewRecord(null) });
 
@@ -325,6 +325,7 @@ export function RequestsTab() {
       <DataTable<ServiceRequestDto>
         columns={columns}
         card={serviceRequestCard(grid)}
+        rowClassName={repeatRowClass}
         data={items}
         total={data?.total ?? 0}
         loading={isFetching || actions.pending || cardActions.pending || removeMutation.isPending}

@@ -2633,7 +2633,7 @@ export const SERVICE_REQUEST_SORT_FIELDS = [
 // просьбы 7 про портал целиком, а не только про подписи на экране.
 const descriptionSchema = z.string().trim().min(5, 'Опишите, о чём заявка').max(4000);
 
-/** Что режиму «предыдущие» позволено сопровождать: только листание и порядок, но не отбор. */
+/** What the neighbours mode may be accompanied by: paging and order only, never a filter. */
 const REPEAT_FOR_KEEPS = new Set(['page', 'pageSize', 'sortBy', 'sortOrder', 'repeatFor']);
 
 export const serviceRequestListQuerySchema = baseListQuery(SERVICE_REQUEST_SORT_FIELDS)
@@ -2750,33 +2750,32 @@ export const serviceRequestListQuerySchema = baseListQuery(SERVICE_REQUEST_SORT_
       .optional()
       .transform((v) => v === 'true'),
     /**
-     * ТОЛЬКО ПОВТОРНЫЕ (план `docs/office-equipment-repeat-request-plan.md`, Р10): заявки, у которых
-     * по тому же аппарату есть закрытая либо отменённая ремонтная заявка в окне `W` — правило Р1
-     * целиком, включая область видимости читателя.
+     * HAS OTHER REQUESTS WITHIN THE WINDOW (ADR 0259; the parameter keeps its old name, the old
+     * bundles send it): requests that have at least one neighbour on the same unit by the rule of
+     * `serviceRequestRepeatApplies` and `services/service-request-repeat.ts`, in the reader's own
+     * scope.
      *
-     * ФЛАГОМ, КАК У СОСЕДЕЙ: значение приходит строкой из query и превращается в «нет», пока его не
-     * включили, — `undefined` в предикате означал бы фильтр, применённый наполовину.
+     * A flag like its neighbours: the value arrives as a query string and becomes "no" until it is
+     * switched on, since `undefined` in a predicate would be a filter applied by half.
      *
-     * ЧТО ИМЕННО ОН ОТБИРАЕТ, РЕШАЕТ СЕРВЕР, И ТОЛЬКО ОН. Собери портал тот же отбор из
-     * `equipmentId` + `status` + `kind`, он показал бы не то, что посчитала метка: окно у каждой
-     * строки своё, а число совпадений считается в области смотрящего (Н7, Р8). Одно правило — одно
-     * место, и место это `services/service-request-repeat.ts` на сервере.
+     * WHAT IT SELECTS IS DECIDED BY THE SERVER ALONE. A portal that assembled the same selection
+     * from `equipmentId` + dates would show something other than the mark counted: the window is
+     * per row and the count is made in the viewer's scope. One rule, one place.
      *
-     * ПРИ ВЫКЛЮЧЕННОМ ОКНЕ (`SERVICE_REQUEST_REPEAT_WINDOW_DAYS = 0`) ОТБОР ПУСТ, А НЕ ОШИБОЧЕН
-     * (§10.1, тест 8): «повторных нет» — честный ответ выключенного признака, а 422 на параметр,
-     * который портал помнит с прошлого сеанса (ADR 0139), означал бы сломанный список у человека,
-     * ничего сегодня не нажимавшего.
+     * WITH THE WINDOW OFF (`SERVICE_REQUEST_NEIGHBOUR_WINDOW_DAYS=0`) THE SELECTION IS EMPTY, NOT AN
+     * ERROR: "none" is the honest answer of a switched-off mark, whereas a 422 on a parameter the
+     * portal remembers from the last session (ADR 0139) would break the list for a person who
+     * pressed nothing today.
      */
     repeat: z
       .enum(['true', 'false'])
       .optional()
       .transform((v) => v === 'true'),
     /**
-     * ССЫЛКА «ПРЕДЫДУЩИЕ» (Р10 того же плана): показать те самые заявки, которые посчитала метка
-     * повтора у заявки `R`. Не отбор, а РЕЖИМ — потому и живёт отдельным параметром, а не парой
-     * `equipmentId` + `status`: окно у каждой строки своё, считается оно в области смотрящего, и
-     * собранный порталом «похожий» отбор показал бы не то число, которое человек только что видел
-     * в теге.
+     * THE LINK BEHIND THE MARK (ADR 0170 decision 11, ADR 0259): show the very requests that the
+     * mark of request `R` counted — its neighbours on the unit within the window, those filed
+     * before AND after it. A MODE, not a filter, hence its own parameter instead of a pair
+     * `equipmentId` + dates: the window is per row and the count is made in the viewer's scope.
      */
     repeatFor: uuidSchema.optional(),
     createdFrom: dateOnlySchema.optional(),
@@ -2784,14 +2783,15 @@ export const serviceRequestListQuerySchema = baseListQuery(SERVICE_REQUEST_SORT_
     archive: archiveFilterSchema,
   })
   /*
-   * РЕЖИМ «ПРЕДЫДУЩИЕ» НЕ СМЕШИВАЕТСЯ С ОТБОРОМ (Р10). Ссылка обещает ровно те заявки, которые
-   * посчитал тег, и число строк обязано совпасть с `repeat.count`. Позволь мы дописать к ней хоть
-   * один фильтр — человек увидел бы «Повтор ×3» и список из одной строки, причём без единого
-   * признака, что виноват отбор, оставшийся с прошлого сеанса (списки помнят отборы, ADR 0139).
+   * THE NEIGHBOURS MODE DOES NOT MIX WITH A FILTER (ADR 0170 decision 11). The link promises
+   * exactly the requests the mark counted, and the number of rows must equal `repeat.count`. Let a
+   * filter be added to it, and a person would read «+3» above a list of one row, with nothing on
+   * the screen saying that a filter left over from the last session is to blame (lists remember
+   * their filters, ADR 0139).
    *
-   * Проверка идёт ОТ ОБРАТНОГО — перечислены разрешённые ключи, а не запрещённые. Перечень
-   * запрещённых пришлось бы дополнять при каждом новом фильтре списка, и первый же забытый молча
-   * вернул бы ту самую рассогласованную выдачу.
+   * The check goes from the opposite side: the ALLOWED keys are listed, not the forbidden ones. A
+   * list of forbidden keys would have to grow with every new list filter, and the first forgotten
+   * one would silently bring the mismatching list back.
    */
   .superRefine((value, ctx) => {
     if (!value.repeatFor) return;
@@ -2805,7 +2805,7 @@ export const serviceRequestListQuerySchema = baseListQuery(SERVICE_REQUEST_SORT_
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['repeatFor'],
-      message: `Список предыдущих заявок показывается целиком и не сочетается с отбором: снимите ${busy.join(', ')}`,
+      message: `Список соседних заявок по аппарату показывается целиком и не сочетается с отбором: снимите ${busy.join(', ')}`,
     });
   });
 
@@ -4661,102 +4661,106 @@ export interface ServiceRequestWarrantyClaimDto {
   sourceRequestNum: number | null;
 }
 
-// ── Повторное обращение по аппарату (план `docs/office-equipment-repeat-request-plan.md`) ──
+// ── Other requests on the same unit within the window (ADR 0259; it changes ADR 0170) ──
 //
-// ТРЕТЬЕ ПОНЯТИЕ РЯДОМ С ДВУМЯ УЖЕ РАБОТАЮЩИМИ (§4 плана), и путать их нельзя ни в коде, ни в
-// словах. «Уже чиним?» отвечают частичные уникальные индексы `service_requests_open_*_unique` —
-// они не дают завести вторую НЕЗАКРЫТУЮ заявку того же вида. «Чините по гарантии» отвечает
-// `warrantyClaim` — обращение с юридическим содержанием и четырьмя серверными проверками. Здесь
-// же — наблюдение и только оно: «по этому аппарату недавно уже была закрытая заявка».
+// The mark answers one question and nothing more: "is there another request on this very unit, of
+// any kind, filed within W days of this one — before OR after it?". It is neither "is the unit being
+// repaired now" (the open-request unique indexes used to answer that) nor "this is a warranty
+// claim" (`warrantyClaim`, with its legal content and four server checks). The first wording, a
+// "repeat" with "closed" predecessors, promised more than the rule knows: it never compared what
+// broke, and a pair of requests filed a day apart is a pair for both of them, not a repeat of the
+// later one — hence the symmetric rule and the neutral words «+N по аппарату».
 //
-// СЕМАНТИКА ПРАВИЛА ЖИВЁТ В КОНТРАКТАХ, А ЕГО SQL — НА СЕРВЕРЕ (Р4). Здесь стоят те части, о
-// которых спорят портал, сервер и тесты: какие статусы считаются терминальными, какой вид заявки
-// вообще участвует и что означает нулевое окно. Сам предикат собрать этими константами нельзя и не
-// нужно — он один на четырёх потребителей (список, карточка, `repeat=true`, `repeatFor`) и живёт в
-// `apps/api/src/services/service-request-repeat.ts`: тащить в общий пакет drizzle и схему БД ради
-// одного условия значило бы отдать порталу зависимость, которой он не пользуется.
+// SEMANTICS LIVE IN CONTRACTS, SQL LIVES ON THE SERVER. What the portal, the server and the tests
+// argue about is declared here: which status takes a request out of the rule, what the default
+// window is and what zero means. The predicate itself is built from none of it by hand: it has four
+// consumers (list rows, the card, `repeat=true`, `repeatFor`) and lives in
+// `apps/api/src/services/service-request-repeat.ts`; dragging drizzle and the DB schema into the
+// shared package for one condition would hand the portal a dependency it never uses.
 
 /**
- * ПРЕДЫДУЩАЯ ЗАЯВКА СЧИТАЕТСЯ ЗАКРЫТОЙ В ЭТИХ ДВУХ СТАТУСАХ (Р1, условие 3).
+ * A cancelled request is out of the rule on BOTH sides: it is never a neighbour `P`, and it is not
+ * marked itself. "Filed, cancelled, filed again" is the reason a person cancels a duplicate, and
+ * such a pair must not light up for the very act of cleaning up. The partial index behind the rule
+ * (`service_requests_repeat_idx`) carries the same condition, so a change here owes a migration.
  *
- * Отменённая входит НАРЯДУ с принятой (Р11, развилка В3): «завели, отменили, завели снова» — это и
- * есть обращение второй раз, а причина отмены («дубль», «не подтвердилось») читается в самой
- * заявке. Сузить перечень до одной `accepted` — решение заказчика, а не правка кода: и предикат, и
- * условие частичного индекса `service_requests_repeat_idx` собраны отсюда, и разъехаться им нечем.
- *
- * «Решена» (`done`) сюда НЕ входит намеренно: работы закрыты, но заявку ещё принимают, и повтором
- * по ней считалась бы заявка, заведённая до того, как первую вообще досмотрели.
+ * Archived rows are out by the same token (`deleted_at IS NOT NULL`), but archive is a column
+ * rather than a status and is spelled out in the predicate and in `serviceRequestRepeatApplies`.
  */
-export const SERVICE_REQUEST_REPEAT_TERMINAL_STATUSES = [
-  'accepted',
-  'cancelled',
-] as const satisfies readonly ServiceRequestStatus[];
-
-export type ServiceRequestRepeatTerminalStatus =
-  (typeof SERVICE_REQUEST_REPEAT_TERMINAL_STATUSES)[number];
+export const SERVICE_REQUEST_REPEAT_EXCLUDED_STATUS =
+  'cancelled' as const satisfies ServiceRequestStatus;
 
 /**
- * ПРИЗНАК СЧИТАЕТСЯ ТОЛЬКО У РЕМОНТА, И СРАВНИВАЕТСЯ РЕМОНТ С РЕМОНТОМ (Р3).
- *
- * Повторная заявка на расходники — норма, а не сигнал: картридж кончается регулярно, и «Повтор ×5»
- * у принтера, которому пять раз меняли тонер, обесценило бы саму метку. Частота расхода — другой
- * вопрос, и отвечает на него отчёт по расходникам.
- *
- * Значением, а не переписанной строкой `'repair'` в трёх местах: тем же самым видом собраны и
- * условие индекса, и обе половины предиката (`P.kind = R.kind = 'repair'`).
- */
-export const SERVICE_REQUEST_REPEAT_KIND = 'repair' as const satisfies ServiceRequestKind;
-
-/**
- * ОКНО ВЫКЛЮЧЕНО. Ноль — не «окно нулевой длины», а рубильник признака целиком (Р5): при нём
- * сервер не ходит в базу вовсе, поля `repeat` в ответе нет ни у одной строки, а отбор
- * `repeat=true` отвечает пустой выдачей.
- *
- * Это же значение — кодовое умолчание `SERVICE_REQUEST_REPEAT_WINDOW_DAYS`: порог берут из данных
- * пилота (§8), и отсутствие переменной окружения не вправе включить эвристику само собой.
+ * THE MARK IS OFF. Zero is not "a window of zero length" but the switch of the whole mark: the
+ * server does not touch the database, no row carries `repeat`, and `repeat=true` answers an empty
+ * list. It stays as the emergency off switch (`SERVICE_REQUEST_NEIGHBOUR_WINDOW_DAYS=0`) after the
+ * default became {@link SERVICE_REQUEST_REPEAT_WINDOW_DEFAULT_DAYS}.
  */
 export const SERVICE_REQUEST_REPEAT_WINDOW_DISABLED = 0;
 
 /**
- * Признак повторного обращения — то, что портал рисует меткой «Повтор ×N» (Р10).
+ * The window of the mark when nothing in the environment says otherwise (ADR 0259, decision 3).
+ * ADR 0170 kept the default at zero until the pilot data gave a threshold; the owner then chose
+ * thirty days by survey, so the code no longer waits for a variable to be set on every circuit.
+ * The value lives here, not in `config.ts`, because the portal spells the same number in its filter
+ * label before the first row arrives.
+ */
+export const SERVICE_REQUEST_REPEAT_WINDOW_DEFAULT_DAYS = 30;
+
+/**
+ * The mark the portal draws as «+N по аппарату» (ADR 0259).
  *
- * ЧИСЛО ЗАВИСИТ ОТ ЧИТАТЕЛЯ (Р8): у оператора по той же заявке бывает «×3», у заявителя «×1» —
- * совпадения считаются в области видимости смотрящего. Это не расхождение, а то же правило, по
- * которому у них разные списки; главное свойство признака — число совпадает с тем, что человек
- * увидит по ссылке.
+ * THE FIELD NAMES ARE THE OLD ONES ON PURPOSE. Bundles of the previous contract (client floor 8)
+ * stay open in tabs and read `count`, `windowDays` and `lastAt`; renaming them would blank the tag
+ * there instead of leaving it merely worded the old way. The meaning moved, the shape did not.
+ *
+ * THE NUMBER DEPENDS ON THE READER (ADR 0170, decision 5): an operator may see «+3» where the
+ * requester sees «+1» on the same request — neighbours are counted in the viewer's own scope, the
+ * way their lists differ. The main property survives: the number equals what the person will see
+ * behind the link.
  */
 export interface ServiceRequestRepeatDto {
-  /** Сколько закрытых и отменённых ремонтов по тому же аппарату попало в окно. Ноль — метки нет. */
+  /** How many other live, not cancelled requests on the unit fall within the window. Zero — no mark. */
   count: number;
   /**
-   * Окно, по которому считали, — днями. Приходит с каждым признаком не ради красоты: подпись
-   * обязана называть период («2 заявки за 30 дней»), а не «недавно», иначе метку нечем оспорить.
+   * The window the count was made with, in days. It travels with every mark so that the hint can
+   * name the period instead of saying "recently": a mark without a threshold cannot be argued with.
    */
   windowDays: number;
-  /** Последнее из совпадений — для подсказки «последний раз чинили 12.08.2026». */
+  /**
+   * When the newest of the neighbours was FILED (ISO). It used to be the last closing date; with
+   * neighbours in both directions and in any status "closed" no longer exists, and the filing date
+   * is the one every neighbour has.
+   */
   lastAt: string | null;
 }
 
 /**
- * ПРИМЕНИМ ЛИ ПРИЗНАК К ЭТОЙ ЗАЯВКЕ ВООБЩЕ — до всякого похода в базу и одинаково у всех
- * потребителей.
+ * Whether the mark applies to this request at all, decided before any trip to the database and the
+ * same for every consumer.
  *
- * Три условия из Р1, которые видны в самой строке: окно включено, заявка ремонтная (Р3) и предмет
- * у неё назван карточкой парка. Заявке без аппарата признака нет вовсе — сравнивать не с чем, а
- * `NULL = NULL` в SQL и так ложен: явное условие здесь стоит затем, чтобы такая строка не занимала
- * места в пакетном запросе и чтобы правило читалось словами, а не выводилось из свойств `NULL`.
+ * The conditions that are visible in the row itself: the window is on, the request names a unit (no
+ * unit — nothing to compare with; `NULL = NULL` in SQL is false anyway, but a row without a unit
+ * must not take a slot in the batch query, and the rule should read in words), and the request is
+ * neither cancelled nor archived. The KIND of the request is no condition any more: a consumable
+ * request on a unit with a repair is a pair, too.
  *
- * Функцией в контрактах, а не тремя проверками на сервере: тот же вопрос задаёт портал, решая,
- * рисовать ли пустое место под метку.
+ * A function in contracts rather than three checks on the server: the portal asks the same question
+ * when it decides whether to leave room for the tag.
  */
 export function serviceRequestRepeatApplies(
-  row: { kind: ServiceRequestKind; officeEquipmentId: string | null },
+  row: {
+    officeEquipmentId: string | null;
+    status: ServiceRequestStatus;
+    deletedAt: Date | string | null;
+  },
   windowDays: number,
 ): boolean {
   return (
     windowDays > SERVICE_REQUEST_REPEAT_WINDOW_DISABLED &&
-    row.kind === SERVICE_REQUEST_REPEAT_KIND &&
-    row.officeEquipmentId !== null
+    row.officeEquipmentId !== null &&
+    row.status !== SERVICE_REQUEST_REPEAT_EXCLUDED_STATUS &&
+    row.deletedAt === null
   );
 }
 
@@ -4926,20 +4930,19 @@ export interface ServiceRequestDto {
   itApproval: ServiceRequestItApprovalDto | null;
   warrantyClaim: ServiceRequestWarrantyClaimDto | null;
   /**
-   * ПОВТОРНОЕ ОБРАЩЕНИЕ ПО ТОМУ ЖЕ АППАРАТУ (§6 плана) — наблюдение, а не основание: гарантийным
-   * обращением оно не становится и никаких действий не запускает (Р9). У заявки бывают обе пометки
-   * сразу, и это честно.
+   * OTHER REQUESTS ON THE SAME UNIT WITHIN THE WINDOW (ADR 0259) — an observation, not a ground: it
+   * makes no request a warranty claim and starts nothing (ADR 0170 decision 8). A request may carry
+   * both marks, and that is honest.
    *
-   * НЕОБЯЗАТЕЛЬНОЕ, И РАЗНИЦА СУЩЕСТВЕННА ДЛЯ ПОРТАЛА. Отсутствие поля означает «признак к этой
-   * строке не применяется» — окно выключено (`W = 0`), заявка на расходники или заявка без
-   * аппарата (`serviceRequestRepeatApplies`); тега нет вовсе. `count: 0` означает другое —
-   * «считали, повторов не нашли»: тега тоже нет, но признак работает, и отбор «только повторные»
-   * человеку показывать можно.
+   * OPTIONAL, AND THE DIFFERENCE MATTERS TO THE PORTAL. A missing field means "the mark does not
+   * apply to this row" — the window is off (`W = 0`), the request has no unit, or it is cancelled
+   * or archived (`serviceRequestRepeatApplies`): no tag at all. `count: 0` means something else —
+   * "counted, no neighbours": no tag either, but the mark works, and the list filter may be shown.
    *
-   * СЧИТАЕТСЯ ПАКЕТНО НА СТРАНИЦУ, А НЕ КОЛОНКОЙ ЗАПРОСА (Р6, Н6): окно у каждой строки своё —
-   * оно отсчитывается от её собственного `createdAt`, — поэтому группировка по аппарату здесь
-   * неверна, а коррелированное поле в списке `SELECT` drizzle молча переписывает. Сборка зовёт
-   * `serviceRequestRepeatByRequest` одним запросом на всю страницу.
+   * COUNTED IN BATCH PER PAGE, NOT AS A QUERY COLUMN (ADR 0170 decision 3): the window is per row,
+   * counted from the row's own `createdAt`, so grouping by unit is wrong, and drizzle silently
+   * rewrites a correlated field in a select list. The assembly calls
+   * `serviceRequestRepeatByRequest` once for the whole page.
    */
   repeat?: ServiceRequestRepeatDto;
   /** Объём работ: текущая ревизия и её строки. */
@@ -5714,14 +5717,13 @@ export const SERVICE_REQUEST_FIELD_AUDIENCE = {
   itApproval: 'all',
   warrantyClaim: 'all',
   /*
-   * Признак повтора — не деньги заявки, а факт о её предмете, и заявителю он не открывает ничего:
-   * совпадения посчитаны В ЕГО СОБСТВЕННОЙ области видимости (Р8), то есть по заявкам, которые он
-   * и так видит списком. Вычитать здесь нечего.
+   * The neighbours mark is no money of the request but a fact about its subject, and it opens
+   * nothing to the requester: the neighbours are counted IN THE READER'S OWN SCOPE (ADR 0170
+   * decision 5), that is, among requests the reader already sees in the list. Nothing to subtract.
    *
-   * Кому метку ПОКАЗЫВАТЬ — вопрос развилки В4, и решается он не этой картой: карта режет готовое
-   * DTO, а «не считать признак для такого-то читателя» — решение сборки. Поставь мы здесь
-   * `{ requester: undefined }`, заявитель получал бы поле, вычтенное после того, как сервер его
-   * посчитал, — то есть цену расчёта без единого его следа на экране.
+   * Whom to SHOW the mark is not decided by this map: it cuts a ready DTO, and "do not count the
+   * mark for this reader" is a decision of the assembly. A `{ requester: undefined }` here would
+   * hand the requester a field subtracted after the server had paid for counting it.
    */
   repeat: 'all',
   // Ноль, а не `null`: ревизия — счётчик, и «объёма работ не показываем» здесь читается как «его

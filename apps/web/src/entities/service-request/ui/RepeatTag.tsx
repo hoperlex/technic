@@ -1,31 +1,32 @@
 import { Tag, Tooltip } from 'antd';
-import { RetweetOutlined } from '@ant-design/icons';
+import { LinkOutlined } from '@ant-design/icons';
 import type { ServiceRequestRepeatDto } from '@technic/contracts';
-import { serviceRepeatHint } from '../model/repeat';
+import { serviceRepeatHint, serviceRepeatTagLabel } from '../model/repeat';
 
 /**
- * Повторное обращение по аппарату — «Повтор ×3» у номера заявки (план
- * `docs/office-equipment-repeat-request-plan.md`, Р10).
+ * Other requests on the same unit within the window — «+2 по аппарату» at the request number
+ * (ADR 0259).
  *
- * СОСТОЯНИЙ ТРИ, А НЕ ДВА, И РАЗЛИЧАЕТ ИХ САМО ОТСУТСТВИЕ ПОЛЯ. Признака нет вовсе (`undefined`) —
- * окно выключено настройкой, заявка на расходники либо заявка без аппарата: считать было нечего.
- * `count: 0` — считали и не нашли. Тега нет ни там, ни там, но состояния это разные: во втором
- * признак работает, и отбор «Только повторные» человеку показывать можно (§6 плана). Судить о том,
- * включён ли признак, по нулю нельзя — тем и важно, что поле необязательное.
+ * THERE ARE THREE STATES, NOT TWO, AND THEY ARE TOLD APART BY THE VERY ABSENCE OF THE FIELD. No mark
+ * (`undefined`) — the window is off by setting, the request has no unit, or it is cancelled or
+ * archived: there was nothing to count. `count: 0` — counted and found none. There is no tag in
+ * either, but the states differ: in the second the mark works, and the list filter may be shown
+ * to the person. One cannot tell whether the mark is on from a zero, which is why the field is
+ * optional.
  *
- * ТЕГ И ПОДСКАЗКА НЕРАЗДЕЛИМЫ, как у срочности рядом: «Повтор ×3» без периода — утверждение, к
- * которому нечего предъявить, а человек по нему решает, звать ли подрядчика на разговор. Подсказка
- * остаётся и на телефоне: второго места, где назвать окно, у бейджа карточки нет.
+ * THE TAG AND THE HINT ARE INSEPARABLE, like urgency next to it: «+2 по аппарату» without a period
+ * is a statement with nothing to argue against. The hint stays on the phone as well: the badge of
+ * the card has no second place to name the window.
  *
- * НИЧЕГО НЕ ЗАПУСКАЕТ (Р9): ни срочности, ни письма, ни эскалации — только показ. Решение принимает
- * человек, посмотрев по ссылке из карточки те самые предыдущие заявки.
+ * IT STARTS NOTHING: no urgency, no mail, no escalation — it only shows. The decision is the
+ * person's, after looking at the neighbours behind the link of the card.
  */
 export function RepeatTag({ repeat }: { repeat: ServiceRequestRepeatDto | undefined }) {
   if (!repeat || repeat.count <= 0) return null;
   return (
     <Tooltip title={serviceRepeatHint(repeat)}>
-      <Tag color="orange" icon={<RetweetOutlined />} style={{ marginInlineEnd: 0 }}>
-        Повтор ×{repeat.count}
+      <Tag color="orange" icon={<LinkOutlined />} style={{ marginInlineEnd: 0 }}>
+        {serviceRepeatTagLabel(repeat)}
       </Tag>
     </Tooltip>
   );

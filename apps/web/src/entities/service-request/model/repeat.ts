@@ -1,27 +1,32 @@
-import type { ServiceRequestRepeatDto } from '@technic/contracts';
+import {
+  SERVICE_REQUEST_REPEAT_WINDOW_DEFAULT_DAYS,
+  type ServiceRequestDto,
+  type ServiceRequestRepeatDto,
+} from '@technic/contracts';
 
 /**
- * Как признак повторного обращения называет себя словами (план
- * `docs/office-equipment-repeat-request-plan.md`, Р10).
+ * How the "other requests on the same unit" mark words itself (ADR 0259).
  *
- * ОБЩИЙ МОДУЛЬ, ПОТОМУ ЧТО ПРИЗНАК ПОКАЗЫВАЮТ ТРИ МЕСТА: тег у номера в списке, тот же тег в
- * бейджах карточки на телефоне и строка карточки заявки. Разойдись их подписи — одно и то же
- * число прочиталось бы как два разных факта, и первым делом разъехалось бы окно: «за 30 дней» в
- * подсказке против «недавно» в карточке.
+ * A SHARED MODULE, BECAUSE FOUR PLACES SHOW THE MARK: the tag at the number in the list, the same
+ * tag in the badges of the phone card, the line of the request card and the label of the list
+ * filter. Let their captions part, and one number would read as two facts — and the window would
+ * part first: "within 30 days" in the hint against "recently" in the card.
  *
- * ПЕРИОД НАЗЫВАЕТСЯ ВСЕГДА, и это не оформление (§12 плана). Метка отвечает не на «то же ли
- * сломалось», а на «по этому аппарату уже была закрытая заявка за столько-то дней»; окно приходит
- * в самом признаке (`windowDays`) ровно затем, чтобы человеку было чем метку оспорить. Слово
- * «недавно» на его месте делает признак неопровержимым, а значит бесполезным.
+ * THE WORDS ARE NEUTRAL ON PURPOSE. The mark answers "there are other requests on this unit around
+ * this date" and nothing more: not "a repeat" (it never compares what broke), not "closed" or
+ * "previous" (neighbours are counted in both directions and in any status except cancelled). The
+ * PERIOD IS ALWAYS NAMED: the window arrives in the mark itself (`windowDays`) so that a person has
+ * something to argue with; "recently" in its place would make the mark irrefutable, and so useless.
  */
 
 /**
- * Числительное с существительным по-русски: 1 заявка, 2–4 заявки, 5–20 заявок; 11–14 — всегда
- * последняя форма.
+ * A numeral with a noun in Russian: 1 заявка, 2–4 заявки, 5–20 заявок; 11–14 always take the last
+ * form.
  *
- * Своей копией, а не общим помощником: такие же четыре строки стоят в `statusAgeLabel` рядом и в
- * `calendarDaysLabel` у заявок на технику. Свести их в одну утилиту — отдельная работа на весь
- * портал, и делать её попутно, из подписи одного тега, значило бы трогать чужие экраны.
+ * A copy of its own rather than a shared helper: the same four lines stand in `statusAgeLabel` next
+ * door and in `calendarDaysLabel` of the equipment requests. Merging them into one utility is a
+ * separate job over the whole portal, and doing it in passing from the caption of one tag would
+ * mean touching other screens.
  */
 function plural(n: number, one: string, few: string, many: string): string {
   const tail = n % 100;
@@ -32,25 +37,45 @@ function plural(n: number, one: string, few: string, many: string): string {
   return `${n} ${many}`;
 }
 
-/** Окно словами: «30 дней», «1 день». */
+/** The window in words after "за": «30 дней», «1 день». */
 function daysLabel(days: number): string {
   return plural(days, 'день', 'дня', 'дней');
 }
 
-/**
- * Подсказка тега — «2 закрытые заявки по аппарату за 30 дней».
- *
- * Говорит ровно то, что посчитано (§12 плана): закрытые заявки ПО АППАРАТУ, а не «повторная
- * поломка». Совпадение считается по одной единице и одному виду работ, о том же ли отказе идёт
- * речь, признак не знает вовсе — и обещать этого подсказка не вправе.
- */
-export function serviceRepeatHint(repeat: ServiceRequestRepeatDto): string {
-  const requests = plural(repeat.count, 'закрытая заявка', 'закрытые заявки', 'закрытых заявок');
-  return `${requests} по аппарату за ${daysLabel(repeat.windowDays)}`;
+/** The window in words after "в пределах" (genitive): «30 дней», «1 дня», «21 дня». */
+function daysWithin(days: number): string {
+  return days % 10 === 1 && days % 100 !== 11 ? `${days} дня` : `${days} дней`;
 }
 
-/** То же число для строки карточки, где слово «закрытые» уже сказано подписью: «2 заявки за 30 дней». */
+/** The text of the tag: «+2 по аппарату». */
+export function serviceRepeatTagLabel(repeat: ServiceRequestRepeatDto): string {
+  return `+${repeat.count} по аппарату`;
+}
+
+/**
+ * The hint of the tag. It says exactly what was counted — other requests ON THE UNIT within the
+ * period — and nothing about what broke: whether it is the same failure the mark does not know, and
+ * the hint has no right to promise it.
+ */
+export function serviceRepeatHint(repeat: ServiceRequestRepeatDto): string {
+  return `По этому аппарату есть другие заявки в пределах ${daysWithin(repeat.windowDays)}`;
+}
+
+/** The same number for the line of the card, where the label already says "other": «2 в пределах 30 дней». */
 export function serviceRepeatSummary(repeat: ServiceRequestRepeatDto): string {
-  const requests = plural(repeat.count, 'заявка', 'заявки', 'заявок');
-  return `${requests} за ${daysLabel(repeat.windowDays)}`;
+  return `${repeat.count} в пределах ${daysWithin(repeat.windowDays)}`;
+}
+
+/**
+ * The label of the list filter: «Есть другие за 30 дней».
+ *
+ * The number is taken from the page itself — a row with the mark carries its `windowDays` — so the
+ * label does not lie when the server runs with another window; before any row arrives (or when
+ * none carries the mark) it falls back on the code default of contracts.
+ */
+export function serviceRepeatFilterLabel(rows: readonly ServiceRequestDto[]): string {
+  const windowDays =
+    rows.find((row) => row.repeat !== undefined)?.repeat?.windowDays ??
+    SERVICE_REQUEST_REPEAT_WINDOW_DEFAULT_DAYS;
+  return `Есть другие за ${daysLabel(windowDays)}`;
 }

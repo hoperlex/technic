@@ -1,50 +1,49 @@
 import { useEffect, useRef, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { Button, Space, Tag, Typography } from 'antd';
-import { RetweetOutlined } from '@ant-design/icons';
+import { LinkOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'react-router';
 import type { ServiceRequestDto } from '@technic/contracts';
 import { serviceRepeatSummary } from '@entities/service-request';
 import { formatDate, type BaseParams } from '@shared/lib';
-import { EntityLink, type ViewField } from '@shared/ui';
+import { EntityLink, ROW_NOTICE, type CardTone, type ViewField } from '@shared/ui';
 import { SERVICE_FILTER_FIELDS, type ServiceListFilters } from './serviceRequestFilters';
 
 /**
- * Ссылка «предыдущие» и режим списка, в который она ведёт (план
- * `docs/office-equipment-repeat-request-plan.md`, Р10).
+ * The neighbours link of the mark «+N по аппарату» and the list mode it leads to (ADR 0170 decision
+ * 11, ADR 0259; the identifiers keep their first names — `repeatFor` is on the wire for old bundles).
  *
- * СВОИМ МОДУЛЕМ, ПОТОМУ ЧТО ЭТО ОДНО РЕШЕНИЕ, РАЗЛОЖЕННОЕ НА ДВА ЭКРАНА: строка карточки обещает
- * «столько-то заявок за столько-то дней», а список обязан показать ровно их. Держись половины
- * порознь — в карточке и во вкладке, — и первое же расхождение («Повтор ×3», а в списке одна
- * строка) читалось бы как враньё портала, хотя виноват был бы оставшийся отбор.
+ * A MODULE OF ITS OWN, BECAUSE IT IS ONE DECISION SPREAD OVER TWO SCREENS: the line of the card
+ * promises "so many requests within so many days", and the list has to show exactly them. Keep the
+ * halves apart — in the card and in the tab — and the first divergence («+3», yet one row in the
+ * list) would read as the portal lying, while the leftover filter was to blame.
  *
- * РЕЖИМ, А НЕ ОТБОР, И РАЗНИЦА ЗДЕСЬ ГЛАВНАЯ. Сервер принимает `repeatFor` ТОЛЬКО в одиночестве:
- * рядом с любым фильтром он отвечает 422 (`serviceRequestListQuerySchema`). Собрать «похожий»
- * отбор портал не может и не пытается — окно у каждой строки своё, а совпадения считаются в
- * области смотрящего (Р8), и сложенный на клиенте `equipmentId + status` показал бы не то число,
- * которое человек только что видел в теге.
+ * A MODE, NOT A FILTER, AND THE DIFFERENCE IS THE MAIN THING HERE. The server accepts `repeatFor`
+ * ONLY ALONE: beside any filter it answers 422 (`serviceRequestListQuerySchema`). The portal cannot
+ * and does not try to assemble a "similar" filter — the window is per row, and the neighbours are
+ * counted in the viewer's scope, so a client-side `equipmentId + dates` would show a number other
+ * than the one the person just saw in the tag. The mode shows neighbours filed before AND after.
  */
 
 /**
- * Адрес списка «предыдущих» — тех самых заявок, которые посчитал тег.
+ * The address of the neighbours list — the very requests the tag counted.
  *
- * Здесь, а не в обёртке перехода: у тех есть ВТОРАЯ половина — право на цель.
- * У этого её нет вовсе. Признак приходит от сервера уже посчитанным в области самого читателя, и
- * ведёт ссылка в тот же список заявок, из которого на неё и смотрят; невидимую заявку сервер
- * закрывает общим 404, а не портал — молчанием ссылки.
+ * Here, not in a navigation wrapper: those have a SECOND half — the right to the target. This one
+ * has none. The mark arrives from the server already counted in the reader's own scope, and the
+ * link leads into the same request list it is looked at from; an invisible request is closed by the
+ * server's common 404, not by the portal falling silent.
  */
 export const serviceRepeatPath = (requestId: string): string =>
   `/office-equipment?tab=requests&repeatFor=${requestId}`;
 
 /**
- * Строка карточки «Повторное обращение» — наблюдение и вход в его проверку (Р10).
+ * The card line «Другие заявки по аппарату» — an observation and the way into checking it (ADR 0259).
  *
- * Строки нет ни при `count: 0`, ни при отсутствующем признаке: в первом случае повторов не нашли,
- * во втором — не считали вовсе (окно выключено, расходники, заявка без аппарата). Показать «0
- * заявок за 30 дней» значило бы поставить в карточку строку, которая есть у каждой второй заявки и
- * ни о чём не говорит.
+ * No line at `count: 0` and none when the mark is absent: in the first case nothing was found, in
+ * the second nothing was counted (the window is off, no unit, cancelled or archived). Showing
+ * "0 in 30 days" would put a line in the card that half of the requests have and that says nothing.
  *
- * Дата последнего совпадения — рядом, а не вместо числа: «последний раз чинили 12.08.2026»
- * отвечает на первый же вопрос, который задают, увидев метку.
+ * The date of the newest neighbour stands beside the number, not instead of it: "the last one was
+ * filed on 12.08.2026" answers the first question asked on seeing the mark.
  */
 export function serviceRepeatFields(request: ServiceRequestDto): ViewField[] {
   const repeat = request.repeat;
@@ -52,23 +51,23 @@ export function serviceRepeatFields(request: ServiceRequestDto): ViewField[] {
   return [
     {
       key: 'repeat',
-      label: 'Повторное обращение',
+      label: 'Другие заявки по аппарату',
       full: true,
       children: (
         <Space size={8} wrap>
           <span>{serviceRepeatSummary(repeat)}</span>
           {repeat.lastAt && (
             <Typography.Text type="secondary">
-              последняя — {formatDate(repeat.lastAt)}
+              последняя заведена {formatDate(repeat.lastAt)}
             </Typography.Text>
           )}
-          {/* Настоящей ссылкой, а не кнопкой: список предыдущих открывают и соседней вкладкой —
-              чтобы не терять карточку, из которой пришли. */}
+          {/* A real link, not a button: the list is also opened in a neighbouring tab, so as not to
+              lose the card the person came from. */}
           <EntityLink
             to={serviceRepeatPath(request.id)}
-            title="Показать предыдущие заявки по этому аппарату"
+            title="Показать другие заявки по этому аппарату в пределах окна"
           >
-            Показать предыдущие
+            Показать эти заявки
           </EntityLink>
         </Space>
       ),
@@ -77,13 +76,30 @@ export function serviceRepeatFields(request: ServiceRequestDto): ViewField[] {
 }
 
 /**
- * ОТБОР ГАСИТ РЕЖИМ, А НЕ СПОРИТ С НИМ, и решается это в ОДНОМ месте — здесь, на сборке запроса.
+ * The highlight of a request that has neighbours: the table row class and the phone card tone.
  *
- * Дверей к отбору у списка больше, чем панель фильтров: строка поиска «Что ищем?» остаётся на
- * месте и в режиме. Проверь портал сочетание где-нибудь ещё — состоянием
- * списка, эффектом, — и между нажатием и починкой умещался бы один рендер, то есть настоящий
- * запрос с отказом сервера (422) на каждую букву в поиске. Здесь же сочетание не доживает до
- * сети: режим уступает отбору молча, а человек получает то, что просил, — найденное.
+ * One predicate for both, because the two screens are one list: a row lit on a desktop and a card
+ * left plain on the phone would be two answers to one question. Lit exactly when the tag stands
+ * (`count > 0`); a request with no mark or with a zero is drawn as before.
+ */
+export function repeatRowClass(request: ServiceRequestDto): string | undefined {
+  return (request.repeat?.count ?? 0) > 0 ? ROW_NOTICE : undefined;
+}
+
+export function repeatCardTone(request: ServiceRequestDto): CardTone | undefined {
+  return (request.repeat?.count ?? 0) > 0 ? 'notice' : undefined;
+}
+
+/**
+ * A FILTER SWITCHES THE MODE OFF RATHER THAN ARGUE WITH IT, and it is decided in ONE place — here,
+ * where the query is assembled.
+ *
+ * The list has more doors to a filter than the filter panel: the «Что ищем?» search line (the bar
+ * above the list on the phone) stays in place in the mode as well. Were the combination checked
+ * anywhere else — by list state, by an effect — one render would fit between the press and the
+ * repair, that is, a real request refused by the server (422) on every letter typed into the
+ * search. Here the combination never reaches the network: the mode yields to the filter silently,
+ * and the person gets what he asked for — the found.
  */
 export function serviceRepeatQuery(
   query: BaseParams & ServiceListFilters,
@@ -91,35 +107,36 @@ export function serviceRepeatQuery(
   return query.repeatFor && repeatBusy(query) ? { ...query, repeatFor: undefined } : query;
 }
 
-/** Задан ли у списка хоть один отбор — то, с чем режим «предыдущие» не сочетается. */
+/** Whether the list has any filter at all — what the neighbours mode does not combine with. */
 function repeatBusy(params: BaseParams & ServiceListFilters): boolean {
   return !!params.search || SERVICE_FILTER_FIELDS.some((key) => params[key] !== undefined);
 }
 
 export interface ServiceRepeatMode {
-  /** Список показывает «предыдущие». Отбора у него в этом состоянии нет вовсе — его запрещает сервер. */
+  /** The list shows the neighbours. In this state it has no filter at all — the server forbids it. */
   active: boolean;
-  /** Чем список отобран и как из этого выйти. Стоит ВМЕСТО панели отборов и очередей-пресетов. */
+  /** What the list is selected by and how to leave it. Stands INSTEAD of the filter panel and presets. */
   banner: ReactNode;
 }
 
 /**
- * Режим «предыдущие» у списка заявок: включается адресом, гасится отбором и кнопкой.
+ * The neighbours mode of the request list: entered by the address, switched off by a filter and by
+ * the button.
  *
- * ПРЕЖНИЕ ОТБОРЫ СНИМАЮТСЯ ЦЕЛИКОМ, И ЭТО НЕ ВЕЖЛИВОСТЬ. Списки помнят набор между сеансами
- * (ADR 0139): человек, вчера отобравший «свою площадку» и «только срочные», сегодня перешёл бы по
- * ссылке и получил 422 — либо, если бы сервер отбор стерпел, список, не совпадающий с числом в
- * теге. Поэтому вход в режим — единственное обновление параметров, в котором разом снимаются все
- * `SERVICE_FILTER_FIELDS` и строка поиска.
+ * THE EARLIER FILTERS ARE REMOVED WHOLE, AND THAT IS NOT POLITENESS. Lists remember their filters
+ * between sessions (ADR 0139): a person who yesterday picked "my site" and "only urgent" would
+ * follow the link today and get a 422 — or, had the server tolerated the filter, a list that does
+ * not match the number in the tag. So entering the mode is the only parameter update that clears
+ * every `SERVICE_FILTER_FIELDS` and the search line at once.
  *
- * ЗАПОМНИТЬСЯ РЕЖИМУ НЕЧЕМ: `repeatFor` живёт в параметрах списка, но в `SERVICE_FILTER_FIELDS`
- * его нет — иначе утром человек открыл бы вкладку в списке вчерашних «предыдущих» и без единого
- * следа, откуда он взялся.
+ * THE MODE HAS NOTHING TO BE REMEMBERED BY: `repeatFor` lives in the list parameters but is not in
+ * `SERVICE_FILTER_FIELDS` — otherwise in the morning a person would open the tab in yesterday's
+ * list of neighbours with no trace of where it came from.
  *
- * ПАРАМЕТР АДРЕСА СНИМАЕТСЯ ПОСЛЕ ПРОЧТЕНИЯ, как соседний `?chat=1`: оставленный, он не дал бы
- * войти в режим по той же ссылке во второй раз — адрес не изменился бы, а значит и повода
- * перечитать его не появилось бы. Вкладку при этом никто не спрашивает: `repeatFor` адресован
- * ровно одному списку, в отличие от `?open=`, за который берутся все вкладки раздела сразу.
+ * THE ADDRESS PARAMETER IS REMOVED AFTER IT IS READ, like the neighbouring `?chat=1`: left in
+ * place, it would not let the same link enter the mode a second time — the address would not
+ * change, so there would be no reason to read it again. Nobody asks the tab: `repeatFor` is
+ * addressed to exactly one list, unlike `?open=`, which all the tabs of the section take at once.
  */
 export function useServiceRepeatMode({
   params,
@@ -128,14 +145,14 @@ export function useServiceRepeatMode({
 }: {
   params: BaseParams & ServiceListFilters;
   setParams: Dispatch<SetStateAction<BaseParams & ServiceListFilters>>;
-  /** Закрыть карточку, из которой пришли: ссылку нажимают внутри неё, а ведёт она в список под ней. */
+  /** Close the card the person came from: the link is pressed inside it, and leads into the list under it. */
   onEnter: () => void;
 }): ServiceRepeatMode {
   const [searchParams, setSearchParams] = useSearchParams();
   const requested = searchParams.get('repeatFor');
 
-  // Обработчик приходит новой функцией на каждый рендер страницы; в зависимостях эффекта он
-  // означал бы повторный вход в режим на каждую перерисовку списка.
+  // The handler arrives as a new function on every render of the page; as a dependency of the
+  // effect it would re-enter the mode on every repaint of the list.
   const onEnterRef = useRef(onEnter);
   onEnterRef.current = onEnter;
 
@@ -158,9 +175,9 @@ export function useServiceRepeatMode({
   }, [requested, setParams, setSearchParams]);
 
   /*
-   * Погасший отбором режим (`serviceRepeatQuery`) убирается и из состояния списка — иначе снятый
-   * человеком фильтр воскресил бы его сам собой, а плашка над таблицей всё это время обещала бы
-   * «предыдущие», которых в запросе уже нет.
+   * A mode switched off by a filter (`serviceRepeatQuery`) is removed from the list state too —
+   * otherwise a filter the person cleared would revive it on its own, while the banner above the
+   * table kept promising neighbours that are no longer in the query.
    */
   const busy = repeatBusy(params);
   useEffect(() => {
@@ -168,18 +185,18 @@ export function useServiceRepeatMode({
     setParams((prev) => ({ ...prev, repeatFor: undefined }));
   }, [params.repeatFor, busy, setParams]);
 
-  // Режим показан ровно тогда, когда он и применён к запросу: плашка над списком, отобранным не
-  // им, была бы вторым ответом на тот же вопрос — и тем, который врёт.
+  // The mode is shown exactly when it is applied to the query: a banner above a list selected by
+  // something else would be a second answer to the same question — and the one that lies.
   const active = !!params.repeatFor && !busy;
   const banner = active ? (
     <Space wrap>
-      <Tag color="orange" icon={<RetweetOutlined />} style={{ marginInlineEnd: 0 }}>
-        Предыдущие заявки по аппарату
+      <Tag color="orange" icon={<LinkOutlined />} style={{ marginInlineEnd: 0 }}>
+        Заявки по одному аппарату
       </Tag>
-      {/* Почему в этом списке нет ни отборов, ни очередей — сказано словами: список, у которого
-          пропала половина шапки, иначе читался бы как поломка. */}
+      {/* Why this list has neither filters nor queues is said in words: a list that lost half of its
+          header would otherwise read as broken. */}
       <Typography.Text type="secondary">
-        Показаны те же заявки, что посчитал признак повтора: отборы к ним не применяются.
+        Показаны заявки, которые посчитала метка «по аппарату»: отборы к ним не применяются.
       </Typography.Text>
       <Button size="small" onClick={() => setParams((prev) => ({ ...prev, repeatFor: undefined }))}>
         Показать все заявки
