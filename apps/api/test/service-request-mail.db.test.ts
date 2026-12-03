@@ -1294,6 +1294,46 @@ describe.skipIf(!DB_URL)('письма службе по заявке (жива�
   });
 
   /**
+   * A named in-house executor receives the INTERNAL body, and for the two events whose service
+   * letters answer to the author (`AUTHOR_REPLY_EVENTS`) the body's footer says «уйдёт заявителю».
+   * The header must say the same: the executor's Reply-To was the `repair` address, so the footer
+   * promised the requester and the reply went to the service mailbox (ADR 0258, O2).
+   */
+  it('отмена: свой исполнитель отвечает заявителю — заголовок совпадает с припиской тела', async () => {
+    const { request } = await createRequest(await ctx.newEquipment('cxl-own'), 'Не тянет бумагу');
+    ownRecipients.add(ctx.people.exec1.id);
+
+    const assigned = await inject(
+      'PUT',
+      `/api/v1/service-requests/${request.id}/executors`,
+      ctx.admin,
+      { userIds: [ctx.people.exec1.id], serviceCounterpartyId: null, version: request.version },
+    );
+    expect(assigned.statusCode, assigned.body).toBe(200);
+    const afterAssign = (assigned.json() as { request: ServiceRequestDto }).request;
+
+    const cancelled = await inject(
+      'PATCH',
+      `/api/v1/service-requests/${request.id}/status`,
+      ctx.admin,
+      { status: 'cancelled', reason: 'Аппарат списали', version: afterAssign.version },
+    );
+    expect(cancelled.statusCode, cancelled.body).toBe(200);
+
+    const letters = (await mailsOf(request.id)).filter(
+      (l) => l.kind === 'service_request_cancelled',
+    );
+    const toExecutor = letters.find((l) => l.to_email === ctx.people.exec1.email)!;
+    expect(toExecutor).toBeDefined();
+    expect(toExecutor.body_text).toContain('уйдёт заявителю');
+    expect(toExecutor.reply_to).toBe(ctx.customerEmail);
+    // The service mailbox is the same event's other internal addressee: it answers to the author
+    // too, so the two internal letters of one fact never disagree about where a reply goes.
+    const toService = letters.find((l) => l.to_email === SERVICE_MAILBOX)!;
+    expect(toService.reply_to).toBe(toExecutor.reply_to);
+  });
+
+  /**
    * Повтор письма службе запирается не только статусом, но и **составом исполнителей** (Р14,
    * `serviceMailRepeatable`). Пока «Новая» означала «ещё не назначена», на этот вопрос отвечал сам
    * статус: назначенная заявка стояла в «Назначена», и до этой ручки не доходила. После слияния

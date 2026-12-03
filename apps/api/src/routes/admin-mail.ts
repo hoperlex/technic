@@ -200,10 +200,9 @@ async function contentFor(
     }
     /**
      * Letters to the request author (ADR 0227): the requester body of a REAL request, with the
-     * Reply-To the author gets — the portal's general address (D4, E5). The point of this sample
-     * is checking From, Reply-To and the link before the pilot (the decision's administrator
-     * steps), and a sample left with the channel's own Reply-To would show the service mailbox,
-     * the opposite of the letter people get.
+     * Reply-To the author gets — the `repair` address (ADR 0258). The point of this sample is
+     * checking From, Reply-To and the link before the pilot (the decision's administrator steps),
+     * so the sample carries the same explicit Reply-To the real letter does.
      *
      * The status letter is rendered as «Отложена» with a sample reason whatever the sample's own
      * state: that wording carries the most (the reason line), and a sample in «Новая» would have
@@ -213,10 +212,10 @@ async function contentFor(
     case 'service_request_requester_status': {
       if (!opts.sampleRequestId) return null;
       const cfg = requesterMailConfig();
-      if (!cfg.replyTo) {
+      if (!cfg.channelEmail) {
         throw err.badRequest(
-          'Не задан общий адрес портала (MAIL_REPLY_TO или MAIL_FROM): письма заявителю не ' +
-            'уходят вовсе — обратный адрес им взять неоткуда',
+          'Канал службы ремонта (MAIL_ACCOUNT_REPAIR_*) не настроен: письма заявителю не уходят ' +
+            'вовсе — обратный адрес им взять неоткуда',
         );
       }
       const data = await db
@@ -236,7 +235,7 @@ async function contentFor(
             }
           : { toStatus: 'on_hold', comment: 'Ждём запчасть от поставщика' },
       );
-      return { ...letter, replyTo: cfg.replyTo };
+      return { ...letter, replyTo: cfg.channelEmail };
     }
     case 'verify_email':
       return { subject: VERIFY_SUBJECT, content: verifyEmailContent(FAKE_TOKEN) };

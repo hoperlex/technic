@@ -269,6 +269,10 @@ Regex остаётся страховкой, а не защитой.
 
 ### 8. Обратный адрес всех внешних тел и копий — ящик службы (Р7)
 
+_Changed on 2026-12-02 by [ADR 0258](0258-service-request-mail-replies.md): the last paragraph of
+this decision («ответ на письмо в обсуждение заявки не попадёт») stays true until the mail intake
+described there is switched on; the footers say only that a reply goes to the service._
+
 Правило ADR 0153 (решение 4) распространяется на весь цикл: с внешней организацией переписывается
 служба, а не заявитель. Ответ подрядчика обязан попадать тем, кто ведёт заявку.
 

@@ -63,6 +63,28 @@ function isPermanent(e: unknown): boolean {
   return typeof code === 'number' && code >= 500 && code < 600;
 }
 
+/**
+ * Headers of EVERY letter the portal sends: it is machine-generated, and a mailbox that answers
+ * automatically (out-of-office, a rule) must not answer it. Two headers because two families of
+ * responders look at different ones: RFC 3834 responders read `Auto-Submitted`, Exchange reads
+ * `X-Auto-Response-Suppress`.
+ *
+ * The Exchange value is `OOF, AutoReply` and NOT `All`: `All` also suppresses delivery and
+ * non-delivery reports, so a bounce for a mistyped contractor address would stop coming back to
+ * the sender, and the portal's only sign that a letter went nowhere would be gone. `OOF` and
+ * `AutoReply` are exactly the answers that must not be taken for a person's reply.
+ *
+ * Not cosmetic since letters can be answered by mail (ADR 0258): an automatic answer to a
+ * portal letter lands in the `repair` mailbox, and the mail intake would take it for a person's
+ * reply — or two mailboxes would answer each other's answers in a loop. The intake guards
+ * against automatic answers on its own side as well; this is the sender's half of that agreement,
+ * and it holds for every kind of letter, not only for request letters.
+ */
+export const AUTO_GENERATED_HEADERS = {
+  'Auto-Submitted': 'auto-generated',
+  'X-Auto-Response-Suppress': 'OOF, AutoReply',
+} as const;
+
 export function createMailTransport(
   cfg: MailTransportConfig,
   log: (msg: string, meta: Record<string, unknown>) => void,
@@ -112,6 +134,9 @@ export function createMailTransport(
           subject: mail.subject,
           text: mail.text,
           ...(mail.html ? { html: mail.html } : {}),
+          // A copy: nodemailer may write into the headers object it is given, and a shared
+          // constant must stay the same for the next letter.
+          headers: { ...AUTO_GENERATED_HEADERS },
         });
         return { providerId: info.messageId ?? '' };
       } catch (e) {

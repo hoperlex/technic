@@ -73,9 +73,9 @@ export const MAIL_TEST_KINDS = [
   'office_equipment_candidate_decided',
   /**
    * Letters to the request author (ADR 0227). Built from the same sample request and by the same
-   * builder as the real ones, with the same Reply-To (the portal's general address, D4): the
-   * administrator checks From, Reply-To and the link before the pilot, and a sample sent with the
-   * channel's own Reply-To would show the opposite of what the author gets.
+   * builder as the real ones, with the same Reply-To (the `repair` address, ADR 0258): the
+   * administrator checks From, Reply-To and the link before the pilot, so the sample must carry
+   * what the author gets.
    */
   'service_request_requester_comment',
   'service_request_requester_status',

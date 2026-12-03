@@ -143,33 +143,28 @@ const REQUESTER_STATUS_WORDING: Record<
 
 /**
  * What the process environment allows, read without the database (ADR 0159 decision 5): mail
- * on, the `repair` channel configured (the sender, D7), and a Reply-To to set.
+ * on and the `repair` channel configured — it is the sender (D7) and, since ADR 0258, also the
+ * Reply-To of every letter to the author.
  *
- * REPLY-TO IS SET EXPLICITLY AND IS NEVER EMPTY (D4, E5): the default channel's `MAIL_REPLY_TO`,
- * falling back to its `MAIL_FROM` address. Empty would not mean "the portal's address": the worker
- * transport lets the channel's own Reply-To win over an empty one, and for `repair` that is the
- * service mailbox — the opposite of D4, a reply landing with the service while the footer says
- * nobody reads it. A portal without either address therefore counts as a missing channel: the
- * letter is not sent rather than sent with the wrong Reply-To.
+ * REPLY-TO IS THE `repair` ADDRESS AND IS SET EXPLICITLY (ADR 0258, which changes D4 and E5 of
+ * ADR 0227): the author's reply must reach the people who work on the request, and the portal's
+ * general address (`MAIL_REPLY_TO`) is a mailbox nobody reads for request business. It is set on the
+ * letter instead of left empty because an empty value lets the worker put the channel's own
+ * Reply-To there, which an operator may point elsewhere; the service letters are explicit as well.
+ * A portal without the channel address therefore counts as a missing channel: the letter is not
+ * sent rather than sent without a place to answer.
  */
 export interface RequesterMailConfig {
   outcome: 'mail_disabled' | 'channel_missing' | null;
-  /** The `repair` channel address: the sender, and the Reply-To of copies (ADR 0159 decision 8). */
+  /** The `repair` channel address: the sender and the Reply-To of every letter of this planner. */
   channelEmail: string;
-  /** The portal's general address: the Reply-To of every letter to the author. */
-  replyTo: string;
 }
 
 export function requesterMailConfig(): RequesterMailConfig {
   const channel = config.mail.accounts[SERVICE_MAIL_ACCOUNT];
   const channelEmail = channel.configured ? addressOf(channel.from) : '';
-  const replyTo = config.mail.replyTo.trim() || addressOf(config.mail.from);
-  const outcome = !config.mail.enabled
-    ? 'mail_disabled'
-    : !channelEmail || !replyTo
-      ? 'channel_missing'
-      : null;
-  return { outcome, channelEmail, replyTo };
+  const outcome = !config.mail.enabled ? 'mail_disabled' : !channelEmail ? 'channel_missing' : null;
+  return { outcome, channelEmail };
 }
 
 /**
@@ -332,7 +327,7 @@ export async function queueRequesterMail(
     return finish(cfg.outcome);
   }
 
-  const author = await authorRecipient(tx, request.createdBy, cfg.replyTo);
+  const author = await authorRecipient(tx, request.createdBy, cfg.channelEmail);
   if (
     author &&
     params.serviceRecipients.some((r) => normalized(r.email) === normalized(author.email))
@@ -446,7 +441,8 @@ interface RenderedLetter {
  * service bodies, behind `SERVICE_MAIL_AUDIENCE_FIELDS.requester`: no money, no attachments count,
  * no document names, no "who filed it". What differs is the letter itself — the subject speaks to
  * the author («по вашей заявке»), the first line says what happened in his words, the link opens
- * the card (and the discussion for a message), and the footer says not to reply by mail (D4).
+ * the card (and the discussion for a message), and the footer says where a reply by mail goes
+ * (ADR 0258).
  */
 function buildRequesterLetter(
   event: RequesterMailEvent,

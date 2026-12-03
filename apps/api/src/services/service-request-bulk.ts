@@ -913,12 +913,13 @@ async function queueBulkDigest(
 
   const label = serviceRequestBulkOperationLabels[operation];
   /**
-   * Reply-To per audience (ADR 0227, E7). The request author's digest answers to the portal's
-   * general address (D4), set explicitly: left empty, the worker would put the `repair` channel's
-   * own Reply-To — the service mailbox — on a letter whose footer says nobody reads replies. The
-   * other audiences keep today's behaviour: empty, so the channel's Reply-To applies.
+   * Reply-To per audience (ADR 0227, E7; the address changed by ADR 0258). The request author's
+   * digest answers to the `repair` address, set explicitly like the author's single letters: the
+   * footer promises that a reply reaches the service, and an empty value would hand the choice to
+   * the channel's own Reply-To. The other audiences keep today's behaviour: empty, so the
+   * channel's Reply-To applies.
    */
-  const requesterReplyTo = requesterMailConfig().replyTo;
+  const requesterReplyTo = requesterMailConfig().channelEmail;
   for (const group of groups.values()) {
     const requester = group.audience === 'requester';
     /*

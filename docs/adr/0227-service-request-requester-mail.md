@@ -69,6 +69,11 @@ map in contracts, the two candidate events' labels fixed too).
 
 ## Decision
 
+_Changed on 2026-12-02 by [ADR 0258](0258-service-request-mail-replies.md): D4, E5 and the footer
+wording of E4 — a reply to a letter to the author goes to the `repair` address, and the footer says
+so. The sender (D7) is unchanged. The text below keeps the decision as it was taken: wherever it
+says the portal's general address, read the `repair` address._
+
 ### Owner decisions (survey 2026-10-07)
 
 | #   | Fork                 | Decision                                                                                                                                                                                                                                |
@@ -149,7 +154,9 @@ the message for a comment letter, the description, the link and the footer. The 
 never address this audience; their row is the copy's. A copy of a requester event gets the
 redacted copy body of ADR 0159 decision 7.
 
-**E5. Reply-To.** Set explicitly to the default channel's `MAIL_REPLY_TO` (the `replyTo` of the
+**E5. Reply-To.** _Changed on 2026-12-02 by [ADR 0258](0258-service-request-mail-replies.md): the
+address is the `repair` channel's, and `requesterMailConfig()` no longer reads `MAIL_REPLY_TO`._
+Set explicitly to the default channel's `MAIL_REPLY_TO` (the `replyTo` of the
 default account in the configuration), falling back to its `MAIL_FROM` address. Never empty: the
 worker transport lets the channel's own Reply-To win over an empty one, and for `repair` that is
 the service mailbox — the opposite of D4. _In code:_ `requesterMailConfig()`; a portal with
@@ -244,8 +251,9 @@ pilot; tell the service staff how to reach the requester.
   everybody; the line under «Кому» says before «Отправить» who gets a letter.
 - **Volume grows**: an active request can send its author several letters an hour; the cap (12 per
   hour, then one summary) bounds it, and the administrator's switch stops either flow at once.
-- **A reply by mail goes to the portal's general address**, which nobody reads for request
-  business; the footer says so, and a misconfigured `MAIL_REPLY_TO` sends replies somewhere
+- **A reply by mail goes to the portal's general address** (_changed by
+  [ADR 0258](0258-service-request-mail-replies.md): it goes to the `repair` mailbox_), which nobody
+  reads for request business; the footer says so, and a misconfigured `MAIL_REPLY_TO` sends replies somewhere
   unexpected — E5 never leaves it empty, and the guide asks to point it deliberately.
 - **Staff who file a request and work on it** get one letter per fact — the service one — not two.
 - **The `repair` From reaches internal mailboxes** now, not only contractors: deliverability is

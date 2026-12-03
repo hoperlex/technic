@@ -14,7 +14,7 @@ import type { db as AppDb } from '../src/db/client';
  * What is worth checking is not that a letter was composed, but WHEN, HOW MANY and TO WHOM: the
  * author is the only addressee (D1), his own act never mails him, a staff member who already gets
  * the service letter about the same fact gets no second one (E3), the two switches are independent
- * of the service ones (D5), and Reply-To is the portal's general address, never empty (D4, E5).
+ * of the service ones (D5), and Reply-To is the `repair` address, never empty (ADR 0258).
  *
  * Row 3 of the matrix (imported executor notes) lives in `service-chat-contracts.test.ts`: no
  * route writes an `import` message, and `chatMailTargets` gives that origin no target at all.
@@ -31,6 +31,8 @@ const PASSWORD = 'Test-Password-123';
 const SERVICE_MAILBOX = `repair-rq-${RUN}@example.invalid`;
 const PORTAL_FROM = `portal-rq-${RUN}@example.invalid`;
 const PORTAL_REPLY_TO = `noreply-rq-${RUN}@example.invalid`;
+/** The first sentence of the author's footer: it names the place a reply goes (ADR 0258). */
+const FOOTER_LINE = 'Ответ на это письмо уйдёт в службу оргтехники';
 const CONTRACTOR_MAILBOX = `contractor-rq-${RUN}@example.invalid`;
 const COPY_MAILBOX = `copy-rq-${RUN}@example.invalid`;
 const INTERNAL_TOKEN = `internal-rq-${RUN}`;
@@ -87,7 +89,8 @@ function prepareEnv(databaseUrl: string): void {
   process.env.INTERNAL_API_TOKEN = INTERNAL_TOKEN;
   process.env.MAIL_ENABLED = 'true';
   process.env.MAIL_TRANSPORT = 'log';
-  // The default channel's addresses: Reply-To of every letter to the author (D4, E5).
+  // The default channel's addresses are set on purpose: the author's letters must NOT take them
+  // as Reply-To any more (ADR 0258), and a test without them could not tell the two apart.
   process.env.MAIL_FROM = `Портал <${PORTAL_FROM}>`;
   process.env.MAIL_REPLY_TO = PORTAL_REPLY_TO;
   // The `repair` channel: the sender of module letters (D7) and the service mailbox.
@@ -408,34 +411,43 @@ describe.skipIf(!DB_URL)('письма заявителю (живая схема
     ).toHaveLength(2);
   });
 
-  it('9. канал repair, обратный адрес — общий адрес портала, ссылка открывает обсуждение', async () => {
+  it('9. канал repair, обратный адрес — ящик службы, а не общий адрес портала; ссылка открывает обсуждение', async () => {
     const request = await createRequest(ctx.author, 'r9');
     await say(request.id, ctx.admin, { sides: ['customer'] }, 'Пришлите фото дисплея');
     const [letter] = await requesterLetters(request.id, COMMENT);
     expect(letter).toBeDefined();
     expect(letter!.account).toBe('repair');
-    // Set explicitly and never empty: empty would let the channel's Reply-To — the service
-    // mailbox — win in the worker transport (E5).
-    expect(letter!.reply_to).toBe(PORTAL_REPLY_TO);
+    // Set explicitly: the service letters name the channel address as well, and an empty value
+    // would leave the choice to the worker transport (ADR 0258).
+    expect(letter!.reply_to).toBe(SERVICE_MAILBOX);
+    expect(letter!.reply_to).not.toBe(PORTAL_REPLY_TO);
     expect(letter!.subject).toBe(`${request.displayNumber} · Новое сообщение по вашей заявке`);
     expect(letter!.body_text).toContain('Пришлите фото дисплея');
     expect(letter!.body_text).toContain(`/office-equipment?tab=requests&open=${request.id}&chat=1`);
-    expect(letter!.body_text).toContain('Отвечать на это письмо не нужно');
+    expect(letter!.body_text).toContain(FOOTER_LINE);
+    // The old footer told the author that nobody reads a reply: false now (ADR 0258).
+    expect(letter!.body_text).not.toContain('никто не прочитает');
     expect(letter!.dedupe_key.split(':')[2]).toBe(ctx.author.id);
   });
 
-  it('9. без MAIL_REPLY_TO обратный адрес — адрес MAIL_FROM; без обоих письма нет', async () => {
+  it('9. обратный адрес письма заявителю не зависит от MAIL_REPLY_TO и MAIL_FROM; без канала repair письма нет', async () => {
     const { config } = await import('../src/config');
     const { requesterMailConfig } = await import('../src/services/service-request-requester-mail');
-    const was = { replyTo: config.mail.replyTo, from: config.mail.from };
+    const was = {
+      replyTo: config.mail.replyTo,
+      from: config.mail.from,
+      repair: { ...config.mail.accounts.repair },
+    };
     try {
       config.mail.replyTo = '';
-      expect(requesterMailConfig()).toMatchObject({ outcome: null, replyTo: PORTAL_FROM });
       config.mail.from = '';
-      expect(requesterMailConfig()).toMatchObject({ outcome: 'channel_missing', replyTo: '' });
+      expect(requesterMailConfig()).toEqual({ outcome: null, channelEmail: SERVICE_MAILBOX });
+      config.mail.accounts.repair.configured = false;
+      expect(requesterMailConfig()).toEqual({ outcome: 'channel_missing', channelEmail: '' });
     } finally {
       config.mail.replyTo = was.replyTo;
       config.mail.from = was.from;
+      Object.assign(config.mail.accounts.repair, was.repair);
     }
   });
 
@@ -523,7 +535,7 @@ describe.skipIf(!DB_URL)('письма заявителю (живая схема
       expect(letters, `${step}`).toHaveLength(i + 1);
       const last = letters.at(-1)!;
       expect(last.to_email).toBe(ctx.author.email);
-      expect(last.reply_to).toBe(PORTAL_REPLY_TO);
+      expect(last.reply_to).toBe(SERVICE_MAILBOX);
       expect(last.body_text).toContain(line);
     }
     // The second presentation of the work restarts the objection window: a later anchor.
@@ -718,14 +730,16 @@ describe.skipIf(!DB_URL)('письма заявителю (живая схема
       (l) => l.kind === 'service_request_activity_summary' && l.to_email === ctx.author.email,
     );
     expect(summaries).toHaveLength(1);
-    expect(summaries[0]!.reply_to).toBe(PORTAL_REPLY_TO);
-    // The author has a portal: the summary keeps the link (E6) and says not to reply by mail.
+    expect(summaries[0]!.reply_to).toBe(SERVICE_MAILBOX);
+    // The summary is a letter about one request: its number leads the subject (ADR 0258).
+    expect(summaries[0]!.subject.startsWith(`${request.displayNumber} — `)).toBe(true);
+    // The author has a portal: the summary keeps the link (E6) and says where a reply goes.
     expect(summaries[0]!.body_text).toContain(`office-equipment?tab=requests&open=${request.id}`);
-    expect(summaries[0]!.body_text).toContain('Отвечать на это письмо не нужно');
+    expect(summaries[0]!.body_text).toContain(FOOTER_LINE);
     expect(summaries[0]!.body_text).not.toContain('Второе сообщение');
   });
 
-  it('12. массовая отмена трёх заявок автора — одна сводка в три строки, ответ на адрес портала', async () => {
+  it('12. массовая отмена трёх заявок автора — одна сводка в три строки, ответ в ящик службы', async () => {
     const requests = [
       await createRequest(ctx.author, 'r12a'),
       await createRequest(ctx.author, 'r12b'),
@@ -754,11 +768,11 @@ describe.skipIf(!DB_URL)('письма заявителю (живая схема
          AND to_email = ${ctx.author.email}`);
     expect(digests.rows).toHaveLength(1);
     const digest = digests.rows[0]!;
-    expect(digest.reply_to).toBe(PORTAL_REPLY_TO);
+    expect(digest.reply_to).toBe(SERVICE_MAILBOX);
     for (const r of requests) {
       expect(digest.body_text).toContain(`${r.displayNumber} · Заявка отменена`);
     }
-    expect(digest.body_text).toContain('Отвечать на это письмо не нужно');
+    expect(digest.body_text).toContain(FOOTER_LINE);
   });
 
   it('13. повтор того же факта — одно письмо', async () => {

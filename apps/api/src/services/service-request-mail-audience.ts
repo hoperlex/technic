@@ -67,8 +67,8 @@ export type ServiceMailAudience =
   /**
    * The request author reading about his own request (ADR 0227, E4). A fifth audience and not
    * `internal`: the author is not the service, and his body follows the requester card projection
-   * (ADR 0160) — no money, no attachments count, no "who filed it" — with the portal's general
-   * Reply-To instead of the service mailbox (D4). Only the requester planner
+   * (ADR 0160) — no money, no attachments count, no "who filed it". Its Reply-To is the `repair`
+   * address (ADR 0258, which changed D4 of ADR 0227). Only the requester planner
    * (`service-request-requester-mail.ts`) produces recipients of this audience.
    */
   | 'requester';
@@ -473,7 +473,13 @@ export async function sideRecipients(
 
 /**
  * Свой сотрудник, назначенный поимённо: тело внутреннее (ему полезна ссылка в портал — учётка у
- * него есть), обратный адрес — ящик службы.
+ * него есть), обратный адрес — тот же, что у внутреннего тела события (`internalReplyTo`), а не
+ * безусловно ящик службы.
+ *
+ * Различие живёт в двух событиях: у `waiting_it` и `cancelled` приписка внутреннего тела говорит
+ * «ответ уйдёт заявителю», и заголовок обязан это подтверждать — иначе исполнитель, названный
+ * поимённо, читал бы одно, а отвечал другому адресату. У остальных событий `internalReplyTo` и есть
+ * ящик службы, так что для них ничего не меняется.
  */
 function namedRecipientOf(
   person: ExecuteCandidate,
@@ -482,7 +488,7 @@ function namedRecipientOf(
   return {
     key: person.id,
     email: person.email,
-    replyTo: ctx.channelEmail,
+    replyTo: ctx.internalReplyTo,
     audience: 'internal',
     source: 'internal_user',
     sortId: person.id,

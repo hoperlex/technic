@@ -458,8 +458,8 @@ export async function currentHour(tx: Tx): Promise<string> {
  *
  * The link follows the audience fields map (`portalLink`), not a check for `internal` (ADR 0227,
  * E6): the request author has a portal and keeps the link, an outside reader is told to call the
- * service instead. Reply-To is the recipient's own — for the author that is the portal's general
- * address (D4), so the summary must not fall back to the channel's service mailbox.
+ * service instead. Reply-To is the recipient's own — for the author that is the `repair` address
+ * (ADR 0258), the same as in the author's single letters, so the summary must carry it explicitly.
  */
 export async function queueActivitySummary(
   tx: Tx,
@@ -1341,12 +1341,16 @@ export const SERVICE_MAIL_AUDIENCE_FIELDS = {
 } satisfies Record<ServiceMailAudience, ServiceLetterFields>;
 
 /**
- * The footer of every letter to the request author (ADR 0227, D4 and E4). Reply-To is the portal's
- * general address, which nobody reads for request business: the footer says so in the letter
- * itself, because an author who replied by mail would otherwise believe the service read it.
+ * The footer of every letter to the request author (ADR 0227, E4; the reply address changed by
+ * ADR 0258). Reply-To of these letters is the `repair` address, so a reply reaches the
+ * office-equipment service — and the footer says exactly that and nothing more. It must not
+ * promise that the reply appears in the portal discussion: it does only when the mail intake
+ * (ADR 0258) is switched on and matches the letter, and the text has to be true on both sides of
+ * that switch, as an author who counted on the discussion would otherwise wait for an answer that
+ * nobody saw.
  */
 export const REQUESTER_LETTER_FOOTER =
-  'Отвечать на это письмо не нужно — его никто не прочитает. Ответить можно в обсуждении заявки ' +
+  'Ответ на это письмо уйдёт в службу оргтехники. Написать по заявке можно и в её обсуждении ' +
   'в портале.';
 
 /**
@@ -1523,21 +1527,30 @@ function buildServiceLetter(
       {
         kind: 'note' as const,
         /**
-         * Приписка обязана говорить правду про обратный адрес и доступ в портал — иначе внешний
-         * адресат получает неисполнимое указание. Отсюда пять веток (ADR 0153):
+         * The footer must tell the truth about the reply address and about portal access, or an
+         * outside reader gets an instruction he cannot follow (ADR 0153). Five branches:
          *
-         * 1. **Копия про адрес ответа не утверждает ничего.** У строки настройки свой режим —
-         *    `author`, `actor`, `fixed` или `portal`, — и любая фраза «ответ уйдёт туда-то» для неё
-         *    неверна у трёх режимов из четырёх. Раньше копия получала тело службы и обещала ответ
-         *    заявителю, а по письму о назначении — службу; куда уйдёт ответ на самом деле, знала
-         *    только настройка.
-         * 2. Своему исполнителю назначение предлагает открыть портал.
-         * 3. Внешнему подрядчику назначение предлагает подтвердить получение ответом на письмо.
-         * 4. Прежнему подрядчику прямо сообщается, что задание отозвано и выезд не требуется.
-         * 5. Подрядчику — ответ идёт в службу, и для отмены к этому добавлено главное: не выезжать.
-         *    Текст перечисляет события поимённо, а не пишет «отменена» на всякий подрядческий
-         *    случай: заведи мы этой аудитории третье событие — приписка соврала бы молча.
-         *    Своим у событий службы ответ по-прежнему идёт заявителю: у службы вопросы к нему.
+         * 1. A copy says the reply goes to the service: since ADR 0159 decision 8 its Reply-To is
+         *    the `repair` address whatever the settings row says, so the sentence is true for
+         *    every row (the old "a copy asserts nothing" held while the row chose the address).
+         * 2. An own executor is told to open the portal for an assignment.
+         * 3. An outside contractor is asked to confirm receipt by replying — the reply goes to the
+         *    service.
+         * 4. A previous contractor is told the job is withdrawn and no visit is needed.
+         * 5. A contractor otherwise: the reply goes to the service, and for a cancellation the
+         *    main point is added: do not drive out. The text names the events instead of writing
+         *    «cancelled» for every contractor case: a third event for this audience would make the
+         *    footer lie silently. The internal body, for EVERY internal addressee — the service
+         *    mailbox and the named own executors alike — says «заявителю» exactly for the two
+         *    events of `AUTHOR_REPLY_EVENTS` (`waiting_it`, `cancelled`): the service's questions
+         *    are for the author, and every internal Reply-To for those events is the author's
+         *    (`internalReplyTo`, also for named executors in `namedRecipientOf`).
+         *
+         * NONE OF THE BRANCHES PROMISES THAT A REPLY APPEARS IN THE PORTAL (ADR 0258). It lands in
+         * the `repair` mailbox (the author's own for the two author-reply events); whether the
+         * mail intake also turns it into a discussion message depends on that intake being
+         * switched on and on matching the letter. The footers have to stay true on both sides of
+         * the switch — a reply that "goes to the service" or "to the requester" does.
          */
         text:
           audience === 'copy'
