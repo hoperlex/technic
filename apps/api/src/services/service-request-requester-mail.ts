@@ -1,6 +1,7 @@
 import { and, eq, isNull, ne } from 'drizzle-orm';
 import {
   formatServiceRequestNumber,
+  isServiceRequestClosed,
   serviceRequestStatusLabels,
   type ModuleMailOutcome,
   type ServiceMailTargets,
@@ -22,7 +23,7 @@ import {
   putBulkMailItem,
   queueActivitySummary,
   renderServiceLetter,
-  REQUESTER_LETTER_FOOTER,
+  requesterLetterFooter,
   requestDetailLines,
   SERVICE_MAIL_ACCOUNT,
   SERVICE_MAIL_AUDIENCE_FIELDS,
@@ -525,7 +526,8 @@ function buildRequesterLetter(
             },
           ]
         : []),
-      { kind: 'note', text: REQUESTER_LETTER_FOOTER },
+      // The letter about the closing itself must not invite the author into a frozen discussion.
+      { kind: 'note', text: requesterLetterFooter(isServiceRequestClosed(status)) },
     ],
   };
   return { subject: `${number} · ${headline}`, content };

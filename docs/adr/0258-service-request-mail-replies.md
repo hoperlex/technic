@@ -104,8 +104,12 @@ the worker takes the channel's own Reply-To (`MAIL_ACCOUNT_REPAIR_REPLY_TO`) for
 which an operator may point elsewhere, and the footer below promises a place.
 
 **O2. The footers say where a reply goes and promise nothing more.** The author's footer
-(`REQUESTER_LETTER_FOOTER`, shared by the single letters, the summary and the digest) is now «Ответ
+(`requesterLetterFooter`, shared by the single letters, the summary and the digest) is now «Ответ
 на это письмо уйдёт в службу оргтехники. Написать по заявке можно и в её обсуждении в портале.»
+while the request is open. The second sentence is dropped from what is about a closed or cancelled
+request — the letters of the closing itself, the summary of such a request and the digest of a
+cancel or accept batch — because the discussion of a closed request is frozen and the invitation
+would be false.
 The service footers (copy, assignment, withdrawal, contractor, internal) already said «Ответ на это
 письмо уйдёт в службу оргтехники» and keep their text. The rule for every footer, now and for
 the texts the next sections add:

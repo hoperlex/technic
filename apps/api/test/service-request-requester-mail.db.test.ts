@@ -33,6 +33,12 @@ const PORTAL_FROM = `portal-rq-${RUN}@example.invalid`;
 const PORTAL_REPLY_TO = `noreply-rq-${RUN}@example.invalid`;
 /** The first sentence of the author's footer: it names the place a reply goes (ADR 0258). */
 const FOOTER_LINE = 'Ответ на это письмо уйдёт в службу оргтехники';
+/**
+ * The second sentence of the footer: an invitation into the portal discussion, true only while the
+ * request is open. A closed or cancelled request freezes the discussion, so the letters about that
+ * closing must not carry it.
+ */
+const FOOTER_CHAT_LINE = 'Написать по заявке можно и в её обсуждении в портале';
 const CONTRACTOR_MAILBOX = `contractor-rq-${RUN}@example.invalid`;
 const COPY_MAILBOX = `copy-rq-${RUN}@example.invalid`;
 const INTERNAL_TOKEN = `internal-rq-${RUN}`;
@@ -425,6 +431,7 @@ describe.skipIf(!DB_URL)('письма заявителю (живая схема
     expect(letter!.body_text).toContain('Пришлите фото дисплея');
     expect(letter!.body_text).toContain(`/office-equipment?tab=requests&open=${request.id}&chat=1`);
     expect(letter!.body_text).toContain(FOOTER_LINE);
+    expect(letter!.body_text).toContain(FOOTER_CHAT_LINE);
     // The old footer told the author that nobody reads a reply: false now (ADR 0258).
     expect(letter!.body_text).not.toContain('никто не прочитает');
     expect(letter!.dedupe_key.split(':')[2]).toBe(ctx.author.id);
@@ -537,6 +544,11 @@ describe.skipIf(!DB_URL)('письма заявителю (живая схема
       expect(last.to_email).toBe(ctx.author.email);
       expect(last.reply_to).toBe(SERVICE_MAILBOX);
       expect(last.body_text).toContain(line);
+      // Only the letter about the closing drops the invitation into the (now frozen) discussion.
+      expect(last.body_text, `${step} footer`).toContain(FOOTER_LINE);
+      expect(last.body_text.includes(FOOTER_CHAT_LINE), `${step} chat line`).toBe(
+        step !== 'accept',
+      );
     }
     // The second presentation of the work restarts the objection window: a later anchor.
     expect(entries).toHaveLength(2);
@@ -577,6 +589,8 @@ describe.skipIf(!DB_URL)('письма заявителю (живая схема
     const letters = await requesterLetters(request.id);
     expect(letters).toHaveLength(before + 1);
     expect(letters.at(-1)!.subject).toBe(`${request.displayNumber} · Заявка закрыта автоматически`);
+    expect(letters.at(-1)!.body_text).toContain(FOOTER_LINE);
+    expect(letters.at(-1)!.body_text).not.toContain(FOOTER_CHAT_LINE);
     // The service side stays silent on auto-close, as before (the decision's «Out of scope»).
     expect(
       (await lettersOf(request.id)).filter(
@@ -592,6 +606,8 @@ describe.skipIf(!DB_URL)('письма заявителю (живая схема
     expect(letters).toHaveLength(1);
     expect(letters[0]!.subject).toBe(`${request.displayNumber} · Заявка отменена`);
     expect(letters[0]!.body_text).toContain('Заявка отменена. Причина: Аппарат списали');
+    expect(letters[0]!.body_text).toContain(FOOTER_LINE);
+    expect(letters[0]!.body_text).not.toContain(FOOTER_CHAT_LINE);
 
     await patch(request.id, 'status', { status: 'new' });
     expect(await requesterLetters(request.id)).toHaveLength(1);
@@ -736,6 +752,7 @@ describe.skipIf(!DB_URL)('письма заявителю (живая схема
     // The author has a portal: the summary keeps the link (E6) and says where a reply goes.
     expect(summaries[0]!.body_text).toContain(`office-equipment?tab=requests&open=${request.id}`);
     expect(summaries[0]!.body_text).toContain(FOOTER_LINE);
+    expect(summaries[0]!.body_text).toContain(FOOTER_CHAT_LINE);
     expect(summaries[0]!.body_text).not.toContain('Второе сообщение');
   });
 
@@ -773,6 +790,8 @@ describe.skipIf(!DB_URL)('письма заявителю (живая схема
       expect(digest.body_text).toContain(`${r.displayNumber} · Заявка отменена`);
     }
     expect(digest.body_text).toContain(FOOTER_LINE);
+    // The batch cancelled the requests: their discussion is frozen.
+    expect(digest.body_text).not.toContain(FOOTER_CHAT_LINE);
   });
 
   it('13. повтор того же факта — одно письмо', async () => {

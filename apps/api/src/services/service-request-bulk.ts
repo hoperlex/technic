@@ -28,7 +28,7 @@ import { logger } from '../logger';
 import { pgErrorOf } from '../lib/pg-error';
 import { queueMail } from './mail';
 import {
-  REQUESTER_LETTER_FOOTER,
+  requesterLetterFooter,
   SERVICE_MAIL_ACCOUNT,
   type ServiceMailBulkSink,
 } from './service-request-mail';
@@ -920,6 +920,9 @@ async function queueBulkDigest(
    * channel's Reply-To applies.
    */
   const requesterReplyTo = requesterMailConfig().channelEmail;
+  // The author's footer invites him into the discussion of a request, and the two operations that
+  // close a request (cancel, accept) freeze that discussion: a digest about them must not.
+  const closesRequests = operation === 'cancel' || operation === 'accept';
   for (const group of groups.values()) {
     const requester = group.audience === 'requester';
     /*
@@ -946,7 +949,9 @@ async function queueBulkDigest(
         blocks: [
           { kind: 'lines', lines: [`Действие: ${label}`, `Выполнил: ${actorName}`] },
           { kind: 'list', items: group.lines },
-          ...(requester ? [{ kind: 'note' as const, text: REQUESTER_LETTER_FOOTER }] : []),
+          ...(requester
+            ? [{ kind: 'note' as const, text: requesterLetterFooter(closesRequests) }]
+            : []),
         ],
       },
     });

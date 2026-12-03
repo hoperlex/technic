@@ -3,6 +3,7 @@ import { eq, sql } from 'drizzle-orm';
 import {
   DEFAULT_MAIL_ACCOUNT,
   formatServiceRequestNumber,
+  isServiceRequestClosed,
   moduleMailEventLabels,
   officeEquipmentPlaceWords,
   SERVICE_REQUEST_NO_EQUIPMENT,
@@ -508,7 +509,14 @@ export async function queueActivitySummary(
               text: 'Чтобы узнать подробности, свяжитесь со службой оргтехники.',
             },
           ]),
-      ...(requester ? [{ kind: 'note' as const, text: REQUESTER_LETTER_FOOTER }] : []),
+      ...(requester
+        ? [
+            {
+              kind: 'note' as const,
+              text: requesterLetterFooter(isServiceRequestClosed(params.data.status)),
+            },
+          ]
+        : []),
     ],
   };
   const rendered = renderMail(content);
@@ -1346,15 +1354,24 @@ export const SERVICE_MAIL_AUDIENCE_FIELDS = {
 /**
  * The footer of every letter to the request author (ADR 0227, E4; the reply address changed by
  * ADR 0258). Reply-To of these letters is the `repair` address, so a reply reaches the
- * office-equipment service — and the footer says exactly that and nothing more. It must not
- * promise that the reply appears in the portal discussion: it does only when the mail intake
+ * office-equipment service — and the first sentence says exactly that and nothing more. It must
+ * not promise that the reply appears in the portal discussion: it does only when the mail intake
  * (ADR 0258) is switched on and matches the letter, and the text has to be true on both sides of
  * that switch, as an author who counted on the discussion would otherwise wait for an answer that
  * nobody saw.
+ *
+ * The second sentence invites the author to write in the portal discussion, which is true only
+ * while the request is open: a closed («Закрыта») or cancelled request freezes the discussion
+ * (`canWriteChat`), so the letters about that very closing carry the first sentence alone. Both
+ * texts are built here from the same two pieces; a caller says whether the discussion is frozen
+ * and never repeats a sentence.
  */
-export const REQUESTER_LETTER_FOOTER =
-  'Ответ на это письмо уйдёт в службу оргтехники. Написать по заявке можно и в её обсуждении ' +
-  'в портале.';
+const REQUESTER_REPLY_FOOTER = 'Ответ на это письмо уйдёт в службу оргтехники.';
+export function requesterLetterFooter(discussionFrozen: boolean): string {
+  return discussionFrozen
+    ? REQUESTER_REPLY_FOOTER
+    : `${REQUESTER_REPLY_FOOTER} Написать по заявке можно и в её обсуждении в портале.`;
+}
 
 /**
  * The request's own lines shared by every body: the unit, where it stands, the department, the
