@@ -1,6 +1,6 @@
 # ADR 0259. Highlight of requests on one unit within 30 days — a symmetric rule, on by default
 
-- Статус: Реализовано (02.12.2026), выпуск вместе с блоком второй волны; не выкачено
+- Статус: Реализовано (03.12.2026), release 0.1.149.0259; not deployed
 - Домены: оргтехника
 - Изменяет: [ADR 0170](0170-service-request-repeat.md) — decisions 1 (the rule), 3 (the date of the
   window), 6 and 7 (the zero default and the wait for a measurement), 9 (repair only), 10 (the

@@ -1,10 +1,6 @@
 # ADR 0258. Replies by mail to office equipment request letters
 
-- Статус: Принято (02.12.2026). The first section (outgoing letters, stream 2А-2), the second
-  (the intake of incoming letters, stream 2А-1) and the third (the list of unmatched letters,
-  stream 2А-3) are implemented; the intake ships switched OFF (no mailbox access at the customer
-  yet) and is enabled by the owner later, and the list's tab does not exist until the intake has
-  left a trace (L2); not deployed
+- Статус: Реализовано (03.12.2026), release 0.1.149.0259; not deployed
 - Домены: оргтехника, почта
 - Изменяет: [ADR 0227](0227-service-request-requester-mail.md) — D4 and E5 (a requester letter is
   answered at the `repair` address, no longer at the portal's general one) and the footer wording
@@ -14,7 +10,7 @@
   first section never promise either); [ADR 0141](0141-service-request-chat.md) — «a message is
   written in the portal»: a message may also arrive by mail (origin `mail`, with the sender's
   address and, for a company's shared mailbox, no author); [ADR 0160](0160-service-request-audiences.md)
-  — the audience of a message's files (already cut by [ADR 0254](0254-service-request-chat-attachments.md))
+  — the audience of a message's files (already cut by the attachments decision named in «Связано»)
   is joined by the sender's address, which every reader of the discussion sees, the requester
   included
 - Связано: [ADR 0153](0153-service-request-contractor-mail.md) (the `repair` channel, the company's
@@ -61,6 +57,11 @@
   [service-reply-mail-review](../../apps/web/src/features/service-reply-mail-review), tests
   [service-reply-mail-letters.db.test.ts](../../apps/api/test/service-reply-mail-letters.db.test.ts),
   [service-reply-mail-letters.test.tsx](../../apps/web/test/service-reply-mail-letters.test.tsx)
+
+**Sections.** The first section (outgoing letters, stream 2А-2), the second (the intake of incoming
+letters, stream 2А-1) and the third (the list of unmatched letters, stream 2А-3) are all implemented.
+The intake ships switched OFF (no mailbox access at the customer yet) and is enabled by the owner
+later; the list's tab does not exist until the intake has left a trace (L2).
 
 ## Context
 
