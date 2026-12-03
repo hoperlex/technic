@@ -495,9 +495,9 @@ the customer's server is not the portal's to configure.
 Of the intake (stream 2А-1):
 
 - **Switched off at the release, and the portal does not depend on it.** Until the owner enables it
-  the answers are read in `repair@` as before, and a document that came by mail is attached by
-  «Ведение» through «Документы» or a chat attachment (ADR 0254). The footers of the first section
-  are true in both worlds.
+  the answers are read in `repair@` as before, and a document that came by mail is filed by
+  «Ведение» into «Документы» (ADR 0257, decision 6); it is never posted to the chat, where the
+  requester would see it. The footers of the first section are true in both worlds.
 - **Staff's answers from the shared mailbox do not enter the discussion** (I5). It is said in the
   runbook, and it is the price of closing the forgery of the service's own voice.
 - **An unfiltered rule fills the list.** Every letter that reaches `repair@` and is copied is a row,
