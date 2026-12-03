@@ -169,10 +169,11 @@ const FULL: ServiceRequestDto = {
     sourceRequestNum: 9,
   },
   /*
-   * Признак повторного обращения (план `docs/office-equipment-repeat-request-plan.md`). В образце
-   * он заполнен, как и всё остальное: карта аудиторий объявляет его `all` — считается он в области
-   * САМОГО читателя, и вычитать из него нечего, — а образец обязан доказывать это непустым
-   * значением, иначе «поле не режется» и «поля не было» читались бы одинаково.
+   * The neighbours mark, drawn as «+N по аппарату» (ADR 0259, which replaced the repeat rule of
+   * ADR 0170; the field keeps the name `repeat`). It is filled in the sample like everything else:
+   * the audience map declares it `all` because it is counted in the scope of the READER himself,
+   * so there is nothing to cut from it, and the sample must prove that with a non-empty value —
+   * otherwise «the field is not cut» and «there was no field» would read the same.
    */
   repeat: { count: 2, windowDays: 30, lastAt: '2026-08-12T09:00:00.000Z' },
   /*

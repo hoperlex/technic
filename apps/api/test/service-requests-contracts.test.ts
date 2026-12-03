@@ -849,7 +849,7 @@ describe('список заявок', () => {
     expect(parse('new,закрыта').success).toBe(false);
   });
 
-  it('режим «предыдущие» не сочетается и с набором статусов', () => {
+  it('режим соседних заявок не сочетается и с набором статусов', () => {
     const id = '00000000-0000-4000-8000-000000000001';
     expect(
       serviceRequestListQuerySchema.safeParse({ repeatFor: id, status: 'new,in_work' }).success,
@@ -857,13 +857,13 @@ describe('список заявок', () => {
   });
 
   /**
-   * Ссылка «предыдущие» обещает ровно то число заявок, которое человек видит в теге повтора. Оттого
-   * она и не сочетается с отбором: список помнит фильтры между сеансами (ADR 0139), и оставшийся с
-   * прошлого раза статус превратил бы «Повтор ×3» в одну строку — без единого признака, что виноват
-   * не счёт, а отбор. Проверяется отказом, потому что молчаливое игнорирование фильтра выглядело бы
-   * ровно так же, как его применение.
+   * The neighbours link promises exactly the number of requests a person reads in the «+N по
+   * аппарату» tag (ADR 0259). That is why it does not combine with a filter: the list remembers its
+   * filters between sessions (ADR 0139), and a status left from last time would turn «+3 по
+   * аппарату» into one row, with no sign that the filter, not the count, is to blame. It is
+   * checked by refusal, because silently ignoring the filter would look exactly like applying it.
    */
-  it('режим «предыдущие» идёт один: с ним можно листать и сортировать, но не отбирать', () => {
+  it('режим соседних заявок идёт один: с ним можно листать и сортировать, но не отбирать', () => {
     const id = '00000000-0000-4000-8000-000000000001';
     const alone = serviceRequestListQuerySchema.parse({ repeatFor: id });
     expect(alone.repeatFor).toBe(id);
@@ -894,7 +894,7 @@ describe('список заявок', () => {
         `отбор ${Object.keys(busy)[0]} рядом с repeatFor`,
       ).toBe(false);
     }
-    // Сам по себе отбор «только повторные» законен — запрещено именно сочетание с режимом.
+    // The «Есть другие за 30 дней» filter alone is legal: only its combination with the mode is not.
     expect(serviceRequestListQuerySchema.parse({ repeat: 'true' }).repeat).toBe(true);
     expect(serviceRequestListQuerySchema.safeParse({ repeatFor: 'СО-14' }).success).toBe(false);
   });
