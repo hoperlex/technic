@@ -1,7 +1,6 @@
 # ADR 0252. Office-equipment request list: free-text search, several statuses, a derived «Назначена»
 
-- Статус: Принято (02.12.2026). Implemented on branch `orgtech-1a` of the first wave of customer
-  remarks; the release entry belongs to the wave's integration
+- Статус: Реализовано (03.12.2026), release 0.1.148.0257; not deployed
 - Домены: оргтехника
 - Изменяет: [ADR 0145](0145-office-equipment-cycle-simplification.md) — the display of `assigned`:
   the word «Назначена» is no longer only the history's word for a dead stored status, it is also what

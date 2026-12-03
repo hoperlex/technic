@@ -1,8 +1,6 @@
 # ADR 0255. The bell of the discussions («Колокольчик обсуждений»)
 
-- Статус: Принято (02.12.2026). Implemented on branch `orgtech-1g` of the first wave of customer
-  remarks, on top of the accepted streams 1А and 1В; the release entry belongs to the wave's
-  integration
+- Статус: Реализовано (03.12.2026), release 0.1.148.0257; not deployed
 - Домены: оргтехника
 - Изменяет: [ADR 0141](0141-service-request-chat.md) — the refresh of the unread counter (decision 5
   and the «Цена и границы» item on the counter): the number was refreshed only by a mount, a return

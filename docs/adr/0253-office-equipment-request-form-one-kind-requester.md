@@ -1,7 +1,6 @@
 # ADR 0253. Office-equipment request form: one kind, the requester, objects without the code
 
-- Статус: Принято (02.12.2026). Implemented on branch `orgtech-1b` of the first wave of customer
-  remarks; the release entry belongs to the wave's integration
+- Статус: Реализовано (03.12.2026), release 0.1.148.0257; not deployed
 - Домены: оргтехника
 - Изменяет: [ADR 0133](0133-service-request-unified-cycle.md) — the choice of the request kind in the
   form: «Чем помочь» (repair or consumables) leaves the form, a new request is always a repair

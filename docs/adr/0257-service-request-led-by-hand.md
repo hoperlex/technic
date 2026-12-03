@@ -1,8 +1,6 @@
 # ADR 0257. Leading an office-equipment request by hand: «Решена» from open statuses, no estimates, no closing documents («Ведение заявки оргтехники вручную: «Решена» из открытых статусов, без смет и закрывающих документов»)
 
-- Статус: Принято (02.12.2026). Sections 1 (the corridor and «Решена»), 2 (the gates) and 3 (the
-  portal) are implemented on branches `orgtech-1e1`, `orgtech-1e2` and `orgtech-1e3` of the first
-  wave of customer remarks. The release entry belongs to the wave's integration
+- Статус: Реализовано (03.12.2026), release 0.1.148.0257; not deployed
 - Домены: оргтехника, доступ
 - Изменяет: [ADR 0145](0145-office-equipment-cycle-simplification.md) — decision 4, the executor's
   arc «Принять в работу»: «Ведение» now makes it too, for an assigned request (decision 6 below);

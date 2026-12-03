@@ -1,8 +1,6 @@
 # ADR 0256. The IT profile of office equipment: only its own requests, no distribution («Профиль ИТ оргтехники: только назначенные заявки, без распределения»)
 
-- Статус: Принято (02.12.2026) — owner decision of the survey on the customer remarks of 02.12.2026
-  (row «Executor visibility»); implemented in the first wave of those remarks, stream 1Д. The release
-  entry belongs to the wave's integration
+- Статус: Реализовано (03.12.2026), release 0.1.148.0257; not deployed
 - Домены: оргтехника, доступ, схема-и-выкат
 - Изменяет: [ADR 0179](0179-service-request-free-estimate-and-executor-scope.md) — decision 3 (the
   third branch of the executor scope loses the removed-from term), decision 4 (the «two scopes» are
