@@ -231,7 +231,9 @@ export async function buildApp(options: BuildAppOptions = {}) {
   await app.register(deviceMailReviewRoutes, { prefix: '/api/v1/device-mail' });
   // The list of unmatched reply letters (ADR 0258): its own prefix, because a letter has no request
   // yet. The door is the module's read right plus `canHandleUnmatchedServiceMail` in the handler.
-  await app.register(serviceReplyMailLetterRoutes, { prefix: '/api/v1/service-reply-mail/letters' });
+  await app.register(serviceReplyMailLetterRoutes, {
+    prefix: '/api/v1/service-reply-mail/letters',
+  });
   // Реестр ключей опознания — тот же префикс и то же право, другой предмет: не письма, а привязки.
   await app.register(deviceMailIdentityRoutes, { prefix: '/api/v1/device-mail' });
   // Правила разбора: чем именно вынимать ключ и показание из письма.
