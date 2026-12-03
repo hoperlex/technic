@@ -89,13 +89,15 @@ export function serviceStatusChoices(
     const action = item.transitionLabel ?? item.label.toLowerCase();
     choices.push({
       ...item,
-      label: `«${serviceRequestStatusLabels[
-        serviceRequestDisplayStatusOf({
-          status: to,
-          service: request.service,
-          executors: request.executors,
-        })
-      ]}» · ${action}`,
+      label: `«${
+        serviceRequestStatusLabels[
+          serviceRequestDisplayStatusOf({
+            status: to,
+            service: request.service,
+            executors: request.executors,
+          })
+        ]
+      }» · ${action}`,
     });
   }
   return choices;

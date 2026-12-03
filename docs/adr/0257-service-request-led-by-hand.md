@@ -414,10 +414,10 @@ The contractor does not work in the portal, so the next step of his request is n
 axis of the queue is no longer «the estimate is pending» (`estimatePending`) but «a contractor is on
 the request» (`byContractor`, `service_counterparty_id IS NOT NULL`, mixed assignments included):
 
-| status | own executor | contractor |
-| --- | --- | --- |
+| status          | own executor                                | contractor                                                  |
+| --------------- | ------------------------------------------- | ----------------------------------------------------------- |
 | `new`, assigned | waits for the executor («Ждёт исполнителя») | waits for the operator, whose step reads «принять в работу» |
-| `in_work` | waits for the executor | waits for the operator |
+| `in_work`       | waits for the executor                      | waits for the operator                                      |
 
 The side `approval` is no longer returned for a live status (it answers only the dead
 `estimate_review`, on history rows), and the step label «Вам: решить заявку» is what the operator reads

@@ -91,12 +91,12 @@ consumables request still open on the unit is one the person should know about.
 The create body used to carry the customer explicitly: a department id, or `null` for "from a site",
 plus the site for a request without a unit. Without the field, the portal sends:
 
-| Case | Body |
-| --- | --- |
-| Unit or reported device, author has one department or none | no `customerDepartmentId` — the server hint applies (owner department, then the author's sole one) |
-| Unit or reported device, author has several departments | `customerDepartmentId` = the department named in «Откуда обращаетесь» (the server refuses to choose between several) |
-| No unit, department-axis author | `customerDepartmentId` = the sole department, or the one named in «Откуда обращаетесь»; no `objectId` (the server refuses it) |
-| No unit, anyone else (object axis, module-wide scope) | `objectId` = the field «Объект»; **no** department (the schema allows exactly one customer) |
+| Case                                                       | Body                                                                                                                          |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Unit or reported device, author has one department or none | no `customerDepartmentId` — the server hint applies (owner department, then the author's sole one)                            |
+| Unit or reported device, author has several departments    | `customerDepartmentId` = the department named in «Откуда обращаетесь» (the server refuses to choose between several)          |
+| No unit, department-axis author                            | `customerDepartmentId` = the sole department, or the one named in «Откуда обращаетесь»; no `objectId` (the server refuses it) |
+| No unit, anyone else (object axis, module-wide scope)      | `objectId` = the field «Объект»; **no** department (the schema allows exactly one customer)                                   |
 
 The key point is that the department is **absent**, never `null`: `null` means "from a site, do not
 apply the hint" and would make a department role fail the server's own check. «Откуда обращаетесь»
