@@ -37,10 +37,7 @@ import {
 /** Windows that open nothing: the item list does not depend on what the windows are. */
 const MODALS: ServiceRequestModals = {
   assign: () => {},
-  estimate: () => {},
-  approval: () => {},
-  disputeResolution: () => {},
-  consumables: () => {},
+  resolve: () => {},
   complete: () => {},
   issue: () => {},
   accept: () => {},
@@ -55,9 +52,7 @@ const MODALS: ServiceRequestModals = {
   node: null,
 };
 
-const RUN = { start: () => {}, approve: () => {}, rollbackStart: () => {} };
-
-const DOCUMENT_FEATURES = ['service_estimate_document_mode', 'service_estimate_exemption'] as const;
+const RUN = { start: () => {}, rollbackStart: () => {} };
 
 function itemsFor(request: ServiceRequestDto, user: AuthUser) {
   return serviceRequestMenuItems(request, {
@@ -72,7 +67,11 @@ function keysFor(request: ServiceRequestDto, user: AuthUser): string[] {
   return itemsFor(request, user).map((item) => item.key);
 }
 
-/** Every estimate action of the set: the money step, the three decisions and the dispute. */
+/**
+ * Every estimate action the set once had: the money step, the three decisions and the dispute. The
+ * estimate circle is retired (ADR 0257), so NO profile is offered any of them — the keys stay here
+ * as the list the guard asks about.
+ */
 const ESTIMATE_KEYS = [
   'estimate',
   'approve',
@@ -86,9 +85,9 @@ const IT = OFFICE_EQUIPMENT_PROFILE_REGISTRY.it.label;
 const SERVICE = OFFICE_EQUIPMENT_PROFILE_REGISTRY.service.label;
 
 /** The own system administrator (`it` profile), named on the request as `user-9`. */
-const itAdmin = serviceInHouseExecutor({ features: [...DOCUMENT_FEATURES] });
+const itAdmin = serviceInHouseExecutor();
 /** The service centre's operator (`service` profile), the request assigned to his company. */
-const contractor = serviceExecutor({ features: [...DOCUMENT_FEATURES] });
+const contractor = serviceExecutor();
 
 const NAMED_ONLY = {
   executors: [
@@ -99,7 +98,7 @@ const NAMED_ONLY = {
 
 const WORKING: ServiceRequestStatus[] = ['new', 'in_work', 'on_hold', 'done', 'accepted'];
 
-describe(`${IT}: на внутренней заявке нет ни одного пункта объёма работ`, () => {
+describe(`${IT}: на внутренней заявке нет ни одного пункта объёма работ (ADR 0257)`, () => {
   it.each(WORKING)('статус «%s», в том числе с историческим предъявлением', (status) => {
     for (const request of [
       serviceRequest({ status, ...NAMED_ONLY }),
@@ -112,7 +111,7 @@ describe(`${IT}: на внутренней заявке нет ни одного
   });
 });
 
-describe(`${IT} на смешанном назначении: объём работ — подрядчика (Р6)`, () => {
+describe(`${IT} на смешанном назначении: объёма работ нет ни у кого (ADR 0257)`, () => {
   it('ни предъявления, ни возврата в правку, ни подшивки вида «Объём работ»', () => {
     const inWork = assignedServiceRequest({ status: 'in_work' });
     const pending = estimatePendingServiceRequest({
@@ -138,13 +137,14 @@ describe(`${IT} на смешанном назначении: объём раб�
   });
 });
 
-describe(`${SERVICE} по ремонту: объём работ и закрытие есть, распоряжения заявкой нет`, () => {
-  it('«В работе»: денежный шаг и закрытие работ; ни отмены, ни срочности, ни перемещения', () => {
+describe(`${SERVICE} по ремонту: закрытие есть, объёма работ и распоряжения заявкой нет`, () => {
+  it('«В работе»: закрытие работ; ни денежного шага, ни отмены, ни срочности, ни перемещения', () => {
     const request = assignedServiceRequest({ status: 'in_work' });
     const keys = keysFor(request, contractor);
-    expect(keys).toContain('estimate');
     expect(keys).toContain('complete');
-    for (const key of ['cancel', 'urgency', 'move-equipment']) expect(keys).not.toContain(key);
+    for (const key of [...ESTIMATE_KEYS, 'cancel', 'urgency', 'move-equipment']) {
+      expect(keys, key).not.toContain(key);
+    }
     expect(
       attachableServiceFileKinds(
         'in_work',
@@ -153,16 +153,22 @@ describe(`${SERVICE} по ремонту: объём работ и закрыт�
         serviceExecutorAssignment(request, contractor),
         serviceActionRow(request),
       ),
-    ).toContain('estimate');
+    ).not.toContain('estimate');
   });
 
-  it('с висящим предъявлением возвращает свой объём работ в правку', () => {
+  it('«Решена» вместо него решает «Ведение»: подрядчику пункта нет', () => {
+    const request = assignedServiceRequest({ status: 'in_work' });
+    expect(keysFor(request, contractor)).not.toContain('resolve');
+    expect(keysFor(request, serviceOperator())).toContain('resolve');
+  });
+
+  it('с историческим предъявлением возврата объёма работ в правку не предлагается никому', () => {
     const request = estimatePendingServiceRequest({
       status: 'in_work',
       executors: assignedServiceRequest().executors,
       service: assignedServiceRequest().service,
     });
-    expect(keysFor(request, contractor)).toContain('reopen');
+    expect(keysFor(request, contractor)).not.toContain('reopen');
   });
 });
 
@@ -259,15 +265,13 @@ describe('склад не двигается у заявки подрядчик�
     },
   );
 
-  it('состав заявки подрядчика ведёт своя сторона: пункт есть у назначенного ИТ, у подрядчика нет', () => {
-    // The contractor does not see the nomenclature, so he does not fill it in; the own side does —
-    // applying the Р7 rule to the REQUEST alone would take the item from the people who fill it.
+  it('состав расходников не правит никто: пункта нет ни у назначенного ИТ, ни у подрядчика (ADR 0257)', () => {
     const mixed = assignedServiceRequest({
       kind: 'consumable',
       status: 'in_work',
       consumables: [],
     });
-    expect(keysFor(mixed, itAdmin)).toContain('consumables');
+    expect(keysFor(mixed, itAdmin)).not.toContain('consumables');
     expect(keysFor(mixed, contractor)).not.toContain('consumables');
   });
 });

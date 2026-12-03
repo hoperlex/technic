@@ -12,8 +12,6 @@ import {
 import { authUser } from './factories/auth';
 import {
   assignedServiceRequest,
-  autoAcceptedServiceRequest,
-  disputedServiceRequest,
   estimatePendingServiceRequest,
   heldServiceRequest,
   SERVICE_COUNTERPARTY,
@@ -161,62 +159,24 @@ const ENTRIES: Record<string, EntryRow> = {
   // Отказ статуса не меняет (Р7): заявка остаётся «Новой», меняется состав исполнителей, — и в
   // списке переходов ему делать нечего.
   decline: { label: 'Отказаться от заявки' },
-  estimate: {
-    label: 'Работы выполнены',
-    hiddenInCard: true,
-    // Workflow-fixes plan Р10: the step is taken where the estimate is read, as the decisions are.
-    cardEntry: 'кнопка на вкладке «Объём работ» рядом с решениями',
-  },
-  approve: {
-    label: 'Согласовать объём работ',
-    hiddenInCard: true,
-    cardEntry: 'кнопка «Согласовать» под таблицей объёма работ',
-    // Согласие статуса не двигает — двигает только отказ, и потому на теге виден один `reject`.
-  },
-  reject: {
-    label: 'Не согласовать объём работ',
-    hiddenInCard: true,
-    cardEntry: 'кнопка «Не согласовано» под таблицей объёма работ',
-    // Вторая дуга в «Отменена» (§4.2): решение по объёму работ меняет статус побочно, и список
-    // переходов о нём молчать не может.
-    statusTag: true,
-  },
-  reopen: {
-    label: 'Вернуть объём в правку',
-    hiddenInCard: true,
-    cardEntry: 'кнопка «Вернуть в правку» под таблицей объёма работ',
-    /*
-     * Третье решение того же блока (`DECISION_KEYS` в `ServiceRequestEstimate.tsx`) и вычеркнуто по
-     * той же причине, что «Согласовать» и «Не согласовано»: решение по объёму работ принимают там,
-     * где объём видно. Расхождение нашёл этот караул — до него из меню карточки уходили только
-     * первые два, и у возврата в правку оставалось две двери.
-     */
-    note: 'две двери в карточке: пункт меню и третья кнопка вкладки — в §4.2 не объявлено',
-  },
   /*
-   * Спор об освобождении (Р9 плана `docs/office-equipment-on-site-and-invoice-estimate-plan.md`) —
-   * два пункта и ни одного второго входа: решение по нему принимают «Действиями», а не кнопкой под
-   * таблицей объёма работ. Кнопок там три, и они про подпись — спор же останавливает заявку
-   * целиком, вплоть до её отмены.
-   *
-   * На теге статуса их нет намеренно, хотя заявку они двигают: дверь открывает не коридор (сервер
-   * его здесь не спрашивает), а у разрешения цель и вовсе считает матрица «откуда открыт × исход».
+   * «Решена» by hand (ADR 0257) is the operator's main step and keeps its menu entry next to the
+   * tag, like `start`: it is NOT a tag-only arc. The tag lists it as a transition (`toStatus`), the
+   * menus of the list and of the card draw it too.
    */
-  'estimate-dispute': { label: 'Оспорить освобождение' },
-  'estimate-dispute-resolve': { label: 'Разрешить спор' },
+  resolve: { label: 'Решить заявку', statusTag: true },
   /*
-   * The six status arcs of stage Э6: the tag is their only entry in every place (plan §4.3). The
-   * list row, the phone list card and the request card each show the tag, and the tag lists the
-   * transitions from the full action set — so every menu may strike them.
+   * The seven status arcs of stage Э6 (the seventh is the rollback of a resolved request, ADR
+   * 0257): the tag is their only entry in every place (plan §4.3). The list row, the phone list
+   * card and the request card each show the tag, and the tag lists the transitions from the full
+   * action set — so every menu may strike them.
    */
   complete: { label: 'Закрыть работы', ...TAG_ONLY },
-  // The operator override stays a named menu action; the generic status tag must never
-  // bypass the closing-document gate without opening its explicit reason form.
-  forceComplete: { label: 'Принудительно закрыть без документа' },
   accept: { label: 'Принять работу', ...TAG_ONLY },
   rework: { label: 'Вернуть на доработку', ...TAG_ONLY },
   'rollback-start': { label: 'Вернуть в «Новую»', ...TAG_ONLY },
   'rollback-accept': { label: 'Отменить приёмку', ...TAG_ONLY },
+  'rollback-resolved': { label: 'Откатить в «Новую»', ...TAG_ONLY },
   'reopen-request': { label: 'Вернуть в работу', ...TAG_ONLY },
   // Меню — основной вход (заказчик назвал «Отложить» и «Отменить» к сохранению), тег — второй:
   // список переходов без остановки и без отмены врал бы о коридоре (Р6).
@@ -225,14 +185,6 @@ const ENTRIES: Record<string, EntryRow> = {
   // он попадает особым случаем проекции, и реестр обязан это помнить.
   resume: { label: 'Возобновить', statusTag: true },
   cancel: { label: 'Отменить заявку', statusTag: true },
-  // Подписи переименованы вместе с вкладкой (план
-  // `docs/office-equipment-card-and-list-cleanup-plan.md`, Р13): пункт, вкладка и заголовок окна
-  // называют состав заявки одним словом, иначе второй вход в карточке не опознать как тот же.
-  consumables: {
-    label: 'Заполнить / Изменить расходники',
-    hiddenInCard: true,
-    cardEntry: 'кнопка под таблицей на вкладке «Расходники»',
-  },
   // Склад двигает отметка выдачи, а не статус заявки (Р6): перехода здесь нет.
   'consumables-issued': { label: 'Отметить выдачу / Изменить выданное' },
   urgency: { label: 'Отметить срочной / Снять срочность' },
@@ -284,10 +236,7 @@ const sorted = (keys: Iterable<string>): string[] => [...keys].sort();
 /** Набор окон, который ничего не открывает: перечень пунктов от их устройства не зависит. */
 const MODALS: ServiceRequestModals = {
   assign: () => {},
-  estimate: () => {},
-  approval: () => {},
-  disputeResolution: () => {},
-  consumables: () => {},
+  resolve: () => {},
   complete: () => {},
   issue: () => {},
   accept: () => {},
@@ -302,7 +251,7 @@ const MODALS: ServiceRequestModals = {
   node: null,
 };
 
-const RUN = { start: () => {}, approve: () => {}, rollbackStart: () => {} };
+const RUN = { start: () => {}, rollbackStart: () => {} };
 
 function itemsFor(request: ServiceRequestDto, user: AuthUser): ServiceMenuItem[] {
   return serviceRequestMenuItems(request, {
@@ -333,9 +282,7 @@ const SUBJECTS: AuthUser[] = [
     }),
   ),
   serviceOperator(),
-  serviceExecutor({
-    features: ['service_estimate_document_mode', 'service_estimate_exemption'],
-  }),
+  serviceExecutor(),
   serviceInHouseExecutor(),
   serviceCustomer(),
   authUser({ role: 'admin' }),
@@ -353,30 +300,17 @@ function requestsIn(status: ServiceRequestStatus): ServiceRequestDto[] {
     // С подшитым актом «Закрыть работы» перестаёт быть выключенным: на состав это не влияет, но
     // именно так заявка и доживает до приёмки.
     assignedServiceRequest({ status, files: [serviceRequestFile('act')] }),
+    // A request handed to a contractor: the operator waits for «Решена» by hand (ADR 0257).
     estimatePendingServiceRequest({ status, service: { ...SERVICE_COUNTERPARTY } }),
-    // Расходники: объёма работ у них нет, зато есть состав расходников и отметка выдачи. Две строки:
-    // с подрядчиком состав ведёт своя сторона, а склад не двигается (Р7, Р8 плана
-    // `office-equipment-workflow-fixes-plan.md`), и отметка выдачи есть только у заявки без него.
+    // Old consumables requests: with a contractor the warehouse does not move (Р8 of
+    // `office-equipment-workflow-fixes-plan.md`), and the issue mark exists only without him.
     assignedServiceRequest({ status, kind: 'consumable' }),
     assignedServiceRequest({ status, kind: 'consumable', service: null }),
-    /*
-     * Освобождение от подписи применено (Р3): без этой строки «Оспорить освобождение» не появилось
-     * бы ни разу — предикат спора спрашивает не статус, а четвёрку признаков автопринятия, — и
-     * караул сторожил бы реестр, в котором пункта нет.
-     */
-    autoAcceptedServiceRequest({ status }),
   ];
   // У отложенной цель возврата берётся из самой заявки, и без исходного статуса пункт возобновления
   // не попал бы в список переходов вовсе.
   if (status === 'on_hold') {
-    // Третья строка — заявка, остановленная СПОРОМ: обычная заморозка «Разрешить спор» не открывает,
-    // и различает их вид заморозки, а не статус (Р9).
-    return [
-      ...rows,
-      heldServiceRequest('in_work'),
-      heldServiceRequest('new'),
-      disputedServiceRequest(),
-    ];
+    return [...rows, heldServiceRequest('in_work'), heldServiceRequest('new')];
   }
   return rows;
 }
@@ -490,26 +424,25 @@ describe('вычеркнутый пункт обязан иметь другой
 
   it('названный вход подключён в коде карточки, а не только объявлен словами', () => {
     /*
-     * Прозу реестра машина не проверит, но проверит проводку: вынесенная кнопка берёт ГОТОВЫЙ пункт
-     * набора по ключу — в самой карточке (`ServiceRequestViewModal`) либо на вкладке объёма работ
-     * (`ServiceRequestEstimate`, перечень `DECISION_KEYS`). Ключа нет ни там, ни там — значит, пункт
-     * вычеркнули, а кнопку не завели, и `cardEntry` описывает несуществующее.
+     * The prose of the registry is not machine-checked, but the wiring is: a button taken out of the
+     * menu takes the READY item of the action set by its key in the card (`ServiceRequestViewModal`).
+     * A key that is not there means the item was struck and the button never made, and `cardEntry`
+     * describes something that does not exist.
      */
-    const wiring =
-      readSource('ServiceRequestViewModal.tsx') + readSource('ServiceRequestEstimate.tsx');
+    const wiring = readSource('ServiceRequestViewModal.tsx');
     // Tag-only arcs take no key literal: the tag gets the whole set, checked by the next case.
     for (const key of [...HIDDEN_IN_CARD_MENU].filter((k) => !ENTRIES[k]?.tagOnly)) {
       expect(
         wiring.includes(`'${key}'`),
-        `вход «${ENTRIES[key]?.cardEntry}» объявлен реестром, но ключа «${key}» нет ни в карточке, ` +
-          'ни на вкладке объёма работ: кнопке взять пункт неоткуда',
+        `вход «${ENTRIES[key]?.cardEntry}» объявлен реестром, но ключа «${key}» нет в карточке: ` +
+          'кнопке взять пункт неоткуда',
       ).toBe(true);
     }
   });
 
   it('tag-only arcs are exactly the placement set, and each is on the tag', () => {
     /*
-     * Stage Э6 strikes six arcs from every menu; their one entry is the tag. Both halves are
+     * Stage Э6 strikes seven arcs from every menu; their one entry is the tag. Both halves are
      * checked: the placement module and the registry name the same keys, and each key really is
      * offered by the tag projection somewhere in the matrix — a key the tag never shows would be
      * an action taken from the portal altogether.

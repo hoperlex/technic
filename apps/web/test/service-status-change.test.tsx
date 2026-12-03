@@ -8,11 +8,11 @@ import { createTestQueryClient, renderWithUser } from './render';
 import { emptyList, list } from './factories/common';
 import {
   assignedServiceRequest,
-  estimatePendingServiceRequest,
   heldServiceRequest,
   serviceCustomer,
   serviceExecutor,
   serviceOperator,
+  serviceRequest,
   serviceRequestFile,
 } from './factories/service';
 import { objectDto } from './factories/waste';
@@ -229,26 +229,43 @@ describe('перечень потерь перед отменой (ADR 0161, р�
 });
 
 describe('переход открывает своё окно (ADR 0161, решение 2)', () => {
-  it('две дороги в «Отменена» ведут в разные окна', async () => {
-    // Висящее предъявление: только при нём согласующему открыт отказ по объёму работ (Р11).
-    const pending = estimatePendingServiceRequest({
-      service: { id: 'cp-1', name: 'КопиЛайт' },
-      estimatedTotalAmount: 12000,
-    });
-    const http = renderTab(serviceOperator(), [pending]);
-
-    await openTransitions('В работе');
-    await chooseTransition('«Отменена» · не согласовать объём работ');
-    await waitFor(() => expect(openModalTitles()).toContain('Отказ по объёму работ СО-14'));
-    // Окно решения ничего не отправляет само: решение и пометка замены спрашиваются в нём.
-    expect(http.countOf('PATCH /service-requests/:id/estimate/approval')).toBe(0);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
-    await waitFor(() => expect(openModalTitles()).not.toContain('Отказ по объёму работ СО-14'));
+  it('отмена открывает своё окно и ничего не отправляет сама', async () => {
+    const http = renderTab(serviceOperator(), [
+      assignedServiceRequest({ status: 'in_work', service: { id: 'cp-1', name: 'КопиЛайт' } }),
+    ]);
 
     await openTransitions('В работе');
     await chooseTransition('«Отменена» · отменить заявку');
     await waitFor(() => expect(openModalTitles()).toContain('Отмена заявки СО-14'));
+    expect(http.countOf('PATCH /service-requests/:id/status')).toBe(0);
+  });
+
+  it('«Решена» у «Ведения» открывает окно причины, а не окно закрытия работ (ADR 0257)', async () => {
+    const http = renderTab(serviceOperator(), [assignedServiceRequest({ status: 'in_work' })], {
+      'PATCH /service-requests/:id/resolve': () => json({ request: ASSIGNED, mail: 'queued' }),
+    });
+
+    await openTransitions('В работе');
+    await chooseTransition('«Решена» · решить заявку');
+
+    await waitFor(() => expect(openModalTitles()).toContain('Решена: СО-14'));
+    expect(openModalTitles()).not.toContain('Закрытие работ СО-14');
+    // The window sends nothing by itself: the reason is asked first.
+    expect(http.countOf('PATCH /service-requests/:id/resolve')).toBe(0);
+    expect(http.countOf('PATCH /service-requests/:id/complete')).toBe(0);
+  });
+
+  it('«Принять в работу» «Ведением» уходит прямо в /start, без окна (ADR 0257)', async () => {
+    const http = renderTab(serviceOperator(), [ASSIGNED], {
+      'PATCH /service-requests/:id/start': () =>
+        json(assignedServiceRequest({ status: 'in_work', version: 5 })),
+    });
+
+    await openTransitions('Назначена');
+    await chooseTransition('«В работе» · принять в работу');
+
+    await waitFor(() => expect(http.countOf('PATCH /service-requests/:id/start')).toBe(1));
+    expect(http.lastCall('PATCH /service-requests/:id/start')?.body).toEqual({ version: 4 });
   });
 
   it('возврат из заморозки уходит в /resume, а не в общую запись статуса', async () => {
@@ -353,22 +370,37 @@ describe('доступность с клавиатуры (Р13)', () => {
   });
 
   it('причина запрета достаётся и мыши, и озвучиванию', async () => {
-    // Заявка без закрывающего документа: «Закрыть работы» выключено, и причина обязана быть видна
-    // обоим читателям — подсказкой на пункте и текстом внутри его доступного имени.
-    renderTab(EXECUTOR, [assignedServiceRequest({ status: 'in_work' })]);
+    // Resolved while the equipment message is still on check: the acceptance is locked, and the
+    // reason must be visible to both readers — a tooltip on the item and text inside its name.
+    renderTab(serviceOperator(), [
+      serviceRequest({
+        status: 'done',
+        equipment: null,
+        equipmentCandidate: {
+          id: 'oec-1',
+          status: 'pending',
+          declaredModel: 'Kyocera M3145',
+          serialNumber: '',
+          inventoryNumber: '0012345',
+          decisionReason: '',
+        },
+      }),
+    ]);
 
-    await openTransitions('В работе');
+    await openTransitions('Решена');
     const disabled = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('.ant-dropdown-menu-item-disabled');
       if (!found) throw new Error('выключенного пункта в списке переходов нет');
       return found;
     });
 
-    expect(disabled.getAttribute('title')).toContain('Сначала подшейте');
-    expect(disabled.querySelector('.visually-hidden')?.textContent).toContain('Сначала подшейте');
+    expect(disabled.getAttribute('title')).toContain('Сначала дождитесь решения по технике');
+    expect(disabled.querySelector('.visually-hidden')?.textContent).toContain(
+      'Сначала дождитесь решения по технике',
+    );
     // Видимая подпись остаётся отдельным узлом: поиск по ней глазами и тестом не ломается.
     expect(disabled.querySelector('.ant-dropdown-menu-title-content > span')?.textContent).toBe(
-      '«Решена» · закрыть работы',
+      '«Закрыта» · принять работу',
     );
   });
 });
@@ -392,5 +424,19 @@ describe('карточка заявки: окно перехода живёт в
     // Слой у вложенного окна выше карточкиного: снаружи оно делило бы слой с карточкой и пряталось
     // бы под ней — человек нажал бы пункт и увидел, что «ничего не произошло».
     expect(layerOf('Закрытие работ СО-14')).toBeGreaterThan(layerOf('Заявка СО-14'));
+  });
+
+  it('окно «Решена» тоже внутри карточки: слой выше, чем у самой карточки (ADR 0257)', async () => {
+    renderTab(serviceOperator(), [assignedServiceRequest({ status: 'in_work' })]);
+
+    fireEvent.click(await screen.findByText('СО-14'));
+    await waitFor(() => expect(openModalTitles()).toContain('Заявка СО-14'));
+
+    const triggers = await screen.findAllByLabelText('Изменить статус: В работе');
+    fireEvent.click(triggers[triggers.length - 1]!);
+    await chooseTransition('«Решена» · решить заявку');
+
+    await waitFor(() => expect(openModalTitles()).toContain('Решена: СО-14'));
+    expect(layerOf('Решена: СО-14')).toBeGreaterThan(layerOf('Заявка СО-14'));
   });
 });

@@ -17,11 +17,14 @@ import {
  * поднимая ни имён, ни названий. Разложи это каждое место по-своему — и `serviceHasExecutors`
  * отвечал бы в меню одно, а в форме другое.
  *
- * Второе, что склеивает адаптер, — согласование: в DTO оно лежит снимком `approval`, а предикат
- * возврата в правку спрашивает одну лишь ревизию подписи (Р9, «есть что снимать»).
+ * The adapter also carries the fields of the retired estimate circle (the pending wait, the
+ * approved revision, the origin pair): the shape `ServiceActionRequest` of the contracts still
+ * declares them, and the contract predicates that read them are removed with the contracts clean-up
+ * (ADR 0257, section 3), not here. The portal draws no estimate screen any more, but a row built
+ * without them would not satisfy the shape.
  *
- * Одной функцией на все шесть зовущих: меню действий, правку заявки, повтор письма, вкладку объёма
- * работ и обе кнопки согласования. Дешевле держать один перевод, чем ловить расхождение на экране.
+ * One function for every caller — the actions menu, the edit gate of the list and the documents
+ * tab. It is cheaper to hold one translation than to chase a divergence on the screen.
  */
 export function serviceActionRow(request: ServiceRequestDto): ServiceActionRequest {
   return {
@@ -32,14 +35,12 @@ export function serviceActionRow(request: ServiceRequestDto): ServiceActionReque
     estimatePendingRevision: request.estimatePendingRevision,
     approvedEstimateRevision: request.approval?.revision ?? null,
     /*
-     * THE TWO FIELDS OF THE POST-DISPUTE SIGNATURE ARE CARRIED HERE, NOT WHERE THEY ARE NEEDED (Р9 of
-     * `docs/office-equipment-on-site-and-invoice-estimate-plan.md`). They are optional on
-     * `ServiceActionRequest`, so forgotten they would not break the build but would silently send
-     * `allowsEstimateApprovalInStatus` to fail-closed: «Согласовать объём работ» in «Решена» would
-     * NEVER appear, although the server admits the signature (it reads the real columns).
-     *
-     * The origin is passed as sent: the card always carries it, `null` exactly when nothing is
-     * pending (the database pair, release B of ADR 0183).
+     * The two fields of the origin pair are passed as the card sends them. They are optional on
+     * `ServiceActionRequest` (a missing one reads as «not opened by a dispute», fail-closed), so a
+     * builder that forgot them would not break the build; carrying them keeps this row equal to the
+     * one the server reads, for as long as a predicate of the retired estimate circle still asks.
+     * The origin is `null` exactly when nothing is pending (the database pair, release B of
+     * ADR 0183).
      */
     estimateRevision: request.estimateRevision,
     estimatePendingSource: request.estimatePendingSource,

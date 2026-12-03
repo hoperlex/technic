@@ -35,7 +35,6 @@ export { serviceChatErrorLabels } from './model/fieldLabels';
 export { serviceRepeatHint, serviceRepeatSummary } from './model/repeat';
 export {
   isAwaitingDocuments,
-  serviceClosingDocumentHint,
   serviceDocumentCounts,
 } from './model/documents';
 export {
@@ -48,7 +47,6 @@ export {
 export { ServiceConsumableFactRows } from './ui/ServiceConsumableFactRows';
 export { ServiceConsumablesTable } from './ui/ServiceConsumablesTable';
 export { ServiceDocumentUpload } from './ui/ServiceDocumentUpload';
-export { ServiceEstimateTable } from './ui/ServiceEstimateTable';
 export { ServiceHint } from './ui/ServiceHint';
 export { ServiceRequestContext } from './ui/ServiceRequestContext';
 export { ServiceCurrentPlaceTag } from './ui/ServiceCurrentPlaceTag';

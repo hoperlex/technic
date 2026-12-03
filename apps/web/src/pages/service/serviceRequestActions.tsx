@@ -6,7 +6,6 @@ import { serviceRequestKeys, serviceRequestsApi } from '@entities/service-reques
 import { officeEquipmentKeys } from '@entities/office-equipment';
 import { useAuth } from '@entities/session';
 import { isApiError } from '@shared/api';
-import { formatMoney } from '@shared/lib';
 import { useServiceRequestModals } from './serviceRequestModals';
 import { serviceRequestMenuItems } from './serviceRequestMenu';
 import type { ServiceMenuItem } from './serviceStatusChoices';
@@ -83,29 +82,6 @@ export function useServiceRequestActions(): {
   });
 
   /**
-   * «Согласовано» (Р8): статуса не меняет — заявка остаётся в «В работе», как просил заказчик.
-   *
-   * Своей мутацией, а не окном, потому что содержания у согласия нет: есть ревизия и сумма, которые
-   * человек только что видел. «Не согласовано» идёт другой дорогой — там спрашивают причину,
-   * решение и галочку замены (Р12), и окно ему нужно своё.
-   */
-  const approveMutation = useMutation({
-    mutationFn: (request: ServiceRequestDto) =>
-      serviceRequestsApi.decideEstimate(request.id, {
-        approved: true,
-        // Галочку замены согласие не ставит никогда: «менять аппарат» — это исход отказа, и
-        // проставленная здесь она была бы решением, которого никто не принимал (Р8).
-        replacementRecommended: false,
-        version: request.version,
-      }),
-    onSuccess: () => {
-      message.success('Объём работ согласован — заявка в работе');
-      refresh();
-    },
-    onError: failed,
-  });
-
-  /**
    * Откат «принял в работу» (Р13): `in_work → new` — живая дуга административных откатов, и ходит
    * она общей ручкой `/status`, как отмена и прочие откаты.
    *
@@ -149,37 +125,6 @@ export function useServiceRequestActions(): {
       onOk: () => rollbackStartMutation.mutateAsync(request),
     });
 
-  /**
-   * Подтверждение с суммой (Р11): подпись под цифрой обязана показывать цифру. Из меню строки
-   * списка таблицы объёма работ не видно вовсе, и «Согласовать» без числа означало бы подпись
-   * вслепую; на вкладке таблица рядом, но второй дороги для одного действия мы не заводим.
-   */
-  const confirmApprove = (request: ServiceRequestDto) =>
-    modal.confirm({
-      title: 'Согласовать объём работ?',
-      /*
-       * У ДОКУМЕНТНОЙ РЕВИЗИИ СУММЫ НЕТ, И СКАЗАТЬ ЭТО НАДО СЛОВАМИ (Р2, §8 плана
-       * `docs/office-equipment-on-site-and-invoice-estimate-plan.md`). Объём работ подан счётом,
-       * строк у него нет, а `estimatedTotalAmount` пуст не потому, что работы бесплатны, а потому,
-       * что содержимое документа системе пока неизвестно: его положит разбор. Прежний текст
-       * подставлял бы сюда прочерк, а он утверждает «суммы нет» — то есть звал бы подписаться под
-       * утверждением, которого никто не делал.
-       *
-       * Формат берётся из карточки; вывод «строк ноль — значит документ» был бы вторым мнением и
-       * совпал бы с пустым черновиком гарантийного ремонта.
-       */
-      content:
-        request.estimateFormat === 'document' && request.estimatedTotalAmount == null
-          ? `Ревизия ${request.estimateRevision} подана счётом: сумма из документа не разобрана — ` +
-            'согласовывается сам приложенный счёт. Заявка останется в «В работе».'
-          : `Ревизия ${request.estimateRevision} на ${formatMoney(
-              request.estimatedTotalAmount,
-            )}. Заявка останется в «В работе».`,
-      okText: 'Согласовать',
-      cancelText: 'Отмена',
-      onOk: () => approveMutation.mutateAsync(request),
-    });
-
   const actionsFor = (request: ServiceRequestDto): ServiceMenuItem[] =>
     serviceRequestMenuItems(request, {
       user,
@@ -187,21 +132,16 @@ export function useServiceRequestActions(): {
       modals,
       run: {
         start: (target) => startMutation.mutate(target),
-        approve: confirmApprove,
         rollbackStart: confirmRollbackStart,
       },
     });
 
-  const pending =
-    modals.pending ||
-    startMutation.isPending ||
-    approveMutation.isPending ||
-    rollbackStartMutation.isPending;
+  const pending = modals.pending || startMutation.isPending || rollbackStartMutation.isPending;
   /**
    * Чья строка ждёт ответа. Считается по переменным самих мутаций, а не отдельным состоянием: два
    * источника одного факта разошлись бы на первом же отказе, оставив тег крутиться навсегда.
    */
-  const running = [startMutation, approveMutation, rollbackStartMutation].find((m) => m.isPending);
+  const running = [startMutation, rollbackStartMutation].find((m) => m.isPending);
   const pendingId = running?.variables?.id ?? null;
   return {
     actionsFor,

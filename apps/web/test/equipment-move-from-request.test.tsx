@@ -64,10 +64,7 @@ const CONTRACTOR: AuthUser = authUser({
 /** Окна не открываются: состав пунктов от их устройства не зависит. */
 const MODALS: ServiceRequestModals = {
   assign: () => {},
-  estimate: () => {},
-  approval: () => {},
-  disputeResolution: () => {},
-  consumables: () => {},
+  resolve: () => {},
   complete: () => {},
   issue: () => {},
   accept: () => {},
@@ -82,7 +79,7 @@ const MODALS: ServiceRequestModals = {
   node: null,
 };
 
-const RUN = { start: () => {}, approve: () => {}, rollbackStart: () => {} };
+const RUN = { start: () => {}, rollbackStart: () => {} };
 
 const hasMoveItem = (request: ServiceRequestDto, user: AuthUser): boolean =>
   serviceRequestMenuItems(request, {

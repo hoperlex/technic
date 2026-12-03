@@ -1,11 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
-import type {
-  ServiceRequestConsumableDto,
-  ServiceRequestDto,
-  ServiceRequestItemDto,
-} from '@technic/contracts';
+import type { ServiceRequestConsumableDto, ServiceRequestDto } from '@technic/contracts';
 import { json, mockHttp } from './http';
 import { renderWithUser } from './render';
 import { SERVICE_COUNTERPARTY, serviceOperator, serviceRequest } from './factories/service';
@@ -14,40 +10,21 @@ import { ServiceCompleteModal } from '../src/features/service-complete/ui/Servic
 /**
  * The close-works window sends the same bytes for the same input, whatever holds its state.
  *
- * These cases were recorded against the window that kept its rows in `useState`, before it moved
- * onto an antd `Form` with `Form.List` (Q7). The request body is compared as the raw string that
- * left `fetch`, not as a parsed object: key order, a dropped `consumables` key and trimmed text are
- * all part of what the server receives, and a deep-equal on parsed JSON would miss the first two.
+ * The request body is compared as the raw string that left `fetch`, not as a parsed object: key
+ * order, a dropped `consumables` key and trimmed text are all part of what the server receives, and
+ * a deep-equal on parsed JSON would miss the first two.
  *
- * One case per mode of the window (ADR 0174, ADR 0183 decision 2), plus the edits that change the
- * body: an unchecked row, a changed fact, a warranty date typed in, a discount with its reason, and
- * a discount cleared after its reason was typed — the reason input is then disabled but keeps its
- * text, and today's window sends it (the server answers 422 «Причина без суммы…»).
+ * One case per mode of the window (ADR 0257, section 3): a repair (a date and words), consumables
+ * from our own shelf (the fact of every line), consumables of a contractor (no lines). The cases
+ * of the former window — rows, the act discount, the document-format revision, the forced closing
+ * without a document — are gone with the estimate circle and the closing-document bar.
  */
 
 const ROUTE = 'PATCH /service-requests/:id/complete';
 const TODAY = () => dayjs().format('YYYY-MM-DD');
 
-function item(over: Partial<ServiceRequestItemDto>): ServiceRequestItemDto {
-  return {
-    id: 'sri-1',
-    kind: 'part',
-    name: 'Ролик подачи',
-    quantity: 2,
-    unitPrice: 900,
-    amount: 1800,
-    performed: null,
-    actualQuantity: null,
-    actualAmount: null,
-    warrantyMonths: 6,
-    warrantyUntil: null,
-    warrantyUntilManual: false,
-    ...over,
-  };
-}
-
-/** A contractor repair with an items-format revision: the window shows rows, discount and total. */
-function itemsRequest(over: Partial<ServiceRequestDto> = {}): ServiceRequestDto {
+/** A repair of a contractor that still carries the rows of an old estimate: they are history. */
+function repairRequest(over: Partial<ServiceRequestDto> = {}): ServiceRequestDto {
   return serviceRequest({
     status: 'in_work',
     service: { ...SERVICE_COUNTERPARTY },
@@ -55,18 +32,20 @@ function itemsRequest(over: Partial<ServiceRequestDto> = {}): ServiceRequestDto 
     estimateFormat: 'items',
     estimatedTotalAmount: 2100,
     items: [
-      item({}),
-      item({
-        id: 'sri-2',
-        name: 'Тормозная площадка',
-        quantity: 1,
-        unitPrice: 300,
-        amount: 300,
-        performed: true,
-        actualQuantity: 1,
-        warrantyMonths: null,
-        warrantyUntil: '2027-03-31',
-      }),
+      {
+        id: 'sri-1',
+        kind: 'part',
+        name: 'Ролик подачи',
+        quantity: 2,
+        unitPrice: 900,
+        amount: 1800,
+        performed: null,
+        actualQuantity: null,
+        actualAmount: null,
+        warrantyMonths: 6,
+        warrantyUntil: null,
+        warrantyUntilManual: false,
+      },
     ],
     ...over,
   });
@@ -87,7 +66,7 @@ function consumableLine(over: Partial<ServiceRequestConsumableDto>): ServiceRequ
 }
 
 /** Renders the window and records every raw body sent to the close-works route. */
-function renderComplete(request: ServiceRequestDto, forceWithoutDocument = false): string[] {
+function renderComplete(request: ServiceRequestDto): string[] {
   mockHttp({ [ROUTE]: () => json(request) });
   const raw: string[] = [];
   const routed = globalThis.fetch;
@@ -100,16 +79,9 @@ function renderComplete(request: ServiceRequestDto, forceWithoutDocument = false
     }
     return routed(input, init);
   }) as typeof globalThis.fetch;
-  renderWithUser(
-    <ServiceCompleteModal
-      request={request}
-      forceWithoutDocument={forceWithoutDocument}
-      onClose={() => {}}
-    />,
-    {
-      user: serviceOperator(),
-    },
-  );
+  renderWithUser(<ServiceCompleteModal request={request} onClose={() => {}} />, {
+    user: serviceOperator(),
+  });
   return raw;
 }
 
@@ -129,71 +101,38 @@ function typeDate(input: HTMLElement, text: string): void {
 
 const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
 
-describe('close-works body: contractor repair with rows', () => {
-  it('requires a reason and sends an explicit override for forced closing', async () => {
-    const raw = renderComplete(itemsRequest({ files: [] }), true);
-    await screen.findByLabelText('Причина закрытия без документа');
-    fireEvent.click(screen.getByRole('button', { name: 'Закрыть без документа' }));
-    expect(raw).toHaveLength(0);
-    fireEvent.change(field('Причина закрытия без документа'), {
-      target: { value: 'Акт не предоставлен' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Закрыть без документа' }));
-    await waitFor(() => expect(raw).toHaveLength(1));
-    expect(JSON.parse(raw[0]!)).toMatchObject({
-      forceWithoutDocument: true,
-      comment: 'Акт не предоставлен',
-    });
-  });
-
-  it('defaults: every row performed with the agreed quantity, nothing else', async () => {
-    const raw = renderComplete(itemsRequest());
-    await screen.findByLabelText('Фактическое количество: Ролик подачи');
-
-    expect(await submit(raw)).toBe(
-      `{"completedOn":"${TODAY()}","items":[` +
-        '{"id":"sri-1","performed":true,"actualQuantity":2,"warrantyUntil":null},' +
-        '{"id":"sri-2","performed":true,"actualQuantity":1,"warrantyUntil":"2027-03-31"}' +
-        '],"adjustmentAmount":null,"adjustmentReason":"","comment":"","version":3}',
-    );
-  });
-
-  it('edits: date, unchecked row, fact, warranty, discount, reason and comment', async () => {
-    const raw = renderComplete(itemsRequest());
-    await screen.findByLabelText('Фактическое количество: Ролик подачи');
+describe('close-works body: a repair', () => {
+  it('a date typed in and trimmed words; the rows of an old estimate are not sent', async () => {
+    const raw = renderComplete(repairRequest());
+    await screen.findByLabelText('Что сделали');
 
     typeDate(field('Дата выполнения'), '05.10.2026');
-    // An unchecked row keeps its place but drops its fact and its warranty date from the body.
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Тормозная площадка' }));
-    fireEvent.change(field('Фактическое количество: Ролик подачи'), { target: { value: '1' } });
-    typeDate(field('Гарантия до: Ролик подачи'), '15.04.2027');
-    fireEvent.change(field('Скидка по акту'), { target: { value: '-150' } });
-    fireEvent.change(field('Причина скидки'), { target: { value: '  торг  ' } });
-    fireEvent.change(field('Комментарий'), { target: { value: '  заменили ролик  ' } });
+    fireEvent.change(field('Что сделали'), { target: { value: '  заменили ролик подачи  ' } });
 
     expect(await submit(raw)).toBe(
-      '{"completedOn":"2026-10-05","items":[' +
-        '{"id":"sri-1","performed":true,"actualQuantity":1,"warrantyUntil":"2027-04-15"},' +
-        '{"id":"sri-2","performed":false,"actualQuantity":null,"warrantyUntil":null}' +
-        '],"adjustmentAmount":-150,"adjustmentReason":"торг","comment":"заменили ролик","version":3}',
+      '{"completedOn":"2026-10-05","items":[],"adjustmentReason":"",' +
+        '"comment":"заменили ролик подачи","version":3}',
     );
   });
 
-  it('a cleared discount leaves its typed reason in the body, as the state-held window did', async () => {
-    const raw = renderComplete(itemsRequest());
-    await screen.findByLabelText('Скидка по акту');
-
-    fireEvent.change(field('Скидка по акту'), { target: { value: '-100' } });
-    fireEvent.change(field('Причина скидки'), { target: { value: 'торг' } });
-    fireEvent.change(field('Скидка по акту'), { target: { value: '' } });
-    expect(field('Причина скидки').disabled).toBe(true);
-
+  it.each([
+    ['without a contractor', null],
+    ['with a contractor', { ...SERVICE_COUNTERPARTY }],
+  ])('the defaults: today and no words, %s', async (_name, service) => {
+    const raw = renderComplete(repairRequest({ service }));
+    await screen.findByLabelText('Что сделали');
     expect(await submit(raw)).toBe(
-      `{"completedOn":"${TODAY()}","items":[` +
-        '{"id":"sri-1","performed":true,"actualQuantity":2,"warrantyUntil":null},' +
-        '{"id":"sri-2","performed":true,"actualQuantity":1,"warrantyUntil":"2027-03-31"}' +
-        '],"adjustmentAmount":null,"adjustmentReason":"торг","comment":"","version":3}',
+      `{"completedOn":"${TODAY()}","items":[],"adjustmentReason":"","comment":"","version":3}`,
     );
+  });
+
+  it('draws no estimate rows, no discount, no total and no override of a document', async () => {
+    renderComplete(repairRequest());
+    await screen.findByLabelText('Что сделали');
+    expect(screen.queryByLabelText(/^Фактическое количество/)).toBeNull();
+    expect(screen.queryByLabelText('Скидка по акту')).toBeNull();
+    expect(screen.queryByText(/Итого по акту/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Закрыть без документа' })).toBeNull();
   });
 });
 
@@ -219,7 +158,7 @@ describe('close-works body: the other modes', () => {
       `{"completedOn":"${TODAY()}","items":[],"consumables":[` +
         '{"id":"src-1","issuedQuantity":1,"issueNote":"на складе был один"},' +
         '{"id":"src-2","issuedQuantity":1,"issueNote":""}' +
-        '],"adjustmentAmount":null,"adjustmentReason":"","comment":"","version":3}',
+        '],"adjustmentReason":"","comment":"","version":3}',
     );
   });
 
@@ -241,32 +180,7 @@ describe('close-works body: the other modes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Перевести в «Решена»' }));
     await waitFor(() => expect(raw).toHaveLength(1));
     expect(raw[0]).toBe(
-      `{"completedOn":"${TODAY()}","items":[],"adjustmentAmount":null,` +
-        '"adjustmentReason":"","comment":"","version":3}',
-    );
-  });
-
-  it('in-house repair: no rows even when a historical estimate has them', async () => {
-    const raw = renderComplete(itemsRequest({ service: null }));
-    fireEvent.change(await screen.findByLabelText('Что сделали'), {
-      target: { value: '  заменили ролик подачи  ' },
-    });
-
-    expect(await submit(raw)).toBe(
-      `{"completedOn":"${TODAY()}","items":[],"adjustmentAmount":null,` +
-        '"adjustmentReason":"","comment":"заменили ролик подачи","version":3}',
-    );
-  });
-
-  it('document-format revision: neither rows nor a discount', async () => {
-    const raw = renderComplete(
-      itemsRequest({ estimateFormat: 'document', estimatedTotalAmount: null, items: [] }),
-    );
-    await screen.findByText(/Отмечать нечего/);
-
-    expect(await submit(raw)).toBe(
-      `{"completedOn":"${TODAY()}","items":[],"adjustmentAmount":null,` +
-        '"adjustmentReason":"","comment":"","version":3}',
+      `{"completedOn":"${TODAY()}","items":[],"adjustmentReason":"","comment":"","version":3}`,
     );
   });
 });

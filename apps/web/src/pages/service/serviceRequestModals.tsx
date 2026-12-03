@@ -9,49 +9,25 @@ import type {
 } from '@technic/contracts';
 import { serviceRequestKeys } from '@entities/service-request';
 import { officeEquipmentKeys } from '@entities/office-equipment';
-import { useAuth } from '@entities/session';
 import { AssignServiceModal } from '@features/assign-service';
-import { EstimateEditorModal, type EstimateEditorIntent } from '@features/estimate-editor';
-import { EstimateApprovalModal } from '@features/estimate-approval';
 import { ServiceChatModal } from '@features/service-chat';
 import { ServiceCompleteModal } from '@features/service-complete';
 import { ServiceConsumablesIssueModal } from '@features/service-consumables-issue';
 import { ServiceAcceptModal, type AcceptMode } from '@features/service-accept';
 import { ServiceCancelModal } from '@features/service-cancel';
 import { ServiceHoldModal, type HoldMode } from '@features/service-hold';
+import { ServiceResolveModal } from '@features/service-resolve';
 import { EquipmentMoveFromRequest } from '@features/equipment-move';
 import { ServiceUrgencyModal } from '@features/service-urgency';
-import { ServiceEstimateDisputeModal } from './ServiceEstimateDisputeModal';
-import { ServiceRequestConsumablesModal } from './ServiceRequestConsumables';
 import { reportServiceMail } from './serviceMailNotice';
 import { cancelErases, type ReasonPrompt } from './serviceRequestPrompts';
-import { serviceActionRow, serviceExecutorAssignment } from './serviceRequestRow';
 import { ReasonModal } from '@shared/ui';
 import { serviceRequestErrorMessage as errorMessage } from '@entities/service-request';
 
 /** Чем открывается каждое окно заявки: заявкой, а у двойных — ещё и стороной действия. */
 export interface ServiceRequestModals {
   assign: (request: ServiceRequestDto) => void;
-  /** Completed-work document flow or the coordinator's item breakdown. */
-  estimate: (request: ServiceRequestDto, intent?: EstimateEditorIntent) => void;
-  /**
-   * Отказ по объёму работ (Р8, Р12): причина, решение и галочка замены. Согласие сюда не заходит —
-   * содержания у него нет, и оно идёт подтверждением прямо из набора действий.
-   */
-  approval: (request: ServiceRequestDto) => void;
-  /**
-   * Разрешение спора об освобождении от подписи (Р9 плана
-   * `docs/office-equipment-on-site-and-invoice-estimate-plan.md`): три исхода в одном окне. Само
-   * ОТКРЫТИЕ спора сюда не заходит — у него из содержания одна лишь причина, и идёт оно общим
-   * окном причины (`ask`), как отказ и откаты.
-   */
-  disputeResolution: (request: ServiceRequestDto) => void;
-  /**
-   * Состав номенклатуры заявки на расходники (Р15) — то же окно, каким у ремонта правят объём
-   * работ: у обоих видов заявки исполнитель отвечает на один вопрос, «что по ней пойдёт».
-   */
-  consumables: (request: ServiceRequestDto) => void;
-  complete: (request: ServiceRequestDto, forceWithoutDocument?: boolean) => void;
+  complete: (request: ServiceRequestDto) => void;
   /** Правка факта выдачи расходников (Р6): склад двигает она, а не смена статуса. */
   issue: (request: ServiceRequestDto) => void;
   accept: (request: ServiceRequestDto, mode: AcceptMode) => void;
@@ -62,6 +38,8 @@ export interface ServiceRequestModals {
    */
   cancel: (request: ServiceRequestDto) => void;
   hold: (request: ServiceRequestDto, mode: HoldMode) => void;
+  /** «Решена» by hand (ADR 0257): one required reason, no completion window. */
+  resolve: (request: ServiceRequestDto) => void;
   urgency: (request: ServiceRequestDto) => void;
   /** Обсуждение заявки (ADR 0141): лента реплик, а не перезаписываемое примечание. */
   chat: (request: ServiceRequestDto) => void;
@@ -101,8 +79,6 @@ export interface ServiceMenuContext {
   run: {
     /** «Принять в работу» (Р6): содержания у хода нет вовсе — только версия заявки. */
     start: (request: ServiceRequestDto) => void;
-    /** «Согласовано» (Р8): подтверждение с суммой и ревизией живёт в хуке, рядом с мутацией. */
-    approve: (request: ServiceRequestDto) => void;
     /**
      * Откат «принял в работу» (Р13): `in_work → new`, причины переход не требует
      * (`serviceStatusChangeRequiresReason` о нём молчит), поэтому и подтверждение живёт в хуке.
@@ -125,25 +101,8 @@ export interface ServiceMenuContext {
 export function useServiceRequestModals(): ServiceRequestModals {
   const { message } = App.useApp();
   const qc = useQueryClient();
-  /*
-   * Смотрящий нужен ровно одному окну — объёму работ: признаки назначения на заявку
-   * (`serviceExecutorAssignment`) считаются парой «человек ↔ эта строка», и без человека такой пары
-   * нет. Остальные окна берут его сами через `useAuth`, потому что спрашивают о нём своё.
-   */
-  const { user } = useAuth();
-
   const [assignTarget, setAssignTarget] = useState<ServiceRequestDto | null>(null);
-  const [estimateTarget, setEstimateTarget] = useState<{
-    request: ServiceRequestDto;
-    intent: EstimateEditorIntent;
-  } | null>(null);
-  const [approvalTarget, setApprovalTarget] = useState<ServiceRequestDto | null>(null);
-  const [disputeTarget, setDisputeTarget] = useState<ServiceRequestDto | null>(null);
-  const [consumablesTarget, setConsumablesTarget] = useState<ServiceRequestDto | null>(null);
-  const [completeTarget, setCompleteTarget] = useState<{
-    request: ServiceRequestDto;
-    forceWithoutDocument: boolean;
-  } | null>(null);
+  const [completeTarget, setCompleteTarget] = useState<ServiceRequestDto | null>(null);
   const [issueTarget, setIssueTarget] = useState<ServiceRequestDto | null>(null);
   const [acceptTarget, setAcceptTarget] = useState<{
     request: ServiceRequestDto;
@@ -154,6 +113,7 @@ export function useServiceRequestModals(): ServiceRequestModals {
     mode: HoldMode;
   } | null>(null);
   const [cancelTarget, setCancelTarget] = useState<ServiceRequestDto | null>(null);
+  const [resolveTarget, setResolveTarget] = useState<ServiceRequestDto | null>(null);
   const [urgencyTarget, setUrgencyTarget] = useState<ServiceRequestDto | null>(null);
   const [chatTarget, setChatTarget] = useState<ServiceRequestDto | null>(null);
   const [moveTarget, setMoveTarget] = useState<ServiceRequestDto | null>(null);
@@ -176,14 +136,11 @@ export function useServiceRequestModals(): ServiceRequestModals {
 
   const close = useCallback(() => {
     setAssignTarget(null);
-    setEstimateTarget(null);
-    setApprovalTarget(null);
-    setDisputeTarget(null);
-    setConsumablesTarget(null);
     setCompleteTarget(null);
     setIssueTarget(null);
     setAcceptTarget(null);
     setCancelTarget(null);
+    setResolveTarget(null);
     setHoldTarget(null);
     setUrgencyTarget(null);
     setChatTarget(null);
@@ -193,16 +150,12 @@ export function useServiceRequestModals(): ServiceRequestModals {
 
   return {
     assign: setAssignTarget,
-    estimate: (request, intent = 'document') => setEstimateTarget({ request, intent }),
-    approval: setApprovalTarget,
-    disputeResolution: setDisputeTarget,
-    consumables: setConsumablesTarget,
-    complete: (request, forceWithoutDocument = false) =>
-      setCompleteTarget({ request, forceWithoutDocument }),
+    complete: setCompleteTarget,
     issue: setIssueTarget,
     accept: (request, mode) => setAcceptTarget({ request, mode }),
     cancel: setCancelTarget,
     hold: (request, mode) => setHoldTarget({ request, mode }),
+    resolve: setResolveTarget,
     urgency: setUrgencyTarget,
     chat: setChatTarget,
     moveEquipment: setMoveTarget,
@@ -220,43 +173,8 @@ export function useServiceRequestModals(): ServiceRequestModals {
         {assignTarget && (
           <AssignServiceModal request={assignTarget} onClose={() => setAssignTarget(null)} />
         )}
-        {/* Перевод карточки для предикатов — ГОТОВЫМ ОТ ЭТОГО СЛОЯ (Р3 плана освобождения). Окно
-            спрашивает им `canDeclareExemption`, то есть решает, показывать ли чекбокс
-            «Согласование не требуется»; не передай мы его, окно честно уходит в fail-closed — и
-            денежное решение становится недостижимым вовсе, а не «недоступным не тому». Перевод
-            берётся тот единственный, что уже есть в портале (`serviceActionRow`,
-            `serviceExecutorAssignment`): второй, собранный здесь по-своему, разошёлся бы с меню
-            действий молча и ровно на тех полях, по которым сервер отвечает 403. */}
-        {estimateTarget && (
-          <EstimateEditorModal
-            request={estimateTarget.request}
-            intent={estimateTarget.intent}
-            actionRow={serviceActionRow(estimateTarget.request)}
-            assignment={serviceExecutorAssignment(estimateTarget.request, user)}
-            onClose={() => setEstimateTarget(null)}
-          />
-        )}
-        {approvalTarget && (
-          <EstimateApprovalModal request={approvalTarget} onClose={() => setApprovalTarget(null)} />
-        )}
-        {disputeTarget && (
-          <ServiceEstimateDisputeModal
-            request={disputeTarget}
-            onClose={() => setDisputeTarget(null)}
-          />
-        )}
-        {consumablesTarget && (
-          <ServiceRequestConsumablesModal
-            request={consumablesTarget}
-            onClose={() => setConsumablesTarget(null)}
-          />
-        )}
         {completeTarget && (
-          <ServiceCompleteModal
-            request={completeTarget.request}
-            forceWithoutDocument={completeTarget.forceWithoutDocument}
-            onClose={() => setCompleteTarget(null)}
-          />
+          <ServiceCompleteModal request={completeTarget} onClose={() => setCompleteTarget(null)} />
         )}
         {issueTarget && (
           <ServiceConsumablesIssueModal
@@ -286,6 +204,9 @@ export function useServiceRequestModals(): ServiceRequestModals {
             mode={holdTarget.mode}
             onClose={() => setHoldTarget(null)}
           />
+        )}
+        {resolveTarget && (
+          <ServiceResolveModal request={resolveTarget} onClose={() => setResolveTarget(null)} />
         )}
         {urgencyTarget && (
           <ServiceUrgencyModal request={urgencyTarget} onClose={() => setUrgencyTarget(null)} />

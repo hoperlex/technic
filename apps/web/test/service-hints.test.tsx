@@ -6,7 +6,7 @@ import {
   MODULE_GRANTS,
   OFFICE_EQUIPMENT_EXECUTOR_GRANT,
 } from '@technic/contracts';
-import { serviceClosingDocumentHint, ServiceHint } from '@entities/service-request';
+import { ServiceHint } from '@entities/service-request';
 import { mockHttp } from './http';
 import { renderWithUser } from './render';
 import {
@@ -19,7 +19,6 @@ import {
 } from './factories/service';
 import { useAuth } from '@entities/session';
 import { ServiceRequestDocuments } from '../src/pages/service/ServiceRequestDocuments';
-import { ServiceRequestEstimate } from '../src/pages/service/ServiceRequestEstimate';
 import { ServiceRequestSubjectName } from '../src/pages/service/ServiceRequestSubjectName';
 
 /**
@@ -34,10 +33,11 @@ import { ServiceRequestSubjectName } from '../src/pages/service/ServiceRequestSu
  * Порознь эти две половины зелены и бессмысленны: компонент, которому всегда передают `true`,
  * ведёт себя безупречно и показывает всё всем.
  *
- * ВТОРОЙ — ПРОВОДКА: два настоящих экрана, где признак считает вызывающий. Он и есть предмет Н14 —
+ * ВТОРОЙ — ПРОВОДКА: настоящий экран, где признак считает вызывающий. Он и есть предмет Н14 —
  * `ServiceHint` живёт в `entities` и прав не спрашивает, поэтому единственный способ ошибиться —
- * передать сюда не то булево. Экрана два, потому что случая два: предупреждение, которое обязано
- * СВЕРНУТЬСЯ, и пояснение, которое обязано ИСЧЕЗНУТЬ.
+ * передать сюда не то булево. Экран с предупреждением («Ожидаются документы» на вкладке документов)
+ * снят вместе с закрывающими бумагами (ADR 0257, раздел 3) и вместе с собственным случаем:
+ * остался случай пояснения, которое обязано ИСЧЕЗНУТЬ, и случай «баннера нет ни у кого».
  */
 
 /** Заявитель: штаб своей площадки без единой надстройки — заявки заводит, решений не принимает. */
@@ -134,7 +134,7 @@ describe('матрица подсказок: кто что видит (Р11)', (
 
 // ── Проводка признака на настоящих экранах ─────────────────────────────────
 
-/** Работы предъявлены подрядчиком, закрывающей бумаги нет ни одной: warning вкладки документов. */
+/** Работы решены, к заявке подшито одно обычное вложение: вкладка документов не требует большего. */
 const AWAITING = serviceRequest({
   status: 'done',
   service: { ...SERVICE_COUNTERPARTY },
@@ -154,38 +154,36 @@ const ON_CHECK = serviceRequest({
   },
 });
 
-/**
- * Планка наследия: у заявки без документной ревизии перечень видов прежний — три. Текст берётся
- * функцией, а не строкой: он считается по формату (Р5), и константы для него больше нет.
- */
-const AWAITING_HINT = serviceClosingDocumentHint(null);
-
 describe('признак координатора считает вызывающий (Н14)', () => {
-  it('вкладка документов: исполнителю и подрядчику — строка, ведению — плашка с описанием', () => {
-    mockHttp({});
-    renderWithUser(<ServiceRequestDocuments request={AWAITING} />, { user: IN_HOUSE });
+  it('вкладка документов не несёт баннера о недостающей бумаге ни у кого (ADR 0257)', () => {
+    for (const user of [IN_HOUSE, SERVICE_SIDE, COORDINATOR]) {
+      mockHttp({});
+      const { unmount } = renderWithUser(<ServiceRequestDocuments request={AWAITING} />, { user });
 
-    expect(screen.getByText(AWAITING_HINT)).toBeDefined();
-    expect(alerts()).toHaveLength(0);
-    expect(screen.queryByText(/Ожидаются документы/)).toBeNull();
+      // The request is done, the paper is attached as an ordinary attachment, and nobody is asked
+      // for a closing document: no strip, no plate, no word about the queue that is gone.
+      expect(alerts()).toHaveLength(0);
+      expect(screen.queryByText(/Нужен один из документов/)).toBeNull();
+      expect(screen.queryByText(/Ожидаются документы/)).toBeNull();
+      unmount();
+    }
   });
 
-  it('она же у оператора сервисной компании', () => {
+  it('загрузка документа — тому, у кого есть право на файлы заявки; у подрядчика её нет (ADR 0257)', () => {
+    // «Ведение» attaches a mailed act or invoice; the contractor lost the right (section 2,
+    // decision 6) and sees the list without the upload zone. The portal keeps no check of its own:
+    // the zone follows the right the server asks, so the two cannot part.
     mockHttp({});
+    const { unmount } = renderWithUser(<ServiceRequestDocuments request={AWAITING} />, {
+      user: COORDINATOR,
+    });
+    expect(document.querySelector('input[type="file"]')).not.toBeNull();
+    unmount();
+
     renderWithUser(<ServiceRequestDocuments request={AWAITING} />, { user: SERVICE_SIDE });
-
-    expect(screen.getByText(AWAITING_HINT)).toBeDefined();
-    expect(alerts()).toHaveLength(0);
-  });
-
-  it('она же у ведения — прежней плашкой', () => {
-    mockHttp({});
-    renderWithUser(<ServiceRequestDocuments request={AWAITING} />, { user: COORDINATOR });
-
-    expect(alerts()).toHaveLength(1);
-    expect(screen.getByText(AWAITING_HINT)).toBeDefined();
-    // Описание на месте: очередь «Ожидаются документы» разбирают именно по нему.
-    expect(screen.getByText(/Ожидаются документы/)).toBeDefined();
+    expect(document.querySelector('input[type="file"]')).toBeNull();
+    // The list itself is still his to read.
+    expect(screen.getByText('Вложение')).toBeDefined();
   });
 
   it('«аппарат на проверке» заявителю не показывается, а ведению показывается', () => {
@@ -197,98 +195,5 @@ describe('признак координатора считает вызываю�
 
     renderWithUser(<ServiceRequestSubjectName request={ON_CHECK} />, { user: COORDINATOR });
     expect(screen.getByText(/На проверке/)).toBeDefined();
-  });
-});
-
-// ── Историческая вкладка объёма работ ──────────────────────────────────────
-
-/** Строка объёма работ: содержимое здесь неважно — важно, что таблице есть что показать. */
-const ITEM = {
-  id: 'sri-1',
-  kind: 'part' as const,
-  name: 'Ролик подачи',
-  quantity: 1,
-  unitPrice: 1800,
-  amount: 1800,
-  performed: null,
-  actualQuantity: null,
-  actualAmount: null,
-  warrantyMonths: null,
-  warrantyUntil: null,
-  warrantyUntilManual: false,
-};
-
-/** Кто подписал прошлую ревизию: снимок согласования, объясняющий, на каком основании работали. */
-const APPROVAL = {
-  by: 'user-2',
-  byName: 'Операторов О. О.',
-  at: '2026-08-05T10:00:00.000Z',
-  revision: 1,
-  source: 'human' as const,
-};
-
-/**
- * Вкладка «Объём работ» внутренней заявки, у которой ревизия осталась от прошлого (Р7).
- *
- * До этой волны согласование проходил ЛЮБОЙ ремонт, поэтому строки у внутренней заявки бывают, и
- * прятать их нельзя — это основание уже принятого решения. Но шага по ним больше нет, и обычная
- * плашка состояния соврала бы в любом из трёх своих видов: «ждём решения» звало бы согласующего,
- * которого после снятия этапа не существует.
- *
- * Сохранившийся в БД `estimatePendingRevision` у фикстуры непуст намеренно: именно он и есть
- * находка Н11 — сырая колонка, которую очередь и вкладка обязаны перестать считать рабочим
- * ожиданием.
- */
-const HISTORICAL_INTERNAL = serviceRequest({
-  status: 'in_work',
-  // Подрядчика нет — заявку ведёт свой сотрудник, и объёма работ у неё не бывает (Р4).
-  service: null,
-  estimateRevision: 2,
-  estimatePendingRevision: 2,
-  estimateSubmittedAt: '2026-08-06T09:00:00.000Z',
-  estimatedTotalAmount: 1800,
-  approval: APPROVAL,
-  items: [ITEM],
-});
-
-describe('историческая вкладка объёма работ только читается (Р7)', () => {
-  const HISTORICAL_LINE = /Исторический объём работ/;
-
-  it('внутренней заявке — нейтральная строка с прошлой подписью, а не состояние ревизии', () => {
-    renderWithUser(<ServiceRequestEstimate request={HISTORICAL_INTERNAL} />, {
-      user: COORDINATOR,
-    });
-
-    expect(screen.getByText(HISTORICAL_LINE)).toBeDefined();
-    // Сохранённый pending не объявляется текущим шагом: подписывать его после снятия этапа некому.
-    expect(screen.queryByText(/ждём решения/)).toBeNull();
-    // Прошлая подпись остаётся рядом: ею объясняется, на каком основании тогда работали.
-    expect(screen.getByText(/Согласована ревизия 1/)).toBeDefined();
-    // Плашки состояния нет ни у кого — даже у ведения: правда о заявке одна на всех читателей.
-    expect(alerts()).toHaveLength(0);
-    // Строки при этом видны: спрятать их значило бы стереть основание принятого решения.
-    expect(screen.getByText('Ролик подачи')).toBeDefined();
-  });
-
-  it('пустая историческая ревизия не обещает, что объём соберёт исполнитель', () => {
-    renderWithUser(<ServiceRequestEstimate request={{ ...HISTORICAL_INTERNAL, items: [] }} />, {
-      user: COORDINATOR,
-    });
-
-    expect(screen.getByText(HISTORICAL_LINE)).toBeDefined();
-    expect(screen.queryByText(/собирает исполнитель/)).toBeNull();
-  });
-
-  it('у заявки подрядчика состояние ревизии остаётся прежним', () => {
-    renderWithUser(
-      <ServiceRequestEstimate
-        request={{ ...HISTORICAL_INTERNAL, service: { ...SERVICE_COUNTERPARTY } }}
-      />,
-      { user: COORDINATOR },
-    );
-
-    expect(screen.queryByText(HISTORICAL_LINE)).toBeNull();
-    expect(screen.getByText(/Ревизия 2 предъявлена — ждём решения/)).toBeDefined();
-    expect(alerts()).toHaveLength(1);
   });
 });

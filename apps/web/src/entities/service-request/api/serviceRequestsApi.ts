@@ -3,20 +3,15 @@ import type {
   ServiceRequestBulkResultDto,
   ServiceRequestBulkStatusDto,
   ServiceRequestWithMailDto,
-  ApproveServiceEstimateInput,
   CompleteServiceRequestInput,
   CreateServiceRequestInput,
   DeclineServiceRequestInput,
-  PutServiceConsumablesInput,
-  PutServiceEstimateBreakdownInput,
-  PutServiceEstimateInput,
   PutServiceExecutorsInput,
+  ResolveServiceRequestInput,
   RequestHistoryEntryDto,
   ServiceFileKind,
   ServiceRequestDto,
   MarkServiceChatReadInput,
-  OpenServiceEstimateDisputeInput,
-  ResolveServiceEstimateDisputeInput,
   SendServiceChatMessageInput,
   ServiceChatMessageDto,
   ServiceChatPageDto,
@@ -24,7 +19,6 @@ import type {
   ServiceWarrantyRowDto,
   SetServiceConsumablesIssuedInput,
   SetServiceUrgencyInput,
-  SubmitServiceEstimateInput,
   UpdateServiceRequestInput,
 } from '@technic/contracts';
 import {
@@ -195,84 +189,6 @@ export const serviceRequestsApi = {
   resume: (id: string, body: CommentInput) => patch<ServiceRequestDto>(id, '/resume', body),
 
   /**
-   * Состав объёма работ целиком: это документ, и «добавить строку» без остальных строк не имеет
-   * смысла. Поэтому PUT, а не POST по строке. Имена ручек и полей при этом прежние (`estimate`,
-   * Р17): переименовалось слово для человека, а не схема базы и матрица прав.
-   *
-   * Ручка отвечает 409, пока висит непогашенное предъявление (Р9): статуса-замка больше нет, и
-   * править цифры под открытым окном согласования нельзя — согласующий подписал бы не то, что
-   * видел. Ключ от замка один — «вернуть в правку» ниже.
-   */
-  saveEstimate: (id: string, body: PutServiceEstimateInput) =>
-    apiFetch<ServiceRequestDto>(`${PATH}/${id}/estimate`, { method: 'PUT', body }),
-  /**
-   * Раскладка свободной записи по графам (план
-   * `docs/office-equipment-free-estimate-and-executor-scope-plan.md`, Р2; ответ В9 заказчика от
-   * 09.09.2026). Тело по составу то же, что у соседки выше, — и это РАЗНЫЕ двери, а не одна с
-   * флагом.
-   *
-   * Соседку открывает `serviceRequests.estimate` — автор объёма работ, исполнитель, — и правит он
-   * черновик: состав заменяется, номер ревизии и подписи не трогаются. Эту открывает
-   * `serviceRequests.estimateRewrite` — «Ведение», переносящее присланный подрядчиком перечень в
-   * графы, — и по СОГЛАСОВАННОЙ ревизии она делает другое: поднимает номер, снимает подпись,
-   * пересчитывает итог и ставит новое предъявление, потому что подписанное содержимое под прежней
-   * ревизией не меняется (ADR 0133). Заявка после неё ждёт новой подписи.
-   *
-   * Отказы у неё свои, и портал их не предугадывает: 409 под висящим предъявлением (согласующий
-   * подписал бы не то, что видел) и 422 вне статуса «В работе» — отложенную сперва возобновляют, у
-   * «Новой» объёма работ ещё нет, а после закрытия работ строки несут факт и гарантии.
-   */
-  saveEstimateBreakdown: (id: string, body: PutServiceEstimateBreakdownInput) =>
-    apiFetch<ServiceRequestDto>(`${PATH}/${id}/estimate/breakdown`, { method: 'PUT', body }),
-  /**
-   * Предъявление объёма работ: ревизия +1, либо гарантийный ремонт без оплаты (Р27). Статуса не
-   * двигает (Р8) — поднимает ревизию и ставит непогашенное предъявление, по которому очередь
-   * переводит заявку на сторону согласования. Повторное предъявление заперто тем же 409 (Р9):
-   * иначе исполнитель подменил бы снимок суммы под уже открытым окном согласования.
-   */
-  submitEstimate: (id: string, body: SubmitServiceEstimateInput) =>
-    patch<ServiceRequestDto>(id, '/estimate/submit', body),
-  /**
-   * Согласование и отклонение — одна ручка: у них одно право, одна область и один момент. Статуса
-   * согласие не двигает (Р8) — гасит предъявление, и заявка остаётся «В работе»; отказ, наоборот,
-   * закрывает её в «Отменена» и несёт с собой причину и решение — «что делаем вместо» (Р12).
-   */
-  decideEstimate: (id: string, body: ApproveServiceEstimateInput) =>
-    patch<ServiceRequestDto>(id, '/estimate/approval', body),
-  /**
-   * Возврат объёма работ в правку (Р9) — единственный путь изменить состав после предъявления.
-   * Снимает обе отметки: подпись согласования (как раньше) и непогашенное предъявление, — поэтому
-   * ручка отпирает и правку состава, и повторное предъявление сразу.
-   */
-  reopenEstimate: (id: string, body: ReasonInput) =>
-    patch<ServiceRequestDto>(id, '/estimate/reopen', body),
-
-  /**
-   * Спор об освобождении от подписи — две ручки, а не одна с полем «исход» (Р9 плана
-   * `docs/office-equipment-on-site-and-invoice-estimate-plan.md`).
-   *
-   * Открытие останавливает заявку заморозкой с видом «спор» и требует причину: ею объясняют
-   * исполнителю, почему работу остановили. Разрешение несёт исход, а КУДА от него уйдёт заявка,
-   * решает матрица сервера («откуда открыт × исход»): портал про эти статусы не знает и знать не
-   * должен — вторая матрица разошлась бы с первой молча.
-   */
-  openEstimateDispute: (id: string, body: OpenServiceEstimateDisputeInput) =>
-    patch<ServiceRequestDto>(id, '/estimate/dispute', body),
-  resolveEstimateDispute: (id: string, body: ResolveServiceEstimateDisputeInput) =>
-    patch<ServiceRequestDto>(id, '/estimate/dispute/resolution', body),
-
-  /**
-   * Состав строк номенклатуры целиком (Н9), как и объём работ: это список того, что просят, и
-   * «добавить одну позицию» без остальных заставляло бы сервер угадывать, снимали ли что-то. Пустой
-   * список
-   * ручка не принимает — заявка на расходники без строк это заявка без предмета.
-   *
-   * Правится он только до первой отметки о выдаче: строка, за которой числится движение склада, —
-   * уже основание записи на складе, и сервер отвечает на такую правку 409.
-   */
-  putConsumables: (id: string, body: PutServiceConsumablesInput) =>
-    apiFetch<ServiceRequestDto>(`${PATH}/${id}/consumables`, { method: 'PUT', body }),
-  /**
    * Правка факта выдачи (Р6). Склад двигает **изменение факта**, а не смена статуса: каждая правка
    * порождает событие журнала на разницу — было 2, стало 3, значит со склада уйдёт одна штука.
    * Отсюда `PATCH` и только тронутые строки: состава заявки эта ручка не касается.
@@ -286,13 +202,18 @@ export const serviceRequestsApi = {
   accept: (id: string, body: CommentInput) => patch<ServiceRequestDto>(id, '/accept', body),
   rework: (id: string, body: ReasonInput) => patch<ServiceRequestDto>(id, '/rework', body),
   /*
-   * Визы отдела ИТ здесь больше нет (ADR 0145, Р10): подпись под объёмом работ одна, и ставит её
-   * назначенный сотрудник — `decideEstimate`. Ручка `/it-approval` снята и с сервера; клиентский
-   * метод, оставленный «на всякий случай», звал бы её в 404.
-   *
-   * Поля визы у заявки при этом живы и читаются: подпись, поставленная до этого выпуска, — правда
-   * о том, что тогда решили, и карточка обязана её показывать.
+   * There is no method for the IT department visa (ADR 0145, Р10): the `/it-approval` door is gone
+   * from the server too, and a method kept «just in case» would call it into a 404. The visa fields
+   * of a request stay alive and readable: a signature placed before that release is the truth about
+   * what was decided then, and the card must show it.
    */
+  /**
+   * «Решена» by hand (ADR 0257): the reason and the version, no completion window. The answer is
+   * `{ request, mail }` like the status door, so the portal can tell a closing whose letter did not
+   * go from one whose letter did.
+   */
+  resolve: (id: string, body: ResolveServiceRequestInput) =>
+    patch<ServiceRequestWithMailDto>(id, '/resolve', body),
   /** Только отмена и административные откаты (Р18) — остальное ходит своими ручками. */
   /** Отмена и откаты: ответ несёт исход письма — отменённую заявку служба тоже должна узнать. */
   changeStatus: (id: string, body: ServiceStatusChangeInput) =>

@@ -1,13 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import type { AuthUser, ServiceRequestDto, ServiceRequestItemDto } from '@technic/contracts';
+import type { AuthUser, ServiceRequestDto } from '@technic/contracts';
 import { json, mockHttp, type RouteMap } from './http';
 import { renderWithUser } from './render';
 import { emptyList, list } from './factories/common';
 import { authUser } from './factories/auth';
 import {
   assignedServiceRequest,
-  estimatePendingServiceRequest,
   heldServiceRequest,
   serviceCustomer,
   serviceExecutor,
@@ -43,9 +42,7 @@ import { RequestsTab } from '../src/pages/service/RequestsTab';
 
 const OPERATOR: AuthUser = serviceOperator();
 /** Исполнитель: назначен на заявку контрагентом-сервисом — свой шаг по циклу у него есть. */
-const EXECUTOR: AuthUser = serviceExecutor({
-  features: ['service_estimate_document_mode', 'service_estimate_exemption'],
-});
+const EXECUTOR: AuthUser = serviceExecutor();
 /** Заказчик: тот же штаб, но без надстройки — решений по заявке не принимает (Р102). */
 const CUSTOMER: AuthUser = serviceCustomer();
 
@@ -385,121 +382,77 @@ describe('«Записать перемещение техники» ушло и
   });
 });
 
-/** Строка объёма работ: без неё вкладка отвечает «объёма работ пока нет» и решений не предлагает. */
-const ESTIMATE_ITEM: ServiceRequestItemDto = {
-  id: 'sri-1',
-  kind: 'part',
-  name: 'Ролик подачи',
-  quantity: 1,
-  unitPrice: 1800,
-  amount: 1800,
-  performed: null,
-  actualQuantity: null,
-  actualAmount: null,
-  warrantyMonths: null,
-  warrantyUntil: null,
-  warrantyUntilManual: false,
-};
-
-/** Заявка с непогашенным предъявлением: решение по объёму работ ждут именно от оператора. */
-const pendingEstimate = () =>
-  estimatePendingServiceRequest({ items: [ESTIMATE_ITEM], estimatedTotalAmount: 1800 });
-
 /**
- * Согласование объёма работ: из меню карточки снято, в меню списка осталось.
+ * «Решена» by hand and «В работу» by hand (ADR 0257, decisions 2 and 6): the operator's two moves.
  *
- * Оба решения стоят кнопками под самой таблицей объёма работ — просьба заказчика дословно, — и
- * второй ручки к ним в том же окне быть не должно. В списке же ни таблицы, ни вкладок не видно, и
- * меню там единственный адрес: снимать пункт оттуда значило бы отнимать работу, а не убирать дубль.
+ * Both stand in the menu of the list and of the card AND on the status tag — they are the main
+ * steps, not tag-only arcs. The tag half is read in the same place as the menu half, and the
+ * executor's side is the anchor: the same request offers him neither move.
  */
-/**
- * Э5: назначение получило быстрый вход в строке — и пункт ушёл из меню ТОЛЬКО там.
- *
- * Разделение по видам списка выглядит непоследовательным, пока не спросить «где человек нажмёт»:
- * на десктопе рядом с меню помещается кнопка, а в карточке списка на телефоне кнопок нет ни у
- * чего — там шит и есть единственный адрес действия. Снятый и там пункт означал бы отнятое
- * переназначение, то есть ровно ту находку Н3, из-за которой Э5 и ждал своего входа.
- */
-describe('назначение: кнопка в строке, пункт — на телефоне (Э5)', () => {
-  const ASSIGN_ITEM = 'Изменить исполнителей';
+describe('«В работу» и «Решена» у «Ведения»: меню и тег (ADR 0257)', () => {
+  const NEW_ASSIGNED = assignedServiceRequest({ status: 'new' });
+  const IN_WORK = assignedServiceRequest({ status: 'in_work' });
 
-  /** Кнопка берёт подпись у готового пункта, поэтому ищется по доступному имени, а не по иконке. */
-  const assignButtonInRow = (): HTMLElement | undefined =>
-    [...document.querySelectorAll<HTMLElement>('button')].find(
-      (el) => el.getAttribute('aria-label') === ASSIGN_ITEM,
+  for (const place of PLACES) {
+    it(`«Принять в работу» и «Решить заявку» у «Ведения» в меню: ${place.name}`, async () => {
+      const labels = await labelsAt(place, OPERATOR, NEW_ASSIGNED);
+
+      expect(labels).toContain('Принять в работу');
+      expect(labels).toContain('Решить заявку');
+    });
+
+    it(`на теге те же ходы: ${place.name}`, async () => {
+      renderTab(OPERATOR, [NEW_ASSIGNED], place.viewport);
+      await screen.findByText('СО-14');
+      const tag = await tagChoicesAt(place, 'Назначена');
+
+      expect(tag).toContain('«В работе» · принять в работу');
+      expect(tag).toContain('«Решена» · решить заявку');
+    });
+
+    it(`«Решить заявку» и по «В работе»: ${place.name}`, async () => {
+      expect(await labelsAt(place, OPERATOR, IN_WORK)).toContain('Решить заявку');
+    });
+  }
+
+  it('исполнителю «Решена» не предлагается ни в меню, ни на теге', async () => {
+    const { menu, tag } = await menuAndTagAt(PLACES[0]!, EXECUTOR, IN_WORK, 'В работе');
+
+    expect(menu).not.toContain('Решить заявку');
+    expect(tag).not.toContain('«Решена» · решить заявку');
+    // Anchor: his own step is on the tag.
+    expect(tag).toContain('«Решена» · закрыть работы');
+  });
+
+  it('заявителю обе кнопки закрыты', async () => {
+    renderTab(CUSTOMER, [NEW_ASSIGNED]);
+    await screen.findByText('СО-14');
+    const labels = await menuLabelsOrNone(PLACES[0]!);
+
+    expect(labels).not.toContain('Принять в работу');
+    expect(labels).not.toContain('Решить заявку');
+  });
+
+  it('из «Решена» повторно решить нельзя ни у кого', async () => {
+    const labels = await labelsAt(
+      PLACES[0]!,
+      authUser({ role: 'admin' }),
+      assignedServiceRequest({ status: 'done' }),
     );
 
-  it('в меню строки пункта нет, а кнопка рядом — есть', async () => {
-    // Заявка уже назначена: у первого назначения подпись другая («Назначить исполнителей»), и
-    // проверять надо именно переназначение — то, что до Э5 быстрого входа не имело вовсе.
-    const labels = await labelsAt(PLACES[0]!, OPERATOR, assignedServiceRequest());
-
-    expect(labels).not.toContain(ASSIGN_ITEM);
-    expect(assignButtonInRow()).toBeDefined();
+    expect(labels).not.toContain('Решить заявку');
   });
 
-  it('кнопка открывает то же окно, что и пункт меню', async () => {
-    renderTab(OPERATOR, [assignedServiceRequest()]);
-    await screen.findByText('СО-14');
-
-    fireEvent.click(assignButtonInRow()!);
-    // Окно назначения — то же самое, что открывал пункт: проверяется по заголовку, а не по вызову
-    // обработчика, иначе тест подтверждал бы сам себя.
-    // Заголовок окна назначения меняется вместе с составом: у назначенной заявки он такой же,
-    // как подпись пункта, — «Изменить исполнителей» (`AssignServiceModal`).
-    expect(await screen.findByRole('dialog')).toBeDefined();
-    expect(document.querySelector('.ant-modal-title')?.textContent).toBe(ASSIGN_ITEM);
-  });
-
-  it('на телефоне пункт остаётся: кнопок в карточке списка нет', async () => {
-    const labels = await labelsAt(PLACES[1]!, OPERATOR, assignedServiceRequest());
-
-    expect(labels).toContain(ASSIGN_ITEM);
-  });
-});
-
-describe('решения по объёму работ: в списке пунктами, в карточке кнопками', () => {
-  /** Кнопка решения под таблицей объёма работ по её видимой подписи. */
-  const decisionButton = (label: string): HTMLElement | undefined =>
-    [...document.querySelectorAll<HTMLElement>('button')].find((el) => el.textContent === label);
-
-  for (const place of LIST_PLACES) {
-    it(`оба решения на месте: ${place.name}`, async () => {
-      const labels = await labelsAt(place, OPERATOR, pendingEstimate());
-
-      expect(labels).toContain('Согласовать объём работ');
-      expect(labels).toContain('Не согласовать объём работ');
-    });
-  }
-
-  for (const place of CARD_PLACES) {
-    it(`решений в меню нет: ${place.name}`, async () => {
-      const labels = await labelsAt(place, OPERATOR, pendingEstimate());
-
-      expect(labels).not.toContain('Согласовать объём работ');
-      expect(labels).not.toContain('Не согласовать объём работ');
-      // Якорь: меню карточки не опустело заодно — отмена и заморозка из него не вычёркивались.
-      expect(labels).toContain('Отменить заявку');
-    });
-  }
-
-  it('под таблицей объёма работ обе кнопки на месте: действие не отняли, а перенесли', async () => {
-    renderTab(OPERATOR, [pendingEstimate()]);
+  it('пункт открывает окно «Решена» с одним полем причины внутри карточки', async () => {
+    renderTab(OPERATOR, [IN_WORK]);
     await openCard();
+    fireEvent.click(screen.getAllByLabelText('Изменить статус: В работе').at(-1)!);
+    fireEvent.click(await screen.findByText('«Решена» · решить заявку'));
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Объём работ' }));
-
-    /*
-     * Подписи под таблицей короче меню («Согласовать» вместо «Согласовать объём работ»): рядом
-     * стоит сама таблица, и повторять её название кнопке незачем. Проверяются они именно потому,
-     * что это ЕДИНСТВЕННЫЙ оставшийся в карточке вход: пропади кнопки вместе с пунктами — заявку
-     * стало бы нечем согласовать, не выходя из окна.
-     *
-     * Поиском по видимой подписи, а не по доступному имени: у обеих кнопок есть иконка, и antd
-     * подмешивает её имя в имя кнопки («audit Согласовать»).
-     */
-    await waitFor(() => expect(decisionButton('Согласовать')).toBeDefined());
-    expect(decisionButton('Не согласовано')).toBeDefined();
+    expect(await screen.findByText('Решена: СО-14')).toBeDefined();
+    expect(screen.getByLabelText('Причина')).toBeDefined();
+    // The completion window did not open: no date, no «Что сделали».
+    expect(screen.queryByLabelText('Дата выполнения')).toBeNull();
   });
 });
 
@@ -511,44 +464,16 @@ describe('решения по объёму работ: в списке пунк�
  * проверяется её собственный набор, а не общий список.
  */
 describe('оставленные пункты живы', () => {
-  it('исполнителю по «В работе» меню строки предлагает «Работы выполнены»', async () => {
+  it('исполнителю по «В работе» меню строки не предлагает сметы: «Работы выполнены» снято', async () => {
     const labels = await labelsAt(
       LIST_PLACES[0]!,
       EXECUTOR,
       assignedServiceRequest({ status: 'in_work' }),
     );
 
-    expect(labels).toContain('Работы выполнены');
-  });
-
-  /*
-   * In the card the same step is a button on the «Объём работ» tab (workflow-fixes plan Р10): the
-   * item is struck from the card menu in both forms and taken READY by the tab, so the label and
-   * the window are the menu's. The contractor's card has no other menu item in this state, so the
-   * «Действия» button may be absent altogether — `menuLabelsOrNone` reads that as an empty menu.
-   */
-  for (const place of CARD_PLACES) {
-    it(`из карточки — кнопкой на вкладке «Объём работ», а не пунктом: ${place.name}`, async () => {
-      renderTab(EXECUTOR, [assignedServiceRequest({ status: 'in_work' })], place.viewport);
-      await screen.findByText('СО-14');
-      expect(await menuLabelsOrNone(place)).not.toContain('Работы выполнены');
-    });
-  }
-
-  it('кнопка на вкладке «Объём работ» открывает то же окно, что и пункт меню', async () => {
-    renderTab(EXECUTOR, [assignedServiceRequest({ status: 'in_work' })]);
-    await openCard();
-    fireEvent.click(screen.getByRole('tab', { name: 'Объём работ' }));
-    const button = await waitFor(() => {
-      const found = [...document.querySelectorAll<HTMLElement>('button')].find(
-        (el) => el.textContent === 'Работы выполнены',
-      );
-      if (!found) throw new Error('на вкладке нет кнопки денежного шага');
-      return found;
-    });
-    fireEvent.click(button);
-    // The window of the «work done» door, titled by the editor itself (`estimateEditorModalTitle`).
-    expect(await screen.findByText('Работы выполнены СО-14')).toBeDefined();
+    expect(labels).not.toContain('Работы выполнены');
+    // Anchor: the menu did open, and his other moves are there.
+    expect(labels).toContain('Обсуждение');
   });
 
   it('оператору по «В работе» — заморозка, срочность, обсуждение и отмена', async () => {
@@ -733,7 +658,8 @@ describe('«Редактировать» и «Удалить» у сисадми
 describe('«Вернуть в „Новую“» показывается только держателю права статуса', () => {
   /** He is also the named executor of this request (`user-9`) — exactly where a rollback matters. */
   const IN_WORK: ServiceRequestDto = assignedServiceRequest({ status: 'in_work' });
-  const ROLLBACK_CHOICE = '«Новая» · откатить приём в работу';
+  // The executors stay on the request, so the tag will call it «Назначена» (ADR 0252).
+  const ROLLBACK_CHOICE = '«Назначена» · откатить приём в работу';
 
   for (const place of PLACES) {
     it(`у сисадмина пункта нет ни в меню, ни на теге: ${place.name}`, async () => {
@@ -762,7 +688,7 @@ describe('«Вернуть в „Новую“» показывается тол
  * that very place offers it. The tag half is also the anchor against an empty green — a menu that
  * never opened returns nothing, and "not in the menu" alone would pass on a broken portal.
  */
-describe('шесть дуг статуса живут только на теге (Э6)', () => {
+describe('семь дуг статуса живут только на теге (Э6, ADR 0257)', () => {
   const ADMIN: AuthUser = authUser({ role: 'admin' });
   const ACT = [serviceRequestFile('act')];
   const ARCS: {
@@ -781,7 +707,7 @@ describe('шесть дуг статуса живут только на теге
     },
     {
       item: 'Вернуть в «Новую»',
-      choice: '«Новая» · откатить приём в работу',
+      choice: '«Назначена» · откатить приём в работу',
       status: 'В работе',
       user: OPERATOR,
       request: assignedServiceRequest({ status: 'in_work' }),
@@ -806,6 +732,13 @@ describe('шесть дуг статуса живут только на теге
       status: 'Закрыта',
       user: ADMIN,
       request: serviceRequest({ status: 'accepted' }),
+    },
+    {
+      item: 'Откатить в «Новую»',
+      choice: '«Новая» · откатить решённую заявку',
+      status: 'Решена',
+      user: ADMIN,
+      request: serviceRequest({ status: 'done' }),
     },
     {
       item: 'Вернуть в работу',

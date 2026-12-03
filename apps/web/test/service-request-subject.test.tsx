@@ -5,12 +5,11 @@ import { openSelectOptions, selectOption } from './antd';
 import { json, mockHttp, type HttpMock, type RouteMap } from './http';
 import { renderWithUser } from './render';
 import { departmentUser } from './factories/auth';
-import { emptyList, list } from './factories/common';
+import { list } from './factories/common';
 import { equipmentSelectorOption, equipmentSelectorRoutes } from './factories/officeEquipment';
 import { serviceCustomer, serviceOperator, serviceRequest } from './factories/service';
 import { objectDto } from './factories/waste';
 import { ServiceRequestForm } from '../src/pages/service/ServiceRequestForm';
-import { ServiceRequestConsumablesModal } from '../src/pages/service/ServiceRequestConsumables';
 
 /**
  * Предмет заявки на обслуживание: аппарат ВНЕ своей области и срочность по праву (план
@@ -383,27 +382,5 @@ describe('какие ручки спрашивает форма (Р1)', () => {
      * компании. Мока у неё в этом файле нет вовсе, так что запрос упал бы и сам.
      */
     expect(http.countOf('GET /office-equipment')).toBe(0);
-  });
-});
-
-describe('окно расходников осталось на обычной выдаче (Р1)', () => {
-  it('состав спрашивает справочник, а не селектор: подбор идёт по модели', async () => {
-    // Модель — единственное, чем окно подбирает подходящие позиции, и в проекции селектора её нет
-    // вовсе: перевести окно на неё значило бы оставить исполнителя без подбора.
-    const http = mockHttp({
-      'GET /office-equipment': () => json(emptyList()),
-      'GET /office-equipment-consumables': () => json(emptyList()),
-      'PUT /service-requests/:id/consumables': () => json(serviceRequest()),
-    });
-    renderWithUser(
-      <ServiceRequestConsumablesModal
-        request={serviceRequest({ kind: 'consumable' })}
-        onClose={() => {}}
-      />,
-      { user: OPERATOR },
-    );
-
-    await waitFor(() => expect(http.countOf('GET /office-equipment')).toBeGreaterThan(0));
-    expect(http.countOf('GET /office-equipment/selector')).toBe(0);
   });
 });

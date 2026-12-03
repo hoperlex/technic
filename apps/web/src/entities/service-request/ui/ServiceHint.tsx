@@ -12,15 +12,16 @@ import { Alert, Typography } from 'antd';
  * координатору — нынешняя плашка без изменения слов и уровня; остальным `info` и `success` не
  * рисуются вовсе, а `warning` сворачивается в мелкую серую строку с одним заголовком.
  *
- * ПОЧЕМУ СВОРАЧИВАЕТСЯ, А НЕ ИСЧЕЗАЕТ. `warning` в модуле означает причину блокировки — «правка
- * закрыта предъявлением», «нет закрывающего документа», — то есть ответ на вопрос «почему кнопка
- * не работает». Спрячь мы её, человек упёрся бы в погашенную кнопку без единого объяснения на
- * экране, и первым его действием стал бы звонок в ИТ-службу — ровно тот, ради отмены которого
- * модуль и заводился.
+ * WHY IT FOLDS INSTEAD OF DISAPPEARING. `warning` in the module is what the click costs or why a
+ * button does not work: today «Факт закрытия будет стёрт» on the return for rework (the blocking
+ * reasons of earlier editions — «правка закрыта предъявлением», «нет закрывающего документа» — left
+ * with the estimate circle and the closing-document bar, ADR 0257). Hide it and a person would hit
+ * a dead button or an unexpected cost with no explanation on the screen, and the first thing they
+ * would do is call the IT service — the very call this module was introduced to cancel.
  *
  * ПОЧЕМУ КОМПОНЕНТ ЖИВЁТ В `entities`, А НЕ В `features`. Первым наброском был слайс
  * `features/service-hints` (находка Н14) — и он невозможен: подсказки стоят в `service-accept`,
- * `service-consumables-issue`, `estimate-editor` и на страницах карточки, а границы проекта
+ * `service-consumables-issue`, `service-complete` и на страницах карточки, а границы проекта
  * запрещают `feature → feature`. Слой сущностей ниже всех вызывающих и виден им всем.
  *
  * ПОЧЕМУ КОМПОНЕНТ НЕ СПРАШИВАЕТ ПРАВА САМ. Две причины, и каждой хватило бы одной. Первая

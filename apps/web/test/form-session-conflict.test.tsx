@@ -1,20 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
-import { useQuery, type QueryClient } from '@tanstack/react-query';
-import type {
-  AutoPartReceiptDto,
-  ServiceRequestDto,
-  ServiceRequestItemDto,
-} from '@technic/contracts';
+import type { QueryClient } from '@tanstack/react-query';
+import type { AutoPartReceiptDto } from '@technic/contracts';
 import { autoPartReceiptKeys } from '@entities/auto-part-receipt';
-import { serviceRequestKeys, serviceRequestsApi } from '@entities/service-request';
-import { EstimateEditorModal } from '../src/features/estimate-editor';
 import { AutoPartReceiptCardModal } from '../src/pages/garage/AutoPartReceiptCardModal';
 import { json, mockHttp, type HttpMock, type MockResponse } from './http';
 import { renderWithUser } from './render';
 import { authUser } from './factories/auth';
 import { emptyList } from './factories/common';
-import { SERVICE_COUNTERPARTY, serviceExecutor, serviceRequest } from './factories/service';
 
 /**
  * The way out of a version conflict without losing the input (stage 5 plan §4.5, decision R6-a;
@@ -22,8 +15,6 @@ import { SERVICE_COUNTERPARTY, serviceExecutor, serviceRequest } from './factori
  *
  * - The receipt windows used to close on 409 together with what was typed; now they stay open, the
  *   receipt is reread, and the notice offers "Reload".
- * - The scope-of-work window answered 409 with a toast only: nothing reread the request, and the
- *   person could not see what had changed. Now it rereads its own request, and the notice appears.
  * - The receipt card closed on any error of its query, a background one included, and took the
  *   edit and mark windows with it.
  */
@@ -194,64 +185,5 @@ describe('receipt card and a failed reread', () => {
     await failReread(setup, json({ code: 'not_found', message: 'Чек не найден' }, 404));
 
     await waitFor(() => expect(setup.onClose).toHaveBeenCalled());
-  });
-});
-
-/* ─── scope-of-work window ───────────────────────────────────────────────────────────────────── */
-
-function item(name: string): ServiceRequestItemDto {
-  return {
-    id: 'sri-1',
-    kind: 'service',
-    name,
-    quantity: 1,
-    unitPrice: 1800,
-    amount: 1800,
-    performed: null,
-    actualQuantity: null,
-    actualAmount: null,
-    warrantyMonths: null,
-    warrantyUntil: null,
-    warrantyUntilManual: false,
-  };
-}
-
-const REQUEST: ServiceRequestDto = serviceRequest({
-  status: 'in_work',
-  service: { ...SERVICE_COUNTERPARTY },
-  estimatePendingRevision: null,
-  items: [item('Замена узла подачи')],
-});
-
-/** The card as the service request view holds it: the window gets the live request from it. */
-function Card() {
-  const { data } = useQuery({
-    queryKey: serviceRequestKeys.detail(REQUEST.id),
-    queryFn: () => serviceRequestsApi.get(REQUEST.id),
-  });
-  return <EstimateEditorModal request={data ?? null} onClose={() => {}} />;
-}
-
-describe('scope-of-work window on 409', () => {
-  it('rereads its own request, keeps the composition and shows the notice', async () => {
-    let current = REQUEST;
-    const http = mockHttp({
-      'GET /service-requests/:id': () => json(current),
-      'PUT /service-requests/:id/estimate': () => {
-        current = { ...REQUEST, version: REQUEST.version + 1, items: [item('Чистка')] };
-        return json({ code: 'version_conflict', message: 'Заявку изменили' }, 409);
-      },
-    });
-    renderWithUser(<Card />, { user: serviceExecutor() });
-    const description = () => screen.getByLabelText('Описание объёма работ') as HTMLTextAreaElement;
-    await waitFor(() => expect(description().value).toBe('Замена узла подачи'));
-    fireEvent.change(description(), { target: { value: 'Замена узла подачи и ролика' } });
-
-    fireEvent.click(screen.getByText('Сохранить черновик'));
-    await waitFor(() => expect(http.countOf('PUT /service-requests/:id/estimate')).toBe(1));
-
-    await waitFor(() => expect(http.countOf('GET /service-requests/:id')).toBe(2));
-    expect(await screen.findByText(NOTICE)).toBeDefined();
-    expect(description().value).toBe('Замена узла подачи и ролика');
   });
 });

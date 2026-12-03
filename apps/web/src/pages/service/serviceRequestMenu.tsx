@@ -11,21 +11,18 @@ import {
 import {
   allowedServiceStatusTransitions,
   canAssignServiceExecutors,
-  canForceCompleteServiceWithoutDocument,
+  canResolveServiceRequest,
   canStartServiceWork,
   canDeclineServiceRequest,
   canResumeService,
-  hasServiceClosingDocument,
   holdsServiceStatusRight,
   serviceIsFirstAssignment,
   serviceRequestConsumablesAreOurs,
-  serviceRequestNeedsClosingDocument,
   type ServiceRequestDto,
 } from '@technic/contracts';
 import type { HoldMode } from '@features/service-hold';
 import { serviceAcceptLock, type ServiceMenuItem } from './serviceStatusChoices';
 import type { ServiceMenuContext } from './serviceRequestModals';
-import { serviceEstimateMenuItems } from './serviceRequestEstimateMenu';
 import { serviceRequestExtraItems } from './serviceRequestExtras';
 import { serviceReasonPrompts } from './serviceRequestPrompts';
 import {
@@ -35,32 +32,32 @@ import {
 } from './serviceRequestRow';
 
 /**
- * Перечень действий заявки: что субъекту доступно и как это подписано.
+ * The list of a request's actions: what the subject may do and how it is labelled.
  *
- * Отдельно от хука (`serviceRequestActions`), потому что это два разных предмета. Там живут
- * мутации, подтверждения и владение окнами — **чем** действие делается; здесь — **что доступно и
- * как называется**. Разрез появился вместе с Р11: доступность уехала в предикаты контрактов, и
- * перечень пунктов перестал зависеть от чего-либо, кроме заявки и субъекта, — то есть стал чистой
- * функцией, которую можно прочитать целиком, не разбираясь в кэше запросов.
+ * Separate from the hook (`serviceRequestActions`) because the two are different subjects. The hook
+ * owns the mutations, the confirmations and the windows — HOW an action is done; this file is
+ * WHAT is available and what it is called. Availability lives in the contracts' predicates, so the
+ * list is a pure function of the request and the subject and can be read whole without the query
+ * cache.
  *
- * Ищутся действия двумя способами, и это не разнобой. Там, где действие осталось переходом
- * (принять в работу, закрыть работы, приёмка, отмена, заморозка), спрашивается **коридор**
- * `allowedServiceStatusTransitions` — одна функция на сервер и портал. Там, где действие переходом
- * быть перестало (назначение, отказ, предъявление объёма работ, согласование, возврат в правку),
- * дуги нет вовсе, и спрашивается **свой предикат** Р11. Ищи мы их по-прежнему в коридоре —
- * `has('assigned')`, `has('new')`, `has('estimate_review')`, — пункты просто исчезли бы с экрана, и
- * ошибка была бы молчаливой: сервер разрешает, портал не рисует.
+ * Items are found in two ways, and that is not inconsistency. Where the action is still a
+ * transition (take into work, close the works, accept, cancel, hold), the CORRIDOR
+ * `allowedServiceStatusTransitions` is asked — one function for the server and the portal. Where
+ * the action stopped being a transition (assignment, decline, «Решена» by hand), there is no arc,
+ * and the action's OWN predicate is asked. Looked for in the corridor, those items would vanish
+ * from the screen silently: the server allows, the portal does not draw.
  *
- * Второй карты правил портал не держит ни в одном из двух случаев: разойдись она с сервером, кнопка
- * вела бы в 403 либо пропадала бы у того, кому действие разрешено, — и обнаружилось бы это на
- * экране, а не в тестах.
+ * The portal keeps no second map of the rules in either case: were it to drift from the server, a
+ * button would lead to a 403 or vanish for whom the action is allowed, and it would show on the
+ * screen, not in the tests.
  *
- * Здесь — только **ход заявки по циклу**. Всё, что делают вокруг неё, не двигая, живёт соседним
- * модулем (`serviceRequestExtras`): состав номенклатуры, отметка выдачи, срочность, обсуждение,
- * перемещение техники. Граница проведена по смыслу, а не по длине файла — ход
- * заявки меняется вместе с циклом, обстоятельства живут своей жизнью, — и порядок пунктов ей
- * следует: сперва ход, затем обстоятельства, и отмена последней, потому что она отнимает работу
- * целиком.
+ * Only the MOVE of the request along the cycle is here. What is done around it without moving it
+ * lives in the neighbouring module (`serviceRequestExtras`): the issue mark, urgency, the
+ * discussion, the move of the equipment. The line is drawn by meaning, not by file length — the
+ * move changes with the cycle, the circumstances live their own life — and the order of the items
+ * follows it: the move first, then the circumstances, and the cancel last because it takes the
+ * work away whole. The estimate items that used to stand between them are gone with the estimate
+ * circle (ADR 0257).
  */
 
 /*
@@ -101,7 +98,19 @@ export function serviceRequestMenuItems(
    * общим для любого будущего слагаемого чтения.)
    */
   const mayAct = mayActOnServiceRequest(request, ctx.user);
-  const allowed = allowedServiceStatusTransitions(request.status, ctx.user, assignment, ctx.can);
+  /*
+   * The executors row goes into the corridor as its last argument (ADR 0257, decision 4): a request
+   * resolved without executors is rolled back to «Новая», one with executors to «В работе», and
+   * the corridor drops the arc the door would answer 422 to. Without the row the menu would draw
+   * «Вернуть на доработку» for a request nobody can rework.
+   */
+  const allowed = allowedServiceStatusTransitions(
+    request.status,
+    ctx.user,
+    assignment,
+    ctx.can,
+    row,
+  );
   const has = (status: (typeof allowed)[number]) => allowed.includes(status);
   const items: ServiceMenuItem[] = [];
   const ask = ctx.modals.ask;
@@ -130,23 +139,21 @@ export function serviceRequestMenuItems(
   }
 
   /*
-   * «Принять в работу» (Р6) — из «Новой»: промежуточной «Назначенной» между заведением и работой
-   * больше нет.
+   * «Принять в работу» (Р6) — from «Новой»: there is no intermediate «Назначенная» between the
+   * creation and the work.
    *
-   * Спрашивается ПРЕДИКАТОМ, а не коридором, хотя ход и остался переходом. Прежний комментарий тут
-   * утверждал, что коридора достаточно — «факт назначения сам закрывает ход у нераспределённой
-   * заявки, предикат исполнителя ложен при любом праве», — и это неверно наполовину: коридор
-   * открывает дизъюнкция, вторая половина которой (право на объём работ) назначения не спрашивает.
-   * По коридору пункт рисовался бы у нераспределённой заявки администратору, а сервер отвечал бы
-   * отказом — то самое расхождение портала с сервером, от которого модуль защищается предикатами.
-   * Оговорка про оператора подрядчика снята вместе с приближением (Р8): портал теперь знает, какой
-   * компании отдана заявка (`counterpartyId` в `AuthUser`), и по нераспределённой предикат
-   * исполнителя ложен у него так же, как на сервере, — границу держит признак, а не соседнее
-   * правило области.
-   * Найдено db-тестами при реализации.
+   * ASKED BY THE PREDICATE, NOT BY THE CORRIDOR, although the move is still a transition. The
+   * corridor opens the arc by a disjunction, one half of which (the estimate right) does not ask
+   * about the assignment: by the corridor the item would be drawn for an unassigned request, and the
+   * server would refuse — exactly the portal-vs-server drift the module guards against with
+   * predicates. `canStartServiceWork` asks the status, the presence of executors and the side.
    *
-   * Пункт остаётся в меню и после того, как действие вышло быстрой кнопкой в строку списка и в
-   * шапку карточки: убери мы его, действие пропало бы на телефоне, где меню открывается шитом.
+   * The side is the executor OR «Ведение» (ADR 0257, decision 6): the people who do the work write
+   * by email and do not open the portal, so the operator takes an ASSIGNED request into work for
+   * them. A request nobody was given is closed by «Решить заявку», not started.
+   *
+   * The item stays in the menu although the action also became a quick button in the list row and
+   * the card footer: removed, it would vanish on the phone, where the menu opens as a sheet.
    */
   if (mayAct && canStartServiceWork(row, ctx.user, assignment, ctx.can)) {
     items.push({
@@ -176,35 +183,38 @@ export function serviceRequestMenuItems(
   }
 
   /*
-   * Объём работ — четыре пункта соседним модулем (`serviceRequestEstimateMenu`). Разрез по
-   * предмету, а не по длине: это разговор о деньгах внутри одного статуса, и заявку он не двигает —
-   * ровно та граница, по которой рядом отделены обстоятельства (`serviceRequestExtras`). Волна
-   * «внутренний ремонт без объёма работ» это и подтвердила: весь набор целиком стал условным, не
-   * тронув ни одного перехода.
+   * «Решена» by hand (ADR 0257): the operator closes a request whose work was done elsewhere —
+   * a reason and nothing else. It is NOT an arc of the corridor (`/status` stays the cancel and the
+   * rollbacks, the operator still cannot close works), so the question is the contracts predicate
+   * that the door itself asks, and the item carries `toStatus` by hand for the status tag.
+   *
+   * PRIMARY ONLY WHERE THE OPERATOR IS WAITED FOR: a contractor's request in work, whose next step
+   * is the operator's («Вам: решить заявку», `serviceStepLabelFor`). On a request of an own
+   * executor the main step stays «Закрыть работы», and a second «primary» would make the status
+   * line's link pick whichever item comes first.
    */
-  items.push(...serviceEstimateMenuItems(request, ctx, assignment, row, prompts, mayAct));
+  const resolvable = mayAct && canResolveServiceRequest(ctx.user, request);
+  if (resolvable) {
+    items.push({
+      key: 'resolve',
+      label: 'Решить заявку',
+      icon: <CheckCircleOutlined />,
+      primary: request.status === 'in_work' && request.waitingOn === 'operator',
+      toStatus: 'done',
+      onClick: () => ctx.modals.resolve(request),
+    });
+  }
 
   if (mayAct && request.status === 'in_work' && has('done')) {
-    /*
-     * Планка закрывающего документа переехала с приёмки на «Решена» (Н8) и стоит только у
-     * сервисного ремонта — предикат контрактов, а не своя копия правила. Кнопка при этом остаётся
-     * видимой и неактивной: спрятанная, она читалась бы как «мне это не положено», а причина
-     * запрета — «бумаги нет», и она написана рядом.
-     *
-     * Предикат берёт вид заявки и назначенного контрагента; в DTO компания лежит объектом
-     * (`service`), поэтому сюда передаётся её идентификатор, а правило остаётся одно на портал и
-     * сервер.
-     */
-    const needsDoc =
-      serviceRequestNeedsClosingDocument({
-        kind: request.kind,
-        serviceCounterpartyId: request.service?.id ?? null,
-      }) && !hasServiceClosingDocument(request, request.estimateFormat ?? null);
     /*
      * On a consumables request with a contractor the person who presses the item issues nothing
      * (workflow-fixes plan Р8): «Закрыть работы» reads as a report of an issue, and the move is
      * only the hand-over of the request to acceptance. It is named for what it does. The move itself
      * and its permissions stay those of the item — only the words differ.
+     *
+     * The closing-document bar is gone (ADR 0257, section 2): the item is never disabled for a
+     * missing paper, and the forced «close without a document» item went with it — the operator
+     * closes through «Решить заявку».
      */
     const supplied =
       request.kind === 'consumable' &&
@@ -216,31 +226,10 @@ export function serviceRequestMenuItems(
       key: 'complete',
       label: supplied ? 'Перевести в «Решена»' : 'Закрыть работы',
       icon: <CheckCircleOutlined />,
-      primary: !needsDoc,
+      // The operator waited for on a contractor's request has «Решить заявку» as the main step.
+      primary: request.waitingOn !== 'operator',
       toStatus: 'done',
-      disabled: needsDoc,
-      disabledReason: needsDoc
-        ? 'Сначала подшейте акт, счёт или гарантийный талон — без документа заявка не уходит в «Решена»'
-        : undefined,
       onClick: () => ctx.modals.complete(request),
-    });
-  }
-
-  if (
-    mayAct &&
-    request.status === 'in_work' &&
-    canForceCompleteServiceWithoutDocument(
-      { kind: request.kind, serviceCounterpartyId: request.service?.id ?? null },
-      ctx.user,
-      ctx.can,
-    ) &&
-    !hasServiceClosingDocument(request, request.estimateFormat ?? null)
-  ) {
-    items.push({
-      key: 'forceComplete',
-      label: 'Принудительно закрыть без документа',
-      icon: <CheckCircleOutlined />,
-      onClick: () => ctx.modals.complete(request, true),
     });
   }
 
@@ -251,8 +240,8 @@ export function serviceRequestMenuItems(
         label: 'Принять работу',
         icon: <CheckCircleOutlined />,
         toStatus: 'accepted',
-        // Сюда же ведёт подпись «Вам: нужен закрывающий документ» (Р120): бумагу подшивают в том
-        // же окне. Замок непроверенного предмета (Р16) снимает и подпись, и саму кнопку.
+        // The status line «Вам: принять работу» leads here too, to the same item. The lock of an
+        // unverified subject (Р16) lifts both the line and the button itself.
         ...serviceAcceptLock(request),
         onClick: () => ctx.modals.accept(request, 'accept'),
       });
@@ -265,6 +254,25 @@ export function serviceRequestMenuItems(
         danger: true,
         toStatus: 'in_work',
         onClick: () => ctx.modals.accept(request, 'rework'),
+      });
+    }
+    /*
+     * The way back for a request that was resolved WITHOUT executors (ADR 0257, decision 4): the
+     * rework would end in `in_work`, which the executor-present trigger refuses for such a request,
+     * so the administrator takes it back to «Новая» instead. The corridor is asked with the executors
+     * row above, so the item and the rework are never drawn together for the same request.
+     */
+    if (has('new')) {
+      items.push({
+        key: 'rollback-resolved',
+        label: 'Откатить в «Новую»',
+        icon: <UndoOutlined />,
+        danger: true,
+        toStatus: 'new',
+        // The status name already stands first in the list of transitions: «Новая · откатить в
+        // «Новую»» would make the reader look for a difference between its halves.
+        transitionLabel: 'откатить решённую заявку',
+        onClick: () => ask(prompts.rollbackResolved),
       });
     }
   }

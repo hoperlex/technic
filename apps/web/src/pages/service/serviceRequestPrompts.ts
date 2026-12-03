@@ -65,16 +65,16 @@ function reopenErases(request: ServiceRequestDto): string[] {
 }
 
 /**
- * Действия, у которых из содержания только причина (§5.3). Собраны в одном месте, потому что
- * разница между ними — в подписях и в ручке, а не в поведении: окно одно, и разъехаться они могут
- * только текстом, который человек читает перед тем, как отменить чужую работу.
+ * Actions whose only content is a reason (§5.3). Gathered in one place because they differ in
+ * labels and in the door, not in behaviour: the window is one, and they can drift apart only in the
+ * text a person reads before taking someone else's work away.
  *
- * Переходами эти действия быть перестали не все: отказ и возврат объёма работ в правку статуса не
- * трогают вовсе (Р7, Р9), но причину спрашивают той же ручкой — по ней в истории и читают, почему
- * исполнителей стало меньше, а подпись под объёмом снята.
+ * Not all of them are transitions: a decline does not touch the status at all (Р7) but asks for the
+ * reason through the same door — it is what the history reads to see why there are fewer executors.
  *
- * Отмена из этого набора ушла (Р10): её содержание перестало сводиться к причине, и окно у неё
- * теперь своё. Оставшимся четырём добавить нечего — им и правда нечего спросить сверх «почему».
+ * The cancel left this set (Р10): its content stopped being a reason alone, and it has a window of
+ * its own. The rest have nothing to ask beyond «why». «Решена» by hand is not here either
+ * (ADR 0257): it has a window of its own (`features/service-resolve`) that names what the click does.
  */
 export function serviceReasonPrompts(request: ServiceRequestDto) {
   const version = request.version;
@@ -98,33 +98,6 @@ export function serviceReasonPrompts(request: ServiceRequestDto) {
       success: 'Вы сняты с заявки',
       submit: (reason: string) => serviceRequestsApi.decline(id, { reason, version }),
     },
-    reopenEstimate: {
-      title: 'Возврат объёма работ в правку',
-      label: 'Причина',
-      okText: 'Вернуть в правку',
-      // Ручка снимает ОБЕ отметки (Р9): снимок согласования и само предъявление. Успех называет обе
-      // — иначе исполнитель, отозвавший непогашенное предъявление, прочитал бы про снятое
-      // согласование, которого не было.
-      success: 'Объём работ возвращён в правку — предъявление и согласование сняты',
-      submit: (reason: string) => serviceRequestsApi.reopenEstimate(id, { reason, version }),
-    },
-    /*
-     * Открытие спора об освобождении (Р9 плана
-     * `docs/office-equipment-on-site-and-invoice-estimate-plan.md`). Причина обязательна, и это не
-     * общее правило «на всякий случай»: спор ОСТАНАВЛИВАЕТ заявку заморозкой, и «почему» —
-     * единственное, чем остановку объясняют исполнителю, который уже работает.
-     *
-     * Успех называет два следствия сразу: заявка встала и по ней ждут решения того, кто спор начал.
-     * Скажи он одно «спор открыт», человек искал бы заявку в прежнем статусе.
-     */
-    openEstimateDispute: {
-      title: 'Спор об освобождении от подписи',
-      label: 'Причина',
-      okText: 'Оспорить',
-      danger: true,
-      success: 'Спор открыт — заявка отложена до его разрешения',
-      submit: (reason: string) => serviceRequestsApi.openEstimateDispute(id, { reason, version }),
-    },
     rollbackAcceptance: {
       title: 'Отмена приёмки',
       label: 'Причина',
@@ -133,6 +106,22 @@ export function serviceReasonPrompts(request: ServiceRequestDto) {
       success: 'Приёмка отменена',
       submit: (reason: string) =>
         serviceRequestsApi.changeStatus(id, { status: 'done', reason, version }),
+    },
+    /*
+     * The way back for a request resolved without executors (ADR 0257, decision 4). The reason is
+     * required, as for the other rollbacks: the status door asks it of the administrator
+     * (`serviceStatusChangeRequiresReason`). Nothing is listed as lost — the closing took the
+     * completion date and the total, and that is exactly what the rollback gives back; the history
+     * keeps the words of the closing.
+     */
+    rollbackResolved: {
+      title: 'Откат решённой заявки',
+      label: 'Причина',
+      okText: 'Откатить в «Новую»',
+      danger: true,
+      success: 'Заявка снова «Новая»',
+      submit: (reason: string) =>
+        serviceRequestsApi.changeStatus(id, { status: 'new', reason, version }),
     },
     reopenRequest: {
       erases: reopenErases(request),

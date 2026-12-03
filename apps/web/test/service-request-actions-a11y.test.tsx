@@ -8,7 +8,6 @@ import {
   serviceExecutor,
   serviceOperator,
   serviceRequest,
-  serviceRequestFile,
   SERVICE_COUNTERPARTY,
 } from './factories/service';
 import { objectDto, operator } from './factories/waste';
@@ -39,13 +38,11 @@ import { RequestsTab } from '../src/pages/service/RequestsTab';
 
 /** «Ведение»: распределяет, согласует и принимает — у него и живут пункты назначения. */
 const OPERATOR: AuthUser = serviceOperator();
-/** Подрядчик: закрытие работ — его ход, и планка закрывающего документа стоит именно ему. */
-const EXECUTOR: AuthUser = serviceExecutor({
-  features: ['service_estimate_document_mode', 'service_estimate_exemption'],
-});
+/** Подрядчик: закрытие работ — его ход, и стоит оно на теге статуса. */
+const EXECUTOR: AuthUser = serviceExecutor();
 
-/** Текст, которым портал объясняет закрытую дверь «Закрыть работы» (Н8, `serviceRequestMenu`). */
-const CLOSING_DOCUMENT_REASON = /Сначала подшейте акт/;
+/** The refusal of the acceptance while the equipment message is still being checked (Р16). */
+const ACCEPT_LOCK_REASON = /Сначала дождитесь решения по технике/;
 
 function renderTab(
   user: AuthUser,
@@ -84,11 +81,8 @@ function renderTab(
 }
 
 /**
- * Заявка сервисного ремонта в работе, закрывающего документа нет.
- *
- * Опорное состояние всего файла: ровно на нём «Закрыть работы» остаётся видимым и выключенным
- * (Н8) — планка стоит только внешнему сервису и только у ремонта, поэтому компания-исполнитель в
- * фикстуре обязательна, а `files` пусты не по недосмотру.
+ * A contractor repair in work. The name is a leftover of the time when the closing document locked
+ * «Закрыть работы»: the lock is gone (ADR 0257, section 2), the fixture stays the file's base state.
  */
 const inWorkWithoutDocument = (over: Partial<ServiceRequestDto> = {}) =>
   serviceRequest({
@@ -99,46 +93,28 @@ const inWorkWithoutDocument = (over: Partial<ServiceRequestDto> = {}) =>
     ...over,
   });
 
-/** Та же заявка с подшитым актом: планка снята, и дверь обязана открыться. */
-const inWorkWithDocument = () => inWorkWithoutDocument({ files: [serviceRequestFile('act')] });
+/** Resolved, with the equipment message still on check: the acceptance is locked. */
+const acceptLocked = (over: Partial<ServiceRequestDto> = {}) =>
+  serviceRequest({
+    status: 'done',
+    service: { ...SERVICE_COUNTERPARTY },
+    equipment: null,
+    equipmentCandidate: {
+      id: 'oec-1',
+      status: 'pending',
+      declaredModel: 'Kyocera M3145',
+      serialNumber: '',
+      inventoryNumber: '0012345',
+      decisionReason: '',
+    },
+    ...over,
+  });
 
 /** Заявка с исполнителями и без висящего предъявления: у «Ведения» доступно переназначение. */
 const assignedInWork = () =>
   inWorkWithoutDocument({
     executors: [
       { userId: 'user-9', name: 'Сисадминов С. С.', assignedAt: '2026-08-05T10:00:00.000Z' },
-    ],
-  });
-
-/**
- * Заявка с предъявленным объёмом работ и непустой сметой: у «Ведения» появляется согласование, а
- * вкладка «Объём работ» рисует его кнопкой под таблицей. Строка сметы нужна именно для кнопок —
- * без единой позиции вкладка честно отвечает «объёма работ пока нет» и решений не показывает.
- */
-const estimatePending = () =>
-  inWorkWithoutDocument({
-    executors: [
-      { userId: 'user-9', name: 'Сисадминов С. С.', assignedAt: '2026-08-05T10:00:00.000Z' },
-    ],
-    estimateRevision: 1,
-    estimatePendingRevision: 1,
-    estimateSubmittedAt: '2026-08-06T09:00:00.000Z',
-    estimatedTotalAmount: 1800,
-    items: [
-      {
-        id: 'sri-1',
-        kind: 'part',
-        name: 'Ролик подачи',
-        quantity: 1,
-        unitPrice: 1800,
-        amount: 1800,
-        performed: null,
-        actualQuantity: null,
-        actualAmount: null,
-        warrantyMonths: null,
-        warrantyUntil: null,
-        warrantyUntilManual: false,
-      },
     ],
   });
 
@@ -242,8 +218,8 @@ function entryCount(wrap: HTMLElement, menu: HTMLElement, name: RegExp): number 
 const ASSIGN_ENTRY = /(^|\s)(Назначить|Изменить)( исполнителей)?$/;
 /** Обсуждение: у кнопки подвала к подписи прирастает счётчик реплик. */
 const CHAT_ENTRY = /(^|\s)Обсуждение( · \d+)?$/;
-/** Согласование объёма работ: «Согласовать объём работ» в меню, «Согласовать» кнопкой под таблицей. */
-const APPROVE_ENTRY = /(^|\s)Согласовать( объём работ)?$/;
+/** «Решить заявку»: пункт меню и ничего больше — своей кнопки у действия нет (ADR 0257). */
+const RESOLVE_ENTRY = /(^|\s)Решить заявку$/;
 
 describe('у каждого входа в действия есть доступное имя', () => {
   it('в строке списка названы обе кнопки: чтение карточки и меню действий', async () => {
@@ -284,7 +260,7 @@ describe('до меню действий добираются с клавиат�
     const menu = await openedMenu();
 
     // Пункты доступны как пункты меню и по своим именам, а не «по третьему `div` сверху».
-    expect(within(menu).getByRole('menuitem', { name: 'Работы выполнены' })).toBeDefined();
+    expect(within(menu).getByRole('menuitem', { name: 'Обсуждение' })).toBeDefined();
     expect(within(menu).getByRole('menuitem', { name: 'Обсуждение' })).toBeDefined();
 
     /*
@@ -322,7 +298,7 @@ describe('до меню действий добираются с клавиат�
     pressKey(trigger, ' ');
 
     const menu = await openedMenu();
-    expect(within(menu).getByRole('menuitem', { name: 'Работы выполнены' })).toBeDefined();
+    expect(within(menu).getByRole('menuitem', { name: 'Обсуждение' })).toBeDefined();
   });
 
   it('меню карточки открывается с клавиатуры и закрывается Escape', async () => {
@@ -346,23 +322,25 @@ describe('до меню действий добираются с клавиат�
 /**
  * The disabled item (Н2 of the plan) — the main case of the file.
  *
- * A hidden item would read as "this is not for me", so «Закрыть работы» of a repair without a
- * closing document stays visible and disabled. But being disabled without a reason looks like a
- * broken portal, and a reason given by a hover tooltip alone reaches neither the keyboard nor a
- * screen reader: a disabled item gets no pointer events, and a `Tooltip` on it would never open.
+ * A hidden item would read as "this is not for me", so a locked item stays visible and disabled.
+ * But being disabled without a reason looks like a broken portal, and a reason given by a hover
+ * tooltip alone reaches neither the keyboard nor a screen reader: a disabled item gets no pointer
+ * events, and a `Tooltip` on it would never open.
  *
- * Since stage Э6 (ADR 0162, owner decision S-15) this item lives on the status tag only, so the
- * case is checked where it now lives: the tag of the list row and the tag of the request card. The
- * tag's menu is built by the same translation (`actionMenuItems`) as every action menu, which is
- * exactly what keeps the two disabled-item roads — `title` and the hidden text — together.
+ * The item that is still locked after the closing-document bar left the cycle (ADR 0257, section
+ * 2) is «Принять работу» while the equipment message is on check (`serviceAcceptLock`, Р16). Since
+ * stage Э6 (ADR 0162, owner decision S-15) it lives on the status tag only, so the case is checked
+ * where it lives: the tag of the list row and the tag of the request card. The tag's menu is built
+ * by the same translation (`actionMenuItems`) as every action menu, which is exactly what keeps the
+ * two disabled-item roads — `title` and the hidden text — together.
  */
 describe('выключенный пункт объявлен выключенным и объясняет себя', () => {
   /** The transition label of the item on the tag: the target status first, then the action. */
-  const COMPLETE_CHOICE = '«Решена» · закрыть работы';
+  const ACCEPT_CHOICE = '«Закрыта» · принять работу';
 
   /** One and the same check for both tags: they have nothing to differ by but an oversight. */
-  function expectDisabledCompleteItem(menu: HTMLElement): void {
-    const item = within(menu).getByRole('menuitem', { name: /^«Решена» · закрыть работы/ });
+  function expectDisabledAcceptItem(menu: HTMLElement): void {
+    const item = within(menu).getByRole('menuitem', { name: /^«Закрыта» · принять работу/ });
 
     // Disabled is declared, not painted grey: `aria-disabled` is how everything but the eye sees it.
     expect(item.getAttribute('aria-disabled')).toBe('true');
@@ -372,44 +350,44 @@ describe('выключенный пункт объявлен выключенн�
      * whole name is checked: the hidden text lives inside the label, and if someone dropped it the
      * name would again be the bare label without a word about why the door is closed.
      */
-    expect(within(menu).getByRole('menuitem', { name: CLOSING_DOCUMENT_REASON })).toBe(item);
+    expect(within(menu).getByRole('menuitem', { name: ACCEPT_LOCK_REASON })).toBe(item);
 
     // The visible label stays a node of its own: searching by it must not trip over the reason.
-    expect(within(item).getByText(COMPLETE_CHOICE)).toBeDefined();
-    expect(item.querySelector('.visually-hidden')?.textContent).toMatch(CLOSING_DOCUMENT_REASON);
+    expect(within(item).getByText(ACCEPT_CHOICE)).toBeDefined();
+    expect(item.querySelector('.visually-hidden')?.textContent).toMatch(ACCEPT_LOCK_REASON);
 
     // The second road of the reason is the native tooltip: it is what the mouse gets.
-    expect(item.getAttribute('title')).toMatch(CLOSING_DOCUMENT_REASON);
+    expect(item.getAttribute('title')).toMatch(ACCEPT_LOCK_REASON);
   }
 
   /** The tag trigger inside the open card: the card renders after the list, so it is the last. */
   function cardStatusTrigger(wrap: HTMLElement): HTMLElement {
-    const triggers = within(wrap).getAllByRole('button', { name: 'Изменить статус: В работе' });
+    const triggers = within(wrap).getAllByRole('button', { name: 'Изменить статус: Решена' });
     return triggers[triggers.length - 1]!;
   }
 
   it('на теге строки списка', async () => {
-    renderTab(EXECUTOR, [inWorkWithoutDocument()]);
+    renderTab(OPERATOR, [acceptLocked()]);
     await screen.findByText('СО-14');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Изменить статус: В работе' }));
-    expectDisabledCompleteItem(await openedMenu());
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить статус: Решена' }));
+    expectDisabledAcceptItem(await openedMenu());
   });
 
   it('на теге карточки — в поле «Статус»', async () => {
-    renderTab(EXECUTOR, [inWorkWithoutDocument()]);
+    renderTab(OPERATOR, [acceptLocked()]);
     const wrap = await openCard();
 
     fireEvent.click(cardStatusTrigger(wrap));
-    expectDisabledCompleteItem(await openedMenu());
+    expectDisabledAcceptItem(await openedMenu());
   });
 
-  it('подшитый акт снимает и запрет, и причину: серым пункт не остаётся навсегда', async () => {
-    renderTab(EXECUTOR, [inWorkWithDocument()]);
+  it('после решения по технике запрет снимается вместе с причиной: серым пункт не остаётся', async () => {
+    renderTab(OPERATOR, [acceptLocked({ equipmentCandidate: null })]);
     const wrap = await openCard();
 
     fireEvent.click(cardStatusTrigger(wrap));
-    const item = within(await openedMenu()).getByRole('menuitem', { name: COMPLETE_CHOICE });
+    const item = within(await openedMenu()).getByRole('menuitem', { name: ACCEPT_CHOICE });
     // Neither declared disabled state nor an attached reason: the accessible name equals the label
     // again — otherwise a screen reader would read the refusal at an open door.
     expect(item.getAttribute('aria-disabled')).not.toBe('true');
@@ -422,21 +400,33 @@ describe('выключенный пункт объявлен выключенн�
     const wrap = await openCard();
 
     /*
-     * The contractor's card menu is empty in this state and draws no trigger: the estimate step
-     * moved to its tab (workflow-fixes plan Р10), closing the work to the status tag (Э6). The
-     * anchor against an empty green is the tag itself — it still offers the arc.
+     * The contractor's card menu is empty in this state and draws no trigger: «Закрыть работы» is
+     * on the status tag (Э6). The anchor against an empty green is the tag itself — it still
+     * offers the arc.
      */
     expect(within(wrap).queryByRole('button', { name: 'Действия' })).toBeNull();
     expect(within(wrap).queryByRole('menuitem', { name: /Закрыть работы/ })).toBeNull();
     expect(within(wrap).getByLabelText(/Изменить статус: В работе/)).toBeDefined();
+  });
+
+  it('«Закрыть работы» без закрывающего документа не заперто: планки больше нет', async () => {
+    renderTab(EXECUTOR, [inWorkWithoutDocument()]);
+    await screen.findByText('СО-14');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить статус: В работе' }));
+    const item = within(await openedMenu()).getByRole('menuitem', {
+      name: '«Решена» · закрыть работы',
+    });
+    expect(item.getAttribute('aria-disabled')).not.toBe('true');
+    expect(item.getAttribute('title')).toBeNull();
   });
 });
 
 /**
  * «Одно действие — один основной вход» (критерий М3/М4 плана), проверенный по доступным именам.
  *
- * Три действия ушли из меню карточки туда, где их предмет читают: назначение — к полю
- * «Исполнители», обсуждение — кнопкой со счётчиком, согласование — под таблицу объёма работ.
+ * Два действия ушли из меню карточки туда, где их предмет читают: назначение — к полю
+ * «Исполнители», обсуждение — кнопкой со счётчиком.
  * Вторая ручка к тому же действию в том же окне заставляла бы искать разницу, которой нет, — и
  * тест считает ручки, а не проверяет расположение: пункт, вернувшийся в меню, обязан падать здесь.
  */
@@ -461,31 +451,21 @@ describe('в открытой карточке действие встречае
     expect(entryCount(wrap, menu, CHAT_ENTRY)).toBe(1);
   });
 
-  it('согласование живёт кнопкой под таблицей объёма работ', async () => {
-    renderTab(OPERATOR, [estimatePending()]);
+  it('«Решить заявку» — пунктом меню, и второго входа в карточке у неё нет', async () => {
+    renderTab(OPERATOR, [assignedInWork()]);
     const wrap = await openCard();
-
-    // Кнопки решений рисует сама вкладка, поэтому до счёта на неё надо перейти: иначе «ровно один»
-    // сложился бы из нулей — ни пункта в меню, ни кнопки на неоткрытой вкладке.
-    fireEvent.click(within(wrap).getByRole('tab', { name: 'Объём работ' }));
-    await waitFor(() =>
-      expect(within(wrap).getByRole('button', { name: /Согласовать$/ })).toBeDefined(),
-    );
-
     const menu = await openCardMenu(wrap);
-    expect(within(menu).queryByRole('menuitem', { name: /Согласовать объём работ/ })).toBeNull();
-    expect(entryCount(wrap, menu, APPROVE_ENTRY)).toBe(1);
+
+    // The same word is not a button of the window: the item is the one entry (the tag offers the
+    // arc under its own label «Решена · решить заявку», which is not counted by this expression).
+    expect(within(menu).getByRole('menuitem', { name: 'Решить заявку' })).toBeDefined();
+    expect(entryCount(wrap, menu, RESOLVE_ENTRY)).toBe(1);
   });
 
   /*
-   * Обратная половина того же правила, и без неё три случая выше доказывали бы лишь, что действия
-   * исчезли отовсюду. В строке списка ни поля «Исполнители», ни таблицы объёма работ не видно, и
-   * меню — единственный адрес каждого из них; вычеркни его кто-нибудь заодно с карточкой,
-   * назначение и согласование пропали бы из портала целиком.
-   *
-   * Заявки здесь две, потому что состояния взаимоисключающие: пока предъявление объёма работ висит
-   * неотвеченным, переназначать исполнителей запрещено (иначе снимок суммы подменили бы под уже
-   * открытым окном согласования), а без предъявления согласовывать нечего.
+   * Обратная половина того же правила, и без неё случаи выше доказывали бы лишь, что действия
+   * исчезли отовсюду. В строке списка поля «Исполнители» не видно, и кнопка строки — адрес
+   * назначения; вычеркни её кто-нибудь заодно с карточкой, назначение пропало бы из портала целиком.
    */
   it('в строке списка назначение доступно кнопкой, а не пунктом меню', async () => {
     renderTab(OPERATOR, [assignedInWork()]);
@@ -501,13 +481,13 @@ describe('в открытой карточке действие встречае
     expect(within(menu).getByRole('menuitem', { name: 'Обсуждение' })).toBeDefined();
   });
 
-  it('в меню строки списка остаётся и согласование объёма работ', async () => {
-    renderTab(OPERATOR, [estimatePending()]);
+  it('в меню строки списка остаётся «Решить заявку»', async () => {
+    renderTab(OPERATOR, [assignedInWork()]);
     await screen.findByText('СО-14');
 
     fireEvent.click(screen.getByRole('button', { name: 'Действия' }));
     const menu = await openedMenu();
-    expect(within(menu).getByRole('menuitem', { name: 'Согласовать объём работ' })).toBeDefined();
+    expect(within(menu).getByRole('menuitem', { name: 'Решить заявку' })).toBeDefined();
   });
 });
 
@@ -569,7 +549,7 @@ describe('на телефоне действия открываются шито
   });
 
   it('шит тега в карточке называет выключенный переход вместе с причиной', async () => {
-    renderTab(EXECUTOR, [inWorkWithoutDocument()], { mobile: true });
+    renderTab(OPERATOR, [acceptLocked()], { mobile: true });
 
     fireEvent.click(await screen.findByText('СО-14'));
     const card = await waitFor(() => {
@@ -580,7 +560,7 @@ describe('на телефоне действия открываются шито
       return found;
     });
 
-    fireEvent.click(within(card).getByRole('button', { name: 'Изменить статус: В работе' }));
+    fireEvent.click(within(card).getByRole('button', { name: 'Изменить статус: Решена' }));
     const sheet = await waitFor(() => {
       const found = [...document.querySelectorAll<HTMLElement>('.ant-drawer-open')].find(
         (el) => el.querySelector('.ant-drawer-title')?.textContent === 'Изменить статус',
@@ -590,20 +570,21 @@ describe('на телефоне действия открываются шито
     });
 
     /*
-     * «Закрыть работы» is disabled here: the request has no closing document. The label therefore
-     * is not the bare name — the accessible name of the button also carries the reason, hidden from
-     * the eye (on the phone it would otherwise reach only a tooltip, which a tap never opens).
+     * «Принять работу» is disabled here: the equipment message is still on check. The label
+     * therefore is not the bare name — the accessible name of the button also carries the reason,
+     * hidden from the eye (on the phone it would otherwise reach only a tooltip, which a tap never
+     * opens).
      */
     const labels = [...sheet.querySelectorAll<HTMLElement>('.action-sheet button')].map(
       (el) => el.textContent,
     );
-    const complete = labels.find((label) => label?.startsWith('«Решена» · закрыть работы'));
-    expect(complete).toBeDefined();
-    expect(complete).toContain('Сначала подшейте акт');
+    const accept = labels.find((label) => label?.startsWith('«Закрыта» · принять работу'));
+    expect(accept).toBeDefined();
+    expect(accept).toContain('Сначала дождитесь решения по технике');
   });
 
   it('нажатие пункта в шите строки не открывает заодно карточку заявки', async () => {
-    renderTab(EXECUTOR, [inWorkWithoutDocument()], { mobile: true });
+    renderTab(OPERATOR, [inWorkWithoutDocument()], { mobile: true });
     await screen.findByText('СО-14');
 
     fireEvent.click(screen.getAllByLabelText('Действия')[0]!);
@@ -614,15 +595,15 @@ describe('на телефоне действия открываются шито
     });
 
     const item = [...sheet.querySelectorAll<HTMLElement>('button')].find(
-      (el) => el.textContent === 'Работы выполнены',
+      (el) => el.textContent === 'Решить заявку',
     )!;
     fireEvent.click(item);
 
-    // Окно действия открылось — то самое, которое просили.
+    // The window of the action opened — the one that was asked for, as a sheet from the bottom.
     await waitFor(() =>
       expect(
         [...document.querySelectorAll('.ant-drawer-title')].map((el) => el.textContent),
-      ).toContain('Работы выполнены СО-14'),
+      ).toContain('Решена: СО-14'),
     );
     /*
      * А карточка заявки — нет. Шит рисуется порталом, но событие идёт по дереву React, то есть

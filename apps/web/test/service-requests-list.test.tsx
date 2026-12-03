@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import type { AuthUser, ServiceRequestDto } from '@technic/contracts';
+import type {
+  AuthUser,
+  ServiceRequestDto,
+  ServiceRequestEstimateExemptionDto,
+} from '@technic/contracts';
 import { json, mockHttp, type HttpMock, type RouteMap } from './http';
 import { renderWithUser } from './render';
 import { emptyList, list } from './factories/common';
 import {
   assignedServiceRequest,
+  autoAcceptedServiceRequest,
   estimatePendingServiceRequest,
   heldServiceRequest,
   serviceCustomer,
@@ -17,6 +22,7 @@ import {
 } from './factories/service';
 import { objectDto, operator } from './factories/waste';
 import { selectOption } from './antd';
+import { MOBILE_VIEWPORT, type Viewport } from './viewport';
 import { RequestsTab } from '../src/pages/service/RequestsTab';
 
 /**
@@ -37,7 +43,12 @@ const IN_HOUSE: AuthUser = serviceInHouseExecutor();
 /** Заказчик: тот же штаб, но без надстройки — шага в цикле у него нет вовсе (Р102). */
 const CUSTOMER: AuthUser = serviceCustomer();
 
-function renderTab(user: AuthUser, items: ServiceRequestDto[], over: RouteMap = {}): HttpMock {
+function renderTab(
+  user: AuthUser,
+  items: ServiceRequestDto[],
+  over: RouteMap = {},
+  viewport?: Viewport,
+): HttpMock {
   const http = mockHttp({
     'GET /service-requests': () => json(list(items)),
     // Справочники фильтров: объекты и отделы видны обеим сторонам, типы оргтехники — только тому,
@@ -61,7 +72,7 @@ function renderTab(user: AuthUser, items: ServiceRequestDto[], over: RouteMap = 
     'GET /service-requests/executor-candidates': () => json(emptyList()),
     ...over,
   });
-  renderWithUser(<RequestsTab />, { user });
+  renderWithUser(<RequestsTab />, { user, viewport });
   return http;
 }
 
@@ -102,21 +113,24 @@ const statusLink = (text: string): HTMLElement | null =>
   screen.getByText(text).closest('a') as HTMLElement | null;
 
 describe('список заявок на обслуживание: колонки по ролям', () => {
-  it('the office-equipment operator sees the explicit document override only for a contractor repair', async () => {
-    renderTab(OPERATOR, [
-      serviceRequest({ status: 'in_work', service: { id: 'cp-1', name: 'КопиЛайт' }, files: [] }),
-    ]);
-    await screen.findByText('СО-14');
-    expect(await rowActionLabels()).toContain('Принудительно закрыть без документа');
-  });
-
-  it('the contractor cannot force completion without its closing document', async () => {
-    renderTab(EXECUTOR, [
-      serviceRequest({ status: 'in_work', service: { id: 'cp-1', name: 'КопиЛайт' }, files: [] }),
-    ]);
-    await screen.findByText('СО-14');
-    expect(await rowActionLabels()).not.toContain('Принудительно закрыть без документа');
-  });
+  it.each([
+    ['«Ведение»', OPERATOR],
+    ['подрядчик', EXECUTOR],
+  ] as const)(
+    '%s: «Принудительно закрыть без документа» снято — планки документа больше нет',
+    async (_who, user) => {
+      // The operator override of the closing-document bar left with the bar (ADR 0257): the operator
+      // closes through «Решить заявку», and nobody is asked for a paper.
+      renderTab(user, [
+        serviceRequest({ status: 'in_work', service: { id: 'cp-1', name: 'КопиЛайт' }, files: [] }),
+      ]);
+      await screen.findByText('СО-14');
+      const labels = await rowActionLabels();
+      expect(labels).not.toContain('Принудительно закрыть без документа');
+      // Anchor: the menu did open, and «Ведение» has his own way to close.
+      if (user === OPERATOR) expect(labels).toContain('Решить заявку');
+    },
+  );
 
   it('оператор видит исполнителя, документы и один столбец состояния', async () => {
     renderTab(OPERATOR, [serviceRequest()]);
@@ -144,15 +158,17 @@ describe('список заявок на обслуживание: колонк�
     expect(shown('В статусе')).toBe(false);
   });
 
-  it('исполнитель видит объект, контакт и свой следующий шаг подписью статуса', async () => {
-    // «Назначенная» — это «Новая» с исполнителями (Р1, Р2): статуса `assigned` больше нет.
+  it('подрядчик видит объект, контакт и подпись «Ждёт оператора»: ход по его заявке не его', async () => {
+    // «Назначенная» — это «Новая» с исполнителями (Р1, Р2): статуса `assigned` больше нет. Подрядчик
+    // в портале не работает, и следующий шаг его заявки — за оператором (ADR 0257, раздел 2).
     renderTab(EXECUTOR, [assignedServiceRequest()]);
     expect(await screen.findByText('СО-14')).toBeDefined();
     expect(shown('Объект')).toBe(true);
     expect(shown('Заявитель')).toBe(true);
     // Шаг живёт второй строкой столбца состояния, а не своей колонкой: подпись одна на все стороны
     // и лицо ей меняет только префикс (Р101).
-    expect(shown('Вам: принять в работу')).toBe(true);
+    expect(shown('Ждёт оператора')).toBe(true);
+    expect(screen.queryByText(/^Вам: /)).toBeNull();
     // Сумма и документы — вопросы заказчика и оператора, исполнителю в списке они не нужны.
     expect(shown('Документы')).toBe(false);
   });
@@ -263,33 +279,54 @@ describe('подпись состояния ведёт в действие (Р11
     await waitFor(() => expect(openModalTitles()).toEqual(['Назначить исполнителей']));
   });
 
-  it('«Вам: нужен закрывающий документ» ведёт в окно приёмки, где бумагу и подшивают (Р120)', async () => {
-    // Заявка сервисной компании: после Н8 бумага обязательна только ей, и подпись про документ
-    // появляется ровно у такой заявки — у инхаус-ремонта её нет и быть не должно.
+  it('«Вам: принять работу» ведёт в окно приёмки, а «Ждёт документов» в столбце больше нет', async () => {
+    // A contractor's request in «Решена» without any document: the paper is nobody's duty any
+    // more (ADR 0257, section 2), so the line is the ordinary step of the status — to accept.
     renderTab(OPERATOR, [
       serviceRequest({ status: 'done', service: { id: 'cp-1', name: 'Сервис-Про' } }),
     ]);
     await screen.findByText('СО-14');
 
-    const link = statusLink('Вам: нужен закрывающий документ');
+    expect(screen.queryByText('Вам: нужен закрывающий документ')).toBeNull();
+    expect(screen.queryByText('Ждёт документов')).toBeNull();
+    const link = statusLink('Вам: принять работу');
     expect(link).not.toBeNull();
     fireEvent.click(link!);
 
-    // Второго адреса у этого шага нет: подпись ведёт туда же, куда «Принять работу».
+    // The second address of this step does not exist: the line leads where «Принять работу» does.
     await waitFor(() => expect(openModalTitles()).toEqual(['Принять работу СО-14']));
   });
 
   it('шаг без окна уходит на сервер сразу — как и одноимённый пункт меню', async () => {
-    const http = renderTab(EXECUTOR, [assignedServiceRequest()], {
+    // «Ведение» and a contractor's assigned request in «Новая»: the operator takes it into work for
+    // the contractor, who does not open the portal (ADR 0257). The line is found by its «Вам: »
+    // prefix and not by the words after it: the wording of the step is the contracts' business and
+    // is pinned there; what is pinned here is the address of the link — the same as the menu item.
+    const http = renderTab(OPERATOR, [assignedServiceRequest()], {
       'PATCH /service-requests/:id/start': () => json(serviceRequest({ status: 'in_work' })),
     });
     await screen.findByText('СО-14');
 
-    fireEvent.click(statusLink('Вам: принять в работу')!);
+    fireEvent.click(screen.getByText(/^Вам: /).closest('a')!);
 
-    // «Принять в работу» — единственное действие без содержания: подтверждать нечего, и второе
-    // поведение у той же дуги было бы расхождением подписи с меню (§8 плана).
+    // «Принять в работу» is the one action without content: nothing to confirm, and a second
+    // behaviour of the same arc would be a divergence of the line from the menu (§8 of the plan).
     await waitFor(() => expect(http.countOf('PATCH /service-requests/:id/start')).toBe(1));
+    expect(openModalTitles()).toEqual([]);
+  });
+
+  it('«Вам: решить заявку» у подрядчика в работе ведёт в окно «Решена» (ADR 0257)', async () => {
+    // The contractor does not work in the portal: the next step of his request is the operator's.
+    renderTab(OPERATOR, [
+      serviceRequest({ status: 'in_work', service: { id: 'cp-1', name: 'Сервис-Про' } }),
+    ]);
+    await screen.findByText('СО-14');
+
+    const link = statusLink('Вам: решить заявку');
+    expect(link).not.toBeNull();
+    fireEvent.click(link!);
+
+    await waitFor(() => expect(openModalTitles()).toEqual(['Решена: СО-14']));
   });
 
   it('чужой ход подписан текстом, а не ссылкой', async () => {
@@ -327,14 +364,15 @@ describe('ячейка документов', () => {
     expect(shown('нет закрывающих')).toBe(false);
   });
 
-  it('отсутствие всех трёх — один красный тег, а не три «нет: …»', async () => {
-    // Заявка сервисной компании: только ей документ и обязателен (Н8).
+  it('у заявки подрядчика без единой бумаги красного тега нет: документ никому не обязателен (ADR 0257)', async () => {
+    // Раньше документ был обязателен именно сервисной компании (Н8) и тег висел, пока его не
+    // подошьют. Закрывающие документы сняты с цикла, и ячейка показывает только то, что подшито.
     renderTab(OPERATOR, [
       serviceRequest({ status: 'done', files: [], service: { id: 'cp-1', name: 'КопиЛайт' } }),
     ]);
     await screen.findByText('СО-14');
 
-    expect(screen.getAllByText('нет закрывающих')).toHaveLength(1);
+    expect(screen.queryByText('нет закрывающих')).toBeNull();
     expect(screen.queryByText(/^нет: /)).toBeNull();
     expect(shown('Акт')).toBe(false);
     expect(shown('Счёт')).toBe(false);
@@ -385,36 +423,32 @@ describe('действия ищутся предикатами, а не дуга
     expect(await rowActionLabels()).not.toContain('Назначить исполнителей');
   });
 
-  it('висящее предъявление запирает переназначение, хотя статус тот же «В работе»', async () => {
-    // Прежде запрет держал статус «Смета на согласовании» — пустая строка коридора. Статуса нет, и
-    // запрет живёт в самом предикате (`canAssignServiceExecutors`): цифры предъявленного объёма
-    // принадлежат прежнему исполнителю, и переданная заявка оставила бы новому чужой счёт.
+  it('историческое предъявление переназначения не запирает: предъявлений больше нет (ADR 0257)', async () => {
+    // The pending presentation used to lock the reassignment — the figures of the estimate belong to
+    // the former executor. The estimate circle is retired and `canAssignServiceExecutors` lost the
+    // lock, so a request that carries a leftover wait is reassigned like any other.
     renderTab(OPERATOR, [
-      estimatePendingServiceRequest({ service: { id: 'cp-1', name: 'КопиЛайт' } }),
+      estimatePendingServiceRequest({
+        service: { id: 'cp-1', name: 'КопиЛайт' },
+        executors: [
+          { userId: 'user-9', name: 'Сисадминов С. С.', assignedAt: '2026-08-05T10:00:00.000Z' },
+        ],
+      }),
     ]);
-    const labels = await rowActionLabels();
-    expect(labels).not.toContain('Изменить исполнителей');
-    expect(labels).not.toContain('Назначить исполнителей');
+    await screen.findByText('СО-14');
+
+    expect(assignButton()?.getAttribute('aria-label')).toBe('Изменить исполнителей');
   });
 
-  it('согласование объёма работ предлагают, пока предъявление висит', async () => {
-    // Основание — колонка `estimatePendingRevision`, а не статус (Р2, Р8): исходов у согласования
-    // два, и оба стоят пунктами — «Согласовано» статуса не меняет, отказ уводит в «Отменена».
-    renderTab(OPERATOR, [estimatePendingServiceRequest()]);
-    const labels = await rowActionLabels();
-    expect(labels).toContain('Согласовать объём работ');
-    expect(labels).toContain('Не согласовать объём работ');
-  });
-
-  it('погашенное предъявление согласования не предлагает: отвечать не на что', async () => {
-    // Та же заявка и тот же статус, разница ровно в `estimatePendingRevision`: `null` значит
-    // «ответ получен либо предъявление отозвано». Пара с предыдущим сценарием и держит утверждение
-    // «основание — колонка, а не статус».
-    renderTab(OPERATOR, [estimatePendingServiceRequest({ estimatePendingRevision: null })]);
-    const labels = await rowActionLabels();
-    expect(labels).not.toContain('Согласовать объём работ');
-    expect(labels).not.toContain('Не согласовать объём работ');
-  });
+  it.each([1, null])(
+    'согласования объёма работ нет, историческое предъявление: %s',
+    async (pending) => {
+      renderTab(OPERATOR, [estimatePendingServiceRequest({ estimatePendingRevision: pending })]);
+      const labels = await rowActionLabels();
+      expect(labels).not.toContain('Согласовать объём работ');
+      expect(labels).not.toContain('Не согласовать объём работ');
+    },
+  );
 
   it('исполнителю назначенная заявка предлагает работу и отказ, но не распределение', async () => {
     renderTab(EXECUTOR, [assignedServiceRequest()]);
@@ -443,8 +477,18 @@ describe('действия ищутся предикатами, а не дуга
     await waitFor(() => expect(http.countOf('PATCH /service-requests/:id/start')).toBe(1));
   });
 
-  it('оператору быстрой кнопки нет: ход не его, хотя заявка та же', async () => {
-    renderTab(OPERATOR, [assignedServiceRequest()]);
+  it('«Ведению» быстрая кнопка есть: он принимает в работу за тех, кто почту читает, а портал нет (ADR 0257)', async () => {
+    const http = renderTab(OPERATOR, [assignedServiceRequest()], {
+      'PATCH /service-requests/:id/start': () => json(serviceRequest({ status: 'in_work' })),
+    });
+    const button = await screen.findByRole('button', { name: 'Принять в работу' });
+
+    fireEvent.click(button);
+    await waitFor(() => expect(http.countOf('PATCH /service-requests/:id/start')).toBe(1));
+  });
+
+  it('но нераспределённую «Ведение» в работу не берёт: её сперва назначают или решают', async () => {
+    renderTab(OPERATOR, [serviceRequest()]);
     await screen.findByText('СО-14');
     expect(screen.queryByRole('button', { name: 'Принять в работу' })).toBeNull();
   });
@@ -713,5 +757,83 @@ describe('колонка «Гарантия» питается строкой з
 
     expect(equipmentCell('Kyocera M3145').querySelector('.ant-tag')).toBeNull();
     expect(equipmentCell('Kyocera M3145').textContent).toContain('—');
+  });
+});
+
+/**
+ * Live list code whose only tests lived in the estimate suites that left with the estimate circle
+ * (ADR 0257): the tag of a request accepted without a signature and the amount of a document
+ * revision. Both read leftovers of old requests, so they stay on screen while those requests live.
+ */
+function exemption(
+  overrides: Partial<ServiceRequestEstimateExemptionDto> = {},
+): ServiceRequestEstimateExemptionDto {
+  return {
+    revision: 1,
+    by: 'user-5',
+    byName: 'Сервисов А. А.',
+    at: '2026-09-10T09:30:00.000Z',
+    note: 'мелкий ремонт на месте',
+    outcome: 'applied',
+    ...overrides,
+  };
+}
+
+describe('заявка, принятая без подписи, помечена в списке (Р13)', () => {
+  it('применённое освобождение даёт тег: деньги видно, не открывая карточку', async () => {
+    renderTab(OPERATOR, [autoAcceptedServiceRequest()]);
+    await screen.findByText('СО-14');
+
+    expect(shown('Без согласования')).toBe(true);
+  });
+
+  it('и на телефоне: тег стоит в шапке карточки списка', async () => {
+    renderTab(OPERATOR, [autoAcceptedServiceRequest()], {}, MOBILE_VIEWPORT);
+
+    expect(await screen.findByText('Без согласования')).toBeDefined();
+  });
+
+  it('наблюдённое заявление тега не даёт: мимо подписи оно ничего не пропустило', async () => {
+    renderTab(OPERATOR, [
+      estimatePendingServiceRequest({ exemption: exemption({ outcome: 'observed' }) }),
+    ]);
+    await screen.findByText('СО-14');
+
+    expect(shown('Без согласования')).toBe(false);
+  });
+
+  it('заявление по прошлой ревизии тега не даёт: основание снято переизданием', async () => {
+    renderTab(OPERATOR, [autoAcceptedServiceRequest({ estimateRevision: 2, approval: null })]);
+    await screen.findByText('СО-14');
+
+    expect(shown('Без согласования')).toBe(false);
+  });
+
+  it('у заявки без освобождения список прежний', async () => {
+    renderTab(OPERATOR, [estimatePendingServiceRequest({ estimatedTotalAmount: 24500 })]);
+    await screen.findByText('СО-14');
+
+    expect(shown('Без согласования')).toBe(false);
+    expect(shown('24 500,00 ₽')).toBe(true);
+  });
+});
+
+describe('сумма документной заявки в списке', () => {
+  it('«не разобрана», а не прочерк', async () => {
+    renderTab(OPERATOR, [
+      estimatePendingServiceRequest({ estimateFormat: 'document', estimatedTotalAmount: null }),
+    ]);
+    await screen.findByText('СО-14');
+
+    // A dash would claim «there is no sum», while the sum lies in the unparsed invoice: the
+    // request was opened by a document and the portal does not read it.
+    expect(shown('не разобрана')).toBe(true);
+  });
+
+  it('у построчной заявки без итога прочерк прежний', async () => {
+    renderTab(OPERATOR, [estimatePendingServiceRequest({ estimatedTotalAmount: null })]);
+    await screen.findByText('СО-14');
+
+    expect(shown('не разобрана')).toBe(false);
   });
 });

@@ -23,16 +23,15 @@ export function ServiceConsumablesTable({
   lines: readonly ServiceRequestConsumableDto[];
 }) {
   /*
-   * Пустой состав отвечает словами, а не пустой таблицей antd (Р14). «Нет данных» под шапкой из
-   * четырёх колонок читается как поломка или как «мне ничего не привезут», тогда как состояние
-   * законное и ожидаемое: заявитель сказал словами, чего не хватает, а позиции подберёт тот, кому
-   * везти. Строка называет и следующий шаг, и того, кто его делает, — иначе заказчик пишет в
-   * ИТ-службу ровно тот вопрос, ради отмены которого модуль и заводился.
+   * An empty composition answers in words, not with an empty antd table (R14): «Нет данных» under a
+   * header of four columns reads as a breakage. Since ADR 0257 (section 3) the composition is
+   * read-only and nobody fills it in later, so the line says that nothing was entered — it no
+   * longer promises that the executor will.
    */
   if (lines.length === 0) {
     return (
       <Typography.Text type="secondary">
-        Состав ещё не собран: позиции заполнит исполнитель, которому везти
+        Состав не собран: позиции в заявку не вносились
       </Typography.Text>
     );
   }

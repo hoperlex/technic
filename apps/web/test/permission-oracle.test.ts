@@ -499,7 +499,7 @@ const SERVICE_REQUESTS: readonly ServiceRequestDto[] = [
  * empty, and a missing handler would fail loudly only if an item were clicked.
  */
 const NO_MODALS = {} as ServiceRequestModals;
-const NO_RUN: ServiceMenuContext['run'] = { start: noop, approve: noop, rollbackStart: noop };
+const NO_RUN: ServiceMenuContext['run'] = { start: noop, rollbackStart: noop };
 
 /** The office equipment items around a request (`serviceRequestExtras.tsx`). */
 function serviceExtras(user: AuthUser, can: Can): unknown {

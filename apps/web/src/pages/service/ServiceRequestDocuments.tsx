@@ -3,7 +3,6 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   actsAsRequestCustomer,
   attachableServiceFileKinds,
-  canCoordinateServiceRequests,
   isServiceRequestClosed,
   SERVICE_FILE_KINDS,
   serviceFileKindLabels,
@@ -12,10 +11,7 @@ import {
   type ServiceRequestFileDto,
 } from '@technic/contracts';
 import {
-  isAwaitingDocuments,
-  serviceClosingDocumentHint,
   ServiceDocumentUpload,
-  ServiceHint,
   serviceRequestKeys,
   serviceRequestsApi,
 } from '@entities/service-request';
@@ -40,11 +36,13 @@ function isEstimateBasis(file: ServiceRequestFileDto): boolean {
 }
 
 /**
- * Документы заявки по видам (§9.4). Общей кучей их держать нельзя: вопрос к этой вкладке — не
- * «что приложено», а «есть ли чем закрыть», и в списке из восьми файлов ответ на него теряется.
+ * The documents of a request by kind (§9.4). Not one heap: a reader looks for the act or the
+ * invoice, and among eight files that answer is lost.
  *
- * Чего не хватает — сказано прямо: «закрыто, но акта нет» — рабочее состояние, из-за которого и
- * заведена очередь «Ожидаются документы».
+ * No banner says what is missing (ADR 0257, section 3): the closing document is nobody's duty any
+ * more, and the queue «Ожидаются документы» that the banner explained is gone. The upload is shown
+ * by the right `serviceRequests.files` as before — and the contractor no longer holds it (section 2,
+ * decision 6), so he sees the list and no upload, with no check of his own here.
  */
 export function ServiceRequestDocuments({ request }: { request: ServiceRequestDto }) {
   const { message } = App.useApp();
@@ -125,15 +123,6 @@ export function ServiceRequestDocuments({ request }: { request: ServiceRequestDt
    */
   const mayAct = mayActOnServiceRequest(request, user);
 
-  /*
-   * Кому положены пояснения (Р11). Признак считается ЗДЕСЬ, у того, кому видна учётка, и уходит в
-   * `ServiceHint` пропом: слой сущностей `AuthContext` не видит — линт границ такой импорт не
-   * пропустит, — а своей формулы вместо предиката контрактов здесь нет: правило «кому положены
-   * пояснения» обязано меняться в одном месте, иначе половина подсказок вернулась бы тем, у кого
-   * их убирали.
-   */
-  const coordinator = canCoordinateServiceRequests(user, can);
-
   // Снятие документа после приёмки — только у распорядителя файлов: заявка закрыта, и подшитая
   // бумага из неё не исчезает по решению стороны (Р29).
   const canAttach =
@@ -165,47 +154,30 @@ export function ServiceRequestDocuments({ request }: { request: ServiceRequestDt
 
   return (
     <Space orientation="vertical" size={16} style={{ width: '100%' }}>
-      {/* Планка одна и та же везде (Р112): перечисление недостающих видов читалось бы как
-          «нужны все три», а приёмку снимает любой один.
-
-          Заявителю её нет вовсе (ADR 0160, Р12), и отдельным условием это здесь не написано:
-          ответ «нет» даёт сам предикат — он спрашивает аудиторию первым делом. Вторая проверка
-          рядом означала бы два правила на один вопрос, а разошлись бы они молча: плашка на
-          вкладке и красный тег в списке спрашивают одну и ту же функцию.
-
-          Подача — по Р11: это причина, по которой заявка не закроется, поэтому исполнителю и
-          сервисной компании она не исчезает, а сворачивается в мелкую строку. Полностью её видит
-          тот, кто ведёт заявки: разбирая чужую очередь «Ожидаются документы», он читает не «нужна
-          бумага», а «почему эта строка тут стоит». */}
-      {isAwaitingDocuments(request) && (
-        <ServiceHint
-          coordinator={coordinator}
-          level="warning"
-          title={serviceClosingDocumentHint(request.estimateFormat ?? null)}
-          description="Пока нет ни одного, заявка стоит в очереди «Ожидаются документы»: работу сервисной компании без закрывающего документа не закрыть, и портал такую заявку не закроет сам — сутки на возражение отсчитываются от подшитой бумаги."
-        />
-      )}
-
       {SERVICE_FILE_KINDS.map((fileKind) => {
         const files = request.files.filter((file) => file.kind === fileKind);
         if (files.length === 0) return null;
         /*
-         * Три судьбы у одного вида документа, и делить их приходится здесь (Р5, Р6 плана
-         * освобождения от подписи).
+         * Three fates of one document kind, and they are told apart here (Р5, Р6 of the plan
+         * `docs/office-equipment-on-site-and-invoice-estimate-plan.md`).
          *
-         * КАРАНТИН ИДЁТ ПЕРВЫМ, раньше роли: у такого вложения имя ПУСТОЕ, и общий список показал
-         * бы пустую ссылку — «файл, у которого что-то сломалось» вместо «документ закрыт по
-         * обращению». Строка при этом остаётся: «доказательство скрыто» и «доказательства не было»
-         * — разные факты, и стереть первый значило бы переписать историю денежного решения.
+         * THE QUARANTINE COMES FIRST, before the role: the name of such an attachment is EMPTY, and
+         * the common list would draw an empty link — «a file that broke somewhere» instead of «the
+         * document is closed by an appeal». The row stays: «the proof is hidden» and «there was no
+         * proof» are different facts, and erasing the first would rewrite the history of a money
+         * decision.
          *
-         * ОСНОВАНИЕ ОБЪЁМА РАБОТ ИДЁТ БЕЗ КНОПКИ СНЯТИЯ: сервер отказывает по нему всегда — и
-         * автору, и распорядителю чужими файлами, и после возврата объёма работ в правку, — а
-         * кнопка, за которой стоит один отказ, хуже отсутствующей: человек нажмёт её раньше, чем
-         * прочитает отказ, и пойдёт искать обход. Причина и оба выхода названы строкой рядом.
+         * THE BASIS OF THE ESTIMATE HAS NO REMOVE BUTTON: the server refuses it always — the author
+         * and the disposer of other people's files alike — and a button with one refusal behind it
+         * is worse than none: a person presses it before reading the refusal and goes looking for a
+         * way round. The reason and the one exit that remains are named by the line next to it, in
+         * the words of the server's refusal (the quarantine by an appeal to the service). A
+         * replacement by a new presentation is not named: the estimate circle is retired (ADR 0257)
+         * and that door answers 422.
          *
-         * Роль читается с умолчанием `closing_evidence` — тем же, каким её читает предикат
-         * контрактов: старое приложение поля не отдаёт вовсе, и отсутствие значения означает
-         * сегодняшнее вложение, а не «роль неизвестна».
+         * The role is read with the default `closing_evidence`, the one the contracts predicate uses:
+         * an old application does not send the field at all, and a missing value means today's
+         * attachment, not «the role is unknown».
          */
         const quarantined = files.filter((file) => file.quarantined);
         const open = files.filter((file) => !file.quarantined);
@@ -226,10 +198,9 @@ export function ServiceRequestDocuments({ request }: { request: ServiceRequestDt
                 <FileLinkList files={basis} maxNameWidth={420} />
                 <Typography.Text type="secondary">
                   {serviceFilePurposeLabels.estimate_basis}: этим счётом предъявлен объём работ, и
-                  из заявки он не снимается никогда. Ошибочный счёт не удаляют, а перестают
-                  предъявлять — предъявите объём работ заново с верным, и прежний станет
-                  недействующим; секретный или чужой документ закрывают от доступа по обращению в
-                  службу.
+                  из заявки он не снимается никогда. Объём работ в портале больше не составляют,
+                  поэтому заменить счёт нечем; секретный или чужой документ закрывают от доступа по
+                  обращению в службу.
                 </Typography.Text>
               </>
             )}

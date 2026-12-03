@@ -1,16 +1,13 @@
 import {
   InboxOutlined,
   MessageOutlined,
-  ProfileOutlined,
   SwapOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import {
-  actsAsServiceExecutor,
   actsForCounterparty,
   isServiceExecutor,
   isServiceRequestEditable,
-  serviceConsumablesHiddenFrom,
   serviceRequestConsumablesAreOurs,
   type ServiceActionRequest,
   type ServiceExecutorAssignment,
@@ -22,7 +19,7 @@ import type { ServiceMenuContext } from './serviceRequestModals';
 /**
  * Действия **вокруг** заявки: те, что заявку не двигают.
  *
- * Состав номенклатуры, отметка выдачи, срочность, обсуждение и перемещение техники — это не ход по
+ * Отметка выдачи, срочность, обсуждение и перемещение техники — это не ход по
  * циклу, а обстоятельства, при которых он идёт. Отдельным модулем от хода
  * (`serviceRequestMenu`) именно поэтому: ход меняется вместе с циклом заявки — и переделка цикла
  * трогает его целиком, — а обстоятельства живут своей жизнью и переживают такие переделки без
@@ -39,8 +36,8 @@ export function serviceRequestExtraItems(
   row: ServiceActionRequest,
   /**
    * Область действий (план `docs/office-equipment-free-estimate-and-executor-scope-plan.md`, Р11).
-   * Первый сомножитель у всего, что МЕНЯЕТ ЗАЯВКУ: состав расходников, отметка выдачи и срочность
-   * — такие же изменяющие ручки, как переходы, и сервер закрывает их тем же общим входом.
+   * Первый сомножитель у всего, что МЕНЯЕТ ЗАЯВКУ: отметка выдачи и срочность — такие же
+   * изменяющие ручки, как переходы, и сервер закрывает их тем же общим входом.
    *
    * ДВА ПУНКТА ЕЮ НЕ ЗАКРЫВАЮТСЯ, и оба намеренно. «Обсуждение» — не мутация заявки вовсе: текст
    * реплик видят все, кому видна заявка, а писать или молчать решает уже окно своим предикатом
@@ -69,49 +66,6 @@ export function serviceRequestExtraItems(
   const executor = actsForCounterparty(ctx.user, 'service');
   const held = request.status === 'on_hold';
   const closed = request.status === 'accepted' || request.status === 'cancelled';
-
-  /*
-   * The consumables list (R15) is filled in by the executor — the block left the create form
-   * entirely: the requester does not know the item codes, his job is to say in words what is
-   * missing. The item is the same «button and window» pair by which a repair's estimate is edited:
-   * in both kinds of request the executor answers one question — «what goes into it», — and two
-   * different windows for one question would drift apart at the first edit.
-   *
-   * The permission has one boundary with the server: until an issue is marked on the request. After
-   * that the list is frozen — it became the basis of a stock record, and the server answers 409.
-   *
-   * The executor side is asked of the CONTRACT `actsAsServiceExecutor`, the one the R11 predicates
-   * and the corridor read it by, and its permissions come from `ctx.can` (ADR 0223). This action has
-   * no predicate of its own: its permission is the pair `estimate` + `execute`, and the assignment
-   * to THIS request is checked by the handler's body (`assertExecutorSide`). A copy of the rule here
-   * would drift from the server silently — as a button leading to a 403.
-   *
-   * THE LABEL says «расходники», not «номенклатура» (plan
-   * `docs/office-equipment-card-and-list-cleanup-plan.md`, R13): the item names the request's
-   * subject with the same words as the card tab and the title of the window it opens — had they
-   * differed, a person would look in the card for a tab named after the item. Only the name of THIS
-   * REQUEST'S LIST changes: the domain term «номенклатура» (the accounting system's code, the item
-   * directory, the grant) stays — replaced everywhere, it would rename what is printed on stock
-   * papers too.
-   */
-  if (
-    mayAct &&
-    request.kind === 'consumable' &&
-    // The contractor does not see the nomenclature and does not fill it in (workflow-fixes plan
-    // Р7): the server refuses him, and the item that would lead to that refusal is not drawn.
-    !serviceConsumablesHiddenFrom(request, ctx.user) &&
-    !request.consumables.some((line) => line.issuedQuantity !== null) &&
-    actsAsServiceExecutor(ctx.user, assignment, ctx.can)
-  ) {
-    items.push({
-      key: 'consumables',
-      label: request.consumables.length === 0 ? 'Заполнить расходники' : 'Изменить расходники',
-      icon: <ProfileOutlined />,
-      // Главный шаг взятой в работу заявки на расходники: пока состава нет, выдавать нечего.
-      primary: request.status === 'in_work' && request.consumables.length === 0,
-      onClick: () => ctx.modals.consumables(request),
-    });
-  }
 
   /*
    * The consumables issue mark (R6) moves the stock, not a status change — so the item stands next

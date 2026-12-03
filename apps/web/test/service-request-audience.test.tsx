@@ -158,8 +158,8 @@ function tabNames(): string[] {
   return screen.getAllByRole('tab').map((tab) => tab.textContent ?? '');
 }
 
-describe('вкладка «Объём работ» — по аудитории строки (§7.4.1, §7.4.2)', () => {
-  it('заявителю вкладки нет в разметке: вкладок три', async () => {
+describe('вкладка «Объём работ» снята у всех аудиторий (ADR 0257, раздел 3)', () => {
+  it('заявителю вкладок три, и подписи «Объём работ» нет нигде в разметке', async () => {
     renderCard(REQUESTER, serviceCustomer());
     await screen.findByRole('tab', { name: 'Заявка' });
 
@@ -169,19 +169,23 @@ describe('вкладка «Объём работ» — по аудитории �
     // вычитываются. Поэтому ищется вообще любое вхождение подписи, а не только вкладка.
     expect(screen.queryByRole('tab', { name: 'Объём работ' })).toBeNull();
     expect(screen.queryAllByText('Объём работ')).toHaveLength(0);
+    // The read-only summary is for the finance audience only: the requester's response has no
+    // money, and the heading would stand over nothing.
+    expect(screen.queryByText('Объём работ и акт')).toBeNull();
   });
 
-  it('«Ведению» по той же заявке — вкладок четыре, и сумма на месте', async () => {
+  it('«Ведению» по той же заявке с ревизией от прежнего цикла — те же три вкладки', async () => {
     renderCard(FINANCE, serviceOperator());
     await screen.findByRole('tab', { name: 'Заявка' });
 
-    expect(tabNames()).toEqual(['Заявка', 'Объём работ', 'Документы', 'История']);
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Объём работ' }));
-    // Итог — то самое, ради чего вкладку и открывают; строка состава рядом с ним. Вхождений у суммы
-    // два («По объёму работ» и «По акту»), и оба законны: `findAllByText`, а не `findByText`.
-    expect(await screen.findAllByText(/7\s?100,00/)).not.toHaveLength(0);
-    expect(screen.getByText('Ролик подачи')).toBeDefined();
+    // Строки старой сметы лежат в ответе (`items`, ревизия 1). Вкладки под них нет — в ней нечего
+    // нажать, — но «Ведению» они доступны на чтение сводкой внутри «Заявки»: свёрнутыми, пока
+    // панель не раскрыта (ADR 0257, раздел 3, решение 1; решение владельца от 03.12.2026).
+    expect(tabNames()).toEqual(['Заявка', 'Документы', 'История']);
+    expect(screen.queryByRole('tab', { name: 'Объём работ' })).toBeNull();
+    expect(await screen.findByText('Объём работ и акт')).toBeDefined();
+    expect(screen.getByText('Строки объёма работ (1)')).toBeDefined();
+    expect(screen.queryByText('Ролик подачи')).toBeNull();
   });
 });
 
@@ -278,7 +282,7 @@ async function attachKinds(): Promise<string[]> {
   });
 }
 
-describe('подшивка и плашка закрывающего документа (§7.4.3)', () => {
+describe('подшивка документа и отсутствие плашки закрывающего документа (§7.4.3, ADR 0257)', () => {
   it('заявителю предлагается единственный вид «Вложение», плашки нет', async () => {
     renderDocuments(REQUESTER, serviceCustomer());
     await screen.findByRole('button', { name: /Подшить документ/ });
@@ -286,17 +290,19 @@ describe('подшивка и плашка закрывающего докуме
     // Виды считает контракт (`attachableServiceFileKinds`), а не своя копия правила: расхождение
     // означало бы вид, на котором человек получает отказ после выбора.
     expect(await attachKinds()).toEqual(['Вложение']);
-    // Плашка соврала бы: акт по этой заявке может быть подшит неделю назад, а в урезанном списке
-    // файлов его нет и быть не может (Р12).
+    // No plate for anyone since ADR 0257; for the requester it would also have lied: the act may
+    // have been attached a week ago, and the cut list of his files cannot show it (Р12).
     expect(screen.queryByText(/Нужен один из документов/)).toBeNull();
   });
 
-  it('«Ведению» на той же заявке — все виды статуса и плашка на месте', async () => {
+  it('«Ведению» на той же заявке — все виды документа, плашки о недостающей бумаге нет', async () => {
     renderDocuments(FINANCE, serviceOperator());
     await screen.findByRole('button', { name: /Подшить документ/ });
 
     expect(await attachKinds()).toEqual(['Вложение', 'Акт', 'Счёт', 'Гарантийный талон']);
-    expect(screen.getByText(/Нужен один из документов/)).toBeDefined();
+    // The closing document is nobody's duty any more (ADR 0257): no plate even for the one who led
+    // the queue «Ожидаются документы».
+    expect(screen.queryByText(/Нужен один из документов/)).toBeNull();
   });
 
   /**

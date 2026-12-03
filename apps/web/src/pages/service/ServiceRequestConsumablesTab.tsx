@@ -1,41 +1,15 @@
-import { Button, Space } from 'antd';
-import { ProfileOutlined } from '@ant-design/icons';
 import type { ServiceRequestDto } from '@technic/contracts';
 import { ServiceConsumablesTable } from '@entities/service-request';
-import type { ServiceMenuItem } from './serviceStatusChoices';
 
 /**
- * The «Расходники» tab of a consumables request: the composition and, next to it, the executor's
- * button that opens the composition window.
+ * The «Расходники» tab of an old consumables request: the composition, read-only (ADR 0257,
+ * section 3).
  *
- * The button takes the READY item `consumables` of the action set, exactly as the estimate tab takes its
- * own: who may edit the composition is decided by the predicates behind the item, and a second
- * condition here would draw a button the server answers with a refusal. Moved out of the card
- * window so that the window stays under the size limit when the contractor's cut was added to it
- * (workflow-fixes plan Р7) — the tab is not built for him at all.
+ * It had a button here that opened the composition window for the executor. The button left with
+ * the window: new requests are repairs only (the create form fixes the kind), and the owner's
+ * decision for the old consumables is that they are looked at, not edited — the operator closes them
+ * through «Решена», and what was issued earlier by the issue mark stays a fact.
  */
-export function ServiceRequestConsumablesTab({
-  request,
-  edit,
-}: {
-  request: ServiceRequestDto;
-  /** The «Заполнить / Изменить расходники» item of the action set; absent when he may not edit. */
-  edit: ServiceMenuItem | undefined;
-}) {
-  return (
-    <Space orientation="vertical" size={12} style={{ width: '100%' }}>
-      <ServiceConsumablesTable lines={request.consumables} />
-      {edit && (
-        <Button
-          type="link"
-          size="small"
-          icon={<ProfileOutlined />}
-          style={{ padding: 0, alignSelf: 'flex-start' }}
-          onClick={edit.onClick}
-        >
-          {edit.label}
-        </Button>
-      )}
-    </Space>
-  );
+export function ServiceRequestConsumablesTab({ request }: { request: ServiceRequestDto }) {
+  return <ServiceConsumablesTable lines={request.consumables} />;
 }

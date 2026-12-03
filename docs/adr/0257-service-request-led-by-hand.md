@@ -1,9 +1,8 @@
 # ADR 0257. Leading an office-equipment request by hand: «Решена» from open statuses, no estimates, no closing documents («Ведение заявки оргтехники вручную: «Решена» из открытых статусов, без смет и закрывающих документов»)
 
-- Статус: Принято (02.12.2026). Sections 1 (the corridor and «Решена») and 2 (the gates) are
-  implemented on branches `orgtech-1e1` and `orgtech-1e2` of the first wave of customer remarks;
-  section 3 (the portal) is added by the next stream of the same chain and is marked below as not
-  yet written. The release entry belongs to the wave's integration
+- Статус: Принято (02.12.2026). Sections 1 (the corridor and «Решена»), 2 (the gates) and 3 (the
+  portal) are implemented on branches `orgtech-1e1`, `orgtech-1e2` and `orgtech-1e3` of the first
+  wave of customer remarks. The release entry belongs to the wave's integration
 - Домены: оргтехника, доступ
 - Изменяет: [ADR 0145](0145-office-equipment-cycle-simplification.md) — decision 4, the executor's
   arc «Принять в работу»: «Ведение» now makes it too, for an assigned request (decision 6 below);
@@ -18,7 +17,7 @@
   tabs of contract 8 as a compatibility door (section 2, decision 2); the portal stops drawing it
   (section 3); [ADR 0161](0161-service-request-quick-status-change.md) — the action set the status
   tag is built from gains two items, «В работу» and «Решена», for the profile of «Ведение»
-  (decisions 2 and 6; the portal half is section 3). The release **narrows** the customer's wording
+  (decisions 2 and 6; the portal half is section 3, decisions 2–4 and 7). The release **narrows** the customer's wording
   «from any status» to the three open ones — the owner's decision of 02.12.2026;
   [ADR 0179](0179-service-request-free-estimate-and-executor-scope.md) — decisions
   1 and 2: the free estimate input and the «Ведение» breakdown door are closed with the rest of the
@@ -27,7 +26,10 @@
   [ADR 0183](0183-service-estimate-exemption-and-document-submit.md) — the exemption declaration
   and the signature after a dispute: no declaration, no signature to wait for;
   [ADR 0133](0133-service-request-unified-cycle.md) — the closing-document bar of the transition to
-  «Решена» and the signature lock of the acceptance (section 2, decisions 3 and 4)
+  «Решена» and the signature lock of the acceptance (section 2, decisions 3 and 4);
+  [ADR 0132](0132-office-equipment-consumables.md) — the executor's window with the composition of a
+  consumables request and the button of the «Расходники» tab: the tab is read-only from now on
+  (section 3, decision 1)
 - Связано: [ADR 0133](0133-service-request-unified-cycle.md) (the invariant «a working request has
   an executor» and the trigger that holds it), [ADR 0187](0187-service-assignment-keeps-status.md)
   (assignment keeps the status; «Назначена» is derived), [ADR 0252](0252-office-equipment-list-search-and-statuses.md)
@@ -53,7 +55,20 @@
   [internal-service-requests.ts](../../apps/api/src/routes/internal-service-requests.ts); the
   portal's [waiting.ts](../../apps/web/src/entities/service-request/model/waiting.ts); tests —
   [gates, db](../../apps/api/test/service-request-gates.db.test.ts),
-  [auto-close, db](../../apps/api/test/service-request-auto-close.db.test.ts)
+  [auto-close, db](../../apps/api/test/service-request-auto-close.db.test.ts); section 3 — portal:
+  [ServiceResolveModal.tsx](../../apps/web/src/features/service-resolve/ui/ServiceResolveModal.tsx),
+  [serviceRequestMenu.tsx](../../apps/web/src/pages/service/serviceRequestMenu.tsx),
+  [serviceStatusChoices.ts](../../apps/web/src/pages/service/serviceStatusChoices.ts),
+  [serviceMenuPlacement.ts](../../apps/web/src/pages/service/serviceMenuPlacement.ts),
+  [ServiceRequestViewModal.tsx](../../apps/web/src/pages/service/ServiceRequestViewModal.tsx),
+  [ServiceRequestEstimateSummary.tsx](../../apps/web/src/pages/service/ServiceRequestEstimateSummary.tsx),
+  [completeForm.ts](../../apps/web/src/features/service-complete/model/completeForm.ts),
+  [ServiceAcceptModal.tsx](../../apps/web/src/features/service-accept/ui/ServiceAcceptModal.tsx),
+  [ServiceRequestDocuments.tsx](../../apps/web/src/pages/service/ServiceRequestDocuments.tsx); tests —
+  [resolve window](../../apps/web/test/service-resolve.test.tsx),
+  [status choices](../../apps/web/test/service-status-choices.test.ts),
+  [estimate summary](../../apps/web/test/service-request-estimate-summary.test.tsx),
+  [doors registry](../../apps/web/test/service-request-routes.test.ts)
 
 ## Context
 
@@ -69,7 +84,7 @@ Three parts follow from that, and each is a section of this decision:
 
 1. **The corridor and «Решена»** — the operator's door into «Решена» and into «В работу» (written).
 2. **The gates** — estimates and closing documents leave the cycle (written).
-3. **The portal** — the menu, the status tag and the windows follow (not yet written; stream 1Е-3).
+3. **The portal** — the menu, the status tag and the windows follow (written).
 
 ## 1. The corridor and «Решена»
 
@@ -168,12 +183,11 @@ predicate keeps each from the wrong request:
   executor trigger.
 
 `allowedServiceStatusTransitions` and `canTransitionServiceStatus` take the executors row as an
-optional last argument and, when given, drop the arc that does not fit. The portal's menu does not
-pass it yet — **a note for section 3 (stream 1Е-3):** the menu and `serviceStatusChoices` pass the
-row they already build (`serviceActionRow`) so that «Вернуть на доработку» is drawn only for a
-request with executors, and the administrator is offered «Откатить в «Новую»» (a reason is required)
-for one without. Until then the menu draws the rework for any resolved request and the server answers
-422 with the pointer.
+optional last argument and, when given, drop the arc that does not fit. The portal's menu passes the
+row it already builds (`serviceActionRow`) — section 3, decision 4: «Вернуть на доработку» is drawn
+only for a request with executors, and the administrator is offered «Откатить в «Новую»» (a reason
+is required) for one without. A bundle of contract 8 in an open tab does not pass the row, draws the
+rework for any resolved request, and the server answers 422 with the pointer.
 
 ### 5. The trigger is relaxed, not removed (the migration of this decision)
 
@@ -248,10 +262,12 @@ request, and the whole circle follows from that one line (`packages/contracts/sr
   портале больше не составляют…», before the side check, for the estimate itself (`PUT /:id/estimate`,
   the breakdown, the submission, the approval, the return to editing) and for the dispute doors. 422
   and not 403 — the right is held, the subject is gone;
-- the estimate columns and rows **stay**. The history of what was agreed is not rewritten, the card
-  keeps showing it, and a request reassigned to another executor still has its estimate reset by the
-  existing rule (`handedOver`), which now also quenches the pending wait of a request that was waiting
-  for a signature at the release.
+- the estimate columns and rows **stay** in the database. The history of what was agreed is not
+  rewritten, and the card keeps showing it in one place only: a read-only summary on the «Заявка» tab
+  for the finance audience (section 3, decision 1; the owner's decision of 03.12.2026). A request
+  reassigned to another executor still has its estimate reset by the existing rule (`handedOver`),
+  which now also quenches the pending wait of a request that was waiting for a signature at the
+  release.
 
 **Requests that were waiting for a signature at the release unblock without a data migration.** They
 are unblocked by what stopped reading the column: the waiting side (decision 5), the reassignment lock,
@@ -450,8 +466,184 @@ the closing-document SQL/TS equivalence matrix survives in
 and the suites that read states the old doors left behind (the basis locks, the warranties in
 transitions, the end-to-end flow, the auto-close) write those states by SQL.
 
-## Not in this section
+## 3. The portal
 
-The portal — the menu, the status tag, the completion window without rows and without the operator's
-override, the «Расходники» tab read-only, `ServiceAcceptModal` and `ServiceRequestDocuments` without
-the contractor's upload (section 3).
+### 1. The card: no «Объём работ», «Расходники» read-only
+
+The tab «Объём работ» is gone for everyone, including a request that carries rows of an old
+estimate. Section 2 left the rows in the database; the owner's remark 5 asks the tab to go, and a
+tab with no way to act in it (no submission, no decision, no window) is a table nobody reads.
+Everything the tab owned went with it: the editor of the composition (`features/estimate-editor`),
+the approval window (`features/estimate-approval`), the dispute window, the state line, the table
+of rows, and the client methods of the seven estimate doors. `GET /:id` still sends all of it, and
+the history feed still shows the status events of the old cycle.
+
+**What stays is a summary, read-only, inside the «Заявка» tab** — the owner's decision of 03.12.2026
+(«Сводка только для чтения»), taken after the review found that the old requests had lost every
+trace of their price and act from the card. It is not a tab and not a menu item:
+[ServiceRequestEstimateSummary.tsx](../../apps/web/src/pages/service/ServiceRequestEstimateSummary.tsx),
+drawn under the fields of the tab by the card.
+
+- **Who sees it.** Only the reader whose response carries `audience === 'finance'` — «Ведение», the
+  IT service, the assigned executors, as the server computes it. The portal reads the field and does
+  not recompute it. The requester never sees it: his response has the money fields cut by the server
+  (`SERVICE_REQUEST_FIELD_AUDIENCE`), and the block is not drawn for him whatever the response holds.
+- **When.** Only when the request carries the data of the retired circle: rows, an approval, an
+  estimate total, or a completion with a sum, a discount or a reason. The bare presence of
+  `completion` is NOT the condition: since section 2 every closed request has a `completion` with its
+  date (`PATCH /:id/complete` and
+  `PATCH /:id/resolve` both write `completed_at`), and the completion of a new request has no sum, no
+  discount and no reason, so the bare object would draw the block on every request the operator
+  resolves. A new request has none of the four and never shows the block.
+- **What it shows**, under the caption «Объём работ и акт · Данные до перехода на ручное ведение
+  заявок. Только для чтения.»: the approval line (the revision, who and when; an automatic
+  acceptance reads «Принята автоматически, без подписи» with no name, and the exemption «Принято без
+  согласования» that applied is its own line with its author and note, both printed with their
+  revision), the estimate total, the act total, the discount with its reason (only when there is
+  one) and the closing date. An amount the system does not know — a document submission, whose sums
+  the server wrote as `NULL` — reads «не разобрана», never as a zero; a request closed after the
+  release has no act total and the line is absent.
+- **The rows** are in a panel closed by default («Строки объёма работ»): the name, the quantity, the
+  price and the sum, and, once the works were closed, whether the row was done and its actual sum.
+  The item DTO carries no unit, so the table has none.
+- **It is read-only in the strong sense:** no input, no button, no request of its own, no revived
+  client method, no menu item. It reads the card's `ServiceRequestDto`, and the formatting is the
+  portal's own (`formatMoney`, `formatDate`).
+
+«Расходники» stays only on a request of kind `consumable` — an OLD one, because the create form
+fixes the kind to a repair — and is **read-only**: the table of what was asked and issued, and
+nothing to press. The button that opened the executor's composition window (and the menu item behind
+it, and the window) is gone; what was issued earlier by the separate issue mark (`Отметить выдачу`,
+the stock journal) is untouched, because that item moves the shelf and the composition never did. A
+consumables request without a composition is closed by the operator through «Решена» (decision 2).
+The contractor's cut follows the server's, as before (`serviceConsumablesHiddenFrom`).
+
+### 2. «Решена» by hand: the menu, the tag and one window
+
+The item «Решить заявку» (`resolve`) is drawn where `canResolveServiceRequest` answers yes — the
+same predicate the door asks, so the menu and the handler cannot part. It stands in the menu of the
+list row, of the phone list card and of the card, AND on the status tag as «Решена · решить заявку»:
+it is the operator's main step, so, like «Принять в работу», it keeps its menu entry beside the tag
+and is not one of the tag-only arcs. The executor, the requester and the contractor do not see it,
+and nobody sees it from `done`, `accepted`, `cancelled` or a hold taken from `done`.
+
+It is the **primary** step only where the operator is the one waited for: a contractor's request in
+work (`waitingOn === 'operator'`), where the status line reads «Вам: решить заявку» and its link
+takes the primary item. On a request of an own executor the main step stays the executor's «Закрыть
+работы», and the operator has no primary item there.
+
+The window (`features/service-resolve`) has **one field, the reason**, and a sentence that says what
+the click does (the request goes to «Решена» without the closing window; the reason is written to the
+history; the requester gets the letter; on a consumables request from our shelf, the stock is not
+written off). It is the shared form window: a dialog on the desktop and a sheet from the bottom on
+the phone (`FormModal`, ADR 0030), inside the card when opened from it (ADR 0140). The customer's
+wording «popover» is kept to the extent that matters — a light prompt, not the closing dialog — but
+it is a dialog and not an anchored popover: the item is chosen in a menu that closes at the click,
+and there is nothing left on screen to anchor to.
+
+The reason follows the door's schema (`resolveServiceRequestSchema.shape.reason`: trimmed, three
+characters at least, a thousand at most), asked of the field and not copied into a literal; the body
+is `{ reason, version }` and nothing else. A refusal is the server's own sentence (403 «шаг ведущего
+заявку», 422 for a closed request); 409 gets «Заявку изменили в другом окне — обновите данные и
+повторите» and refreshes the caches. A letter that did not go is named, as for a cancel.
+
+### 3. «В работу» by hand
+
+Nothing new is drawn: `start` already stood in the menu, in the card footer and on the tag, asked by
+`canStartServiceWork`, which now answers yes for «Ведение» on an assigned request (section 1,
+decision 6). The tag's list gains «В работе · принять в работу» for the operator through the same
+item. «Ведение» takes an assigned request into work for people who do not open the portal; a request
+nobody was given has no such item, and the operator resolves it.
+
+### 4. The rollback of a resolved request
+
+The menu passes `serviceActionRow(request)` as the executors row of the corridor (section 1, decision
+4). For a resolved request **with** executors the item is «Вернуть на доработку» (`in_work`), as
+before. **Without** executors the administrator is offered «Откатить в «Новую»» (`rollback-resolved`,
+a reason is required, the door is `PATCH /:id/status`). It is a status arc whose only entry is the
+tag, like the other rollbacks (`STATUS_TAG_ONLY`, seven arcs now), and the two items are never drawn
+together for one request.
+
+### 5. The completion window: a date and words
+
+The window of the executor's own path (`features/service-complete`) has three modes now, not five:
+a **repair** (every repair, with or without a contractor and whatever rows an old estimate left): a
+date and optional words, no rows, no discount, no computed total; consumables from **our shelf**
+(the issued fact of every line, the write-off in the same transaction); consumables of a
+**contractor** (a date and words, no lines). The body keeps its shape (`items: []`, `consumables`
+for the second mode only) without the discount keys the server now ignores.
+
+The operator's forced path is removed: the item «Принудительно закрыть без документа», the window's
+reason field and the `forceWithoutDocument` flag. «Закрыть работы» is never disabled for a missing
+paper (the bar is gone, section 2, decision 3). The operator who did not see the work goes through
+«Решить заявку», which asks for the reason in its own window.
+
+### 6. No upload for the contractor, no paper banners
+
+`ServiceAcceptModal` loses the upload zone and the warning «работа предъявлена без бумаги»; its
+bar says only what the click means, and the sum line («Предъявлено …») is gone because the closing
+no longer writes a total. `ServiceRequestDocuments` loses the banner «Ожидаются документы». The
+upload of the documents tab is asked by the right `serviceRequests.files`, which the contractor no
+longer holds (section 2, decision 6), so he sees the list and no upload without a check of the
+portal's own; «Ведение» attaches a mailed document there, as section 2 says.
+
+### 7. Status labels: the derived «Назначена» on the tag's list
+
+The list of transitions names its target the way the tag will name it after the move
+(`serviceRequestDisplayStatusOf` over the target and the executors of the card, ADR 0252): a request
+that keeps its executors and goes back to `new` — «Вернуть в «Новую»» of an accepted start, a return
+from a hold — reads «Назначена · …». The executors of the card are the right ones for every arc of
+the list, because none of them takes executors away: a cancel does, but it leads to «Отменена».
+
+### 8. The registry of doors
+
+The registry of the portal (`service-request-routes.test.ts`) gained a row for `PATCH /:id/resolve`
+(item and tag → the window). The seven estimate doors and `PUT /:id/consumables` have no entry on
+any screen now; they are listed under a new closed exemption, `retired`, with the list of those
+doors written a second time in the test. The server keeps them for bundles of contract 8 (the
+estimate doors answer one 422; the composition door is untouched), and the rows go with the doors
+when the client floor passes the bundle that drew them.
+
+## Consequences and limits of section 3
+
+- **A bundle of contract 8 in an open tab** still draws the old tabs and windows. The estimate doors
+  answer 422 with their own sentence, the old completion window sends bodies the server accepts and
+  partly ignores (section 2, decision 2), and the old tab does not know `/resolve`: it does not draw
+  «Решена». The next reload brings the new portal; the client floor is not raised by this change.
+- Dead code the portal still carries, outside this section's files: the documents cell of the list
+  (`serviceRequestCells.tsx`) and `isAwaitingDocuments` in the entity answer «no» for every request;
+  the shape `ServiceActionRequest` of the contracts still names the estimate fields that
+  `serviceActionRow` fills. They are removed with the list stream and with the contracts clean-up,
+  not here.
+- The cards of requests that went through the estimate circle show its record only to the finance
+  audience, as a summary (decision 1). The requester's card shows nothing of it, as it never did; the
+  data is intact and is also read by the reports that read it.
+
+## Verification of section 3
+
+[service-resolve.test.tsx](../../apps/web/test/service-resolve.test.tsx) pins the window: one field
+and nothing else, the schema's thresholds (empty, two characters, blanks, the length ceiling), the
+exact body `{ reason, version }`, the cache and the letter, the three refusals, the stock sentence,
+and the sheet on the phone. [service-status-choices.test.ts](../../apps/web/test/service-status-choices.test.ts)
+pins who is offered what (the operator and the administrator from the three open statuses; the
+executor, the requester and the contractor never; no one from the closed ones), the primary item,
+the rollback of a resolved request by executors, and the derived label. The menu and tag are read in
+all four places by `service-request-actions-menu.test.tsx`, the entries guard
+(`service-request-entries.test.tsx`) carries the new rows, and the accessible names, the phone sheet
+and the locked acceptance are in `service-request-actions-a11y.test.tsx`. Tests of the estimate
+circle (ten files and the case of the scope-of-work window in the version-conflict suite) and of the
+closing-document queue were removed with the code they pinned. The cases of those files that pinned
+code which stays alive were moved back: the list's «Без согласования» tag and the «не разобрана»
+amount in [service-requests-list.test.tsx](../../apps/web/test/service-requests-list.test.tsx), and
+the documents tab's lock on the estimate-basis file, its caption and the quarantined files in
+[service-request-documents.test.tsx](../../apps/web/test/service-request-documents.test.tsx).
+
+[service-request-estimate-summary.test.tsx](../../apps/web/test/service-request-estimate-summary.test.tsx)
+pins the summary (decision 1): shown to the finance audience of an old request with the approval line,
+both totals, the discount with its reason and the closing date; the rows hidden until the panel is
+opened and then without any input or button; the automatic acceptance in words with no name and the
+exemption as its own line; a document submission reading «не разобрана» and never a zero; hidden
+for the finance audience of a request with no such data, hidden for a request resolved after the
+release (a `completion` that carries only its date), and hidden for the requester both on a response
+with the money cut and on one that still holds it. The card's tab list stays pinned by
+[service-request-audience.test.tsx](../../apps/web/test/service-request-audience.test.tsx).

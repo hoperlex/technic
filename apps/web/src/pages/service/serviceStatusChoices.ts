@@ -6,6 +6,7 @@ import {
   serviceResumeTarget,
 } from '@technic/contracts';
 import { isSubjectCheckPending } from '@entities/office-equipment-candidate';
+import { serviceRequestDisplayStatusOf } from '@entities/service-request';
 import type { ActionSheetItem } from '@shared/ui';
 
 /**
@@ -66,6 +67,12 @@ function targetOf(item: ServiceMenuItem, request: ServiceRequestDto): ServiceReq
  * Пункты списка переходов: те действия набора, которые двигают статус, подписанные целевым статусом
  * и самим действием.
  *
+ * The target is named the way the tag will name it after the move (ADR 0252): a request that keeps
+ * its executors and goes back to `new` becomes «Назначена», not «Новая». The executors are those
+ * of the card, because no arc of this list takes them away — a cancel, which does, leads to
+ * «Отменена», and a reopened cancelled request has none left. Reading the word from the stored
+ * status alone would offer «Новая · вернуть…» next to a tag that then says «Назначена».
+ *
  * Подпись — «<статус> · <действие>»: человек открыл тег вопросом «куда отсюда можно», и первым
  * словом обязан быть ответ на него; вторым — чем это делается, иначе два пути в «Отменена»
  * неразличимы. Выключенность и её причина переносятся целиком (ADR 0161, решение 5): пункт
@@ -82,7 +89,13 @@ export function serviceStatusChoices(
     const action = item.transitionLabel ?? item.label.toLowerCase();
     choices.push({
       ...item,
-      label: `«${serviceRequestStatusLabels[to]}» · ${action}`,
+      label: `«${serviceRequestStatusLabels[
+        serviceRequestDisplayStatusOf({
+          status: to,
+          service: request.service,
+          executors: request.executors,
+        })
+      ]}» · ${action}`,
     });
   }
   return choices;

@@ -21,7 +21,7 @@ import {
 } from '@entities/office-equipment';
 import { useAuth } from '@entities/session';
 import { FormModal, useFormBlockers } from '@shared/ui';
-import { errorMessage, formatMoney } from '@shared/lib';
+import { errorMessage } from '@shared/lib';
 import {
   completeBody,
   completeFormValues,
@@ -30,52 +30,44 @@ import {
   type CompleteFormValues,
 } from '../model/completeForm';
 import { ConsumableLines } from './ConsumableLines';
-import { DocumentFact, EstimateFact, UNKNOWN_AMOUNT } from './EstimateFact';
 
 /** The work date cannot be cleared (`allowClear={false}`); a stray empty value keeps the last one. */
 const keepDate = (date: Dayjs | null, previous: Dayjs) => date ?? previous;
 
 /**
- * Closing the works by the executor (§9.3). Three windows in one, because the arc is one: a
- * contractor repair presents the estimate and the fact by its rows, consumables say how much of
- * what was issued (§6.2), an in-house repair gives a date and words. Which one is open is
- * `completeMode` (see there for why the money question is asked by the contracts predicate and
- * not by "does the request have rows").
+ * Closing the works by the executor (§9.3). Three windows in one, because the arc is one: a repair
+ * gives a date and words, consumables say how much of what was issued (§6.2), and consumables of a
+ * contractor only hand the request to acceptance. Which one is open is `completeMode`.
  *
- * A contractor repair has its total as **a computed line, not an input** (R12); consumables have
- * no estimate, hence no total, no discount and no closing-document bar (the contracts predicate
- * requires `kind = 'repair'`). Their default fact "as much as was asked" is set by the form (R3),
- * and the write-off goes in the same transaction as the move to «Решена» (R5): a shortage cancels
- * the closing whole and arrives as a text naming the item, the stock and both lawful ways out (R7).
+ * ESTIMATE ROWS, THE ACT DISCOUNT AND THE COMPUTED TOTAL ARE GONE (ADR 0257, section 3). The
+ * estimate circle is retired, the server writes no total and no warranty for a repair, and a window
+ * that asked for rows would show a form whose answers nobody reads. «Принудительно закрыть без
+ * документа» is gone too: the closing-document bar it overrode no longer exists, and the operator
+ * who closes a request whose work he did not see goes through «Решена» with a reason
+ * (`features/service-resolve`), not through the executor's window.
  *
- * The in-house repair (R6 of `office-equipment-card-and-list-cleanup-plan.md`) closes with the
- * work date and an optional «Что сделали»: the own administrator records no cost, and rows, a
- * discount, a computed total and the «Согласована ревизия N на X ₽» bar would show them zeros —
- * figures where the request never has any. The DOCUMENT SUBMISSION is not a fourth window but a
- * branch of the first (R8 of `docs/office-equipment-on-site-and-invoice-estimate-plan.md`): the
- * request counts money as before, but there are no rows to mark, no discount, and the sum is named
- * in words; `completeMode` names the branch only because those three leave the screen.
+ * A consumables request keeps its warehouse step: the default fact "as much as was asked" is set by
+ * the form (R3), and the write-off goes in the same transaction as the move to «Решена» (R5): a
+ * shortage cancels the closing whole and arrives as a text naming the item, the stock and both
+ * lawful ways out (R7).
  *
- * THE STATE IS AN ANTD FORM (Q7, ADR 0094). Rows and consumable lines are `Form.List`s, and every
- * check is a rule of the field at fault: a refused click marks the fields, scrolls to the first
- * and flashes, instead of a toast in the corner. The body is pinned byte for byte by
- * `test/service-complete-body.test.tsx` against the window that held its rows in `useState`.
+ * THE STATE IS AN ANTD FORM (Q7, ADR 0094). Consumable lines are a `Form.List`, and every check is
+ * a rule of the field at fault: a refused click marks the fields, scrolls to the first and flashes,
+ * instead of a toast in the corner. The body is pinned by `test/service-complete-body.test.tsx`.
  *
  * The form is rendered WITHOUT a `<form>` element (`component={false}`). The window never closed
  * the works on Enter, and a `<form>` would start doing it where only one single-line input is
- * left — the work date of an in-house or document closing: the browser's implicit submission
- * fires there, and Enter is exactly the key that confirms a date typed into the picker. Without
- * the element `form.submit()` still runs validation and `onFinish`, so the button is the only way
- * to close, as before; the flash class of `useFormBlockers` goes on the wrapper instead.
+ * left — the work date: the browser's implicit submission fires there, and Enter is exactly the key
+ * that confirms a date typed into the picker. Without the element `form.submit()` still runs
+ * validation and `onFinish`, so the button is the only way to close, as before; the flash class of
+ * `useFormBlockers` goes on the wrapper instead.
  */
 export function ServiceCompleteModal({
   request,
-  forceWithoutDocument = false,
   onClose,
 }: {
   /** `null` — the window is closed. It opens in status «В работе». */
   request: ServiceRequestDto | null;
-  forceWithoutDocument?: boolean;
   onClose: () => void;
 }) {
   const { message } = App.useApp();
@@ -119,10 +111,7 @@ export function ServiceCompleteModal({
    * The first fault, in words under the window, before any click — the line the window has always
    * shown. The rules ask the same checks and mark the fields themselves.
    */
-  const issue =
-    request && values && mode
-      ? completeIssue(values, mode, request.estimatedTotalAmount ?? null)
-      : null;
+  const issue = values && mode ? completeIssue(values, mode) : null;
 
   const mutation = useMutation({
     mutationFn: (body: CompleteServiceRequestInput) =>
@@ -154,10 +143,7 @@ export function ServiceCompleteModal({
   const finish = () => {
     if (!request || !mode) return;
     const state = form.getFieldsValue(true) as CompleteFormValues;
-    mutation.mutate({
-      ...completeBody(state, mode, request.version),
-      ...(forceWithoutDocument ? { forceWithoutDocument: true } : {}),
-    });
+    mutation.mutate(completeBody(state, mode, request.version));
   };
 
   return (
@@ -166,20 +152,14 @@ export function ServiceCompleteModal({
         mode === 'supplied'
           ? `Перевод в «Решена» ${request?.displayNumber ?? ''}`.trim()
           : request
-            ? `${forceWithoutDocument ? 'Принудительное закрытие' : 'Закрытие работ'} ${request.displayNumber}`
+            ? `Закрытие работ ${request.displayNumber}`
             : 'Закрытие работ'
       }
       open={!!request}
       onCancel={onClose}
       onSubmit={() => form.submit()}
       confirmLoading={mutation.isPending}
-      okText={
-        forceWithoutDocument
-          ? 'Закрыть без документа'
-          : mode === 'supplied'
-            ? 'Перевести в «Решена»'
-            : 'Закрыть работы'
-      }
+      okText={mode === 'supplied' ? 'Перевести в «Решена»' : 'Закрыть работы'}
       width={720}
     >
       {request && values && (
@@ -195,23 +175,13 @@ export function ServiceCompleteModal({
             style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
           >
             <ServiceRequestContext request={request} />
-            {forceWithoutDocument && (
-              <Alert
-                type="warning"
-                showIcon
-                title="Заявка перейдёт в «Решена» без закрывающего документа"
-                description="Укажите причину. Действие и его автор сохранятся в истории. После этого примите работу отдельным действием."
-              />
-            )}
             {/*
              * Explanations go only to whoever coordinates requests (R11, E4). The executor and the
              * contractor's operator know the form, and the blue bars were asked away exactly for
              * them; they are read through `ServiceHint` of `entities`, not an own `Alert`: a shared
              * component placed in `features` would be out of reach of the neighbouring slices (N14).
              *
-             * An in-house repair has no bar for anyone: there is nothing to explain — no rows, no
-             * revision, no sum — and «Согласована ревизия 0 на 0,00 ₽» would name figures that are
-             * not there.
+             * A repair has no bar for anyone: there is nothing to explain — a date and words.
              */}
             {mode === 'supplied' ? (
               <ServiceHint
@@ -220,41 +190,19 @@ export function ServiceCompleteModal({
                 title="Расходники привозит подрядчик"
                 description="Склад по этой заявке не двигается, отметок выдачи не нужно. Укажите дату — заявка уйдёт на приёмку."
               />
-            ) : mode === 'consumable' ? (
-              <ServiceHint
-                coordinator={coordinator}
-                level="info"
-                title="Отметьте, сколько выдали"
-                description="Умолчание — сколько просили. Расхождение объясняется причиной: выдали больше, меньше или не выдали вовсе. Закрывающий документ у расходников не требуется."
-              />
             ) : (
-              (mode === 'items' || mode === 'document') && (
+              mode === 'consumable' && (
                 <ServiceHint
                   coordinator={coordinator}
                   level="info"
-                  /*
-                   * The sum goes into the title ONLY when there is one. The former `?? 0` wrote
-                   * «Согласована ревизия 3 на 0,00 ₽» for a request whose sum is unknown — a figure
-                   * in place of the answer "no figure yet" (§8).
-                   */
-                  title={
-                    request.estimatedTotalAmount == null
-                      ? `Согласована ревизия ${request.approval?.revision ?? request.estimateRevision}: сумма ${UNKNOWN_AMOUNT}`
-                      : `Согласована ревизия ${request.approval?.revision ?? request.estimateRevision} на ${formatMoney(request.estimatedTotalAmount)}`
-                  }
-                  description={
-                    mode === 'document'
-                      ? 'Объём работ подан счётом: строк, по которым ставят отметки, у такой заявки нет, и сумму системе назовёт разбор документа. Нужна построчная картина — «Ведение» разложит счёт по графам, и заявка вернётся в обычный порядок.'
-                      : 'Снимите отметку с того, что не понадобилось: гарантия проставляется только выполненным строкам.'
-                  }
+                  title="Отметьте, сколько выдали"
+                  description="Умолчание — сколько просили. Расхождение объясняется причиной: выдали больше, меньше или не выдали вовсе."
                 />
               )
             )}
 
-            {/* The work date: the server counts the warranties of rows without their own date from
-                it, and it is the only required field of an in-house closing (R6). It is labelled
-                for that reason: an in-house closing has neither a table nor a total next to it by
-                which one would read what this date is. */}
+            {/* The work date: the server counts nothing from it now but the completion day, and it
+                is the only required field of a repair closing. */}
             <Form.Item name="completedOn" noStyle normalize={keepDate}>
               <DatePicker
                 style={{ width: 220 }}
@@ -265,54 +213,22 @@ export function ServiceCompleteModal({
             </Form.Item>
 
             {mode === 'consumable' && <ConsumableLines />}
-            {/* Rows, discount and total only where the request counts money (R6), by the R4 sign
-                and not by "has rows": a request handed to the own employee keeps the contractor's
-                rows, and a fact table would offer to close someone else's estimate as own work. */}
-            {mode === 'items' && (
-              <EstimateFact values={values} estimatedTotal={request.estimatedTotalAmount ?? null} />
-            )}
-            {mode === 'document' && <DocumentFact />}
 
             {/*
-             * Words about the work. For an in-house repair they are the whole content of the
-             * closing, hence its own label: «Что сделали» answers the question such a request is
-             * asked, while «чего не понадобилось» is about estimate rows it does not have. It does
+             * Words about the work. For a repair they are the whole content of the closing, hence
+             * its own label: «Что сделали» answers the question such a request is asked. It does
              * not become required: the customer asked for a date and an OPTIONAL comment, and an
              * invented requirement would make people type «сделал» for the sake of the button.
              */}
-            <Form.Item
-              name="comment"
-              noStyle
-              rules={
-                forceWithoutDocument
-                  ? [
-                      {
-                        required: true,
-                        whitespace: true,
-                        message: 'Укажите причину закрытия без документа',
-                      },
-                    ]
-                  : undefined
-              }
-            >
+            <Form.Item name="comment" noStyle>
               <Input.TextArea
                 rows={2}
                 maxLength={1000}
-                aria-label={
-                  forceWithoutDocument
-                    ? 'Причина закрытия без документа'
-                    : mode === 'inHouse'
-                      ? 'Что сделали'
-                      : 'Комментарий'
-                }
+                aria-label={mode === 'repair' ? 'Что сделали' : 'Комментарий'}
                 placeholder={
-                  forceWithoutDocument
-                    ? 'Почему закрываем без документа'
-                    : mode === 'inHouse'
-                      ? 'Что сделали — необязательно: например, заменили ролик подачи'
-                      : mode === 'supplied'
-                        ? 'Комментарий — необязательно'
-                        : 'Комментарий: что сделали и чего не понадобилось'
+                  mode === 'repair'
+                    ? 'Что сделали — необязательно: например, заменили ролик подачи'
+                    : 'Комментарий — необязательно'
                 }
               />
             </Form.Item>

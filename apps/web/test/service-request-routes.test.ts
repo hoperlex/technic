@@ -143,6 +143,19 @@ function mentionsOf(literal: string): string[] {
 }
 
 /**
+ * The same search for the tail of a PATH, with its two edges: `/consumables` (the retired
+ * composition door) must not match `/consumables/issued` (the live issue mark) or the import path
+ * `../model/consumables`, and `/estimate` must not match a longer word. A path tail starts right
+ * after a template placeholder or a quote, and ends where the next character cannot continue a
+ * path segment.
+ */
+function mentionsOfPath(literal: string): string[] {
+  const escaped = literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`(?<=[}'"\`])${escaped}(?![\\w/-])`);
+  return SOURCES.filter((src) => pattern.test(src.code)).map((src) => src.file);
+}
+
+/**
  * Хвост пути за последним параметром: `POST /api/v1/service-requests/:id/notify` → `/notify`. Им и
  * ищется прямой вызов закрытой двери — по нему запрос узнаётся, как бы ни собирался путь: через
  * объект API, через `apiFetch` шаблонной строкой или через будущую фабрику.
@@ -166,7 +179,7 @@ function absenceLiteral(key: string): string {
  * это возможно: «служебная» — префиксом пути, «чтение» — методом, «архив» — файлом, из которого
  * зовут (см. проверки ниже).
  */
-type Exemption = 'read' | 'archive' | 'internal' | 'release-b';
+type Exemption = 'read' | 'archive' | 'internal' | 'release-b' | 'retired';
 
 const EXEMPTIONS: Record<Exemption, string> = {
   read: 'чтение и списки: их запрашивает сам экран при открытии, командой человека они не являются',
@@ -179,6 +192,9 @@ const EXEMPTIONS: Record<Exemption, string> = {
   'release-b':
     'вход снят выпуском A, ручка ждёт выпуска B (В1 плана): сервер полон, пока пол клиента не ' +
     'поднят, иначе старый браузер получит 404 на кнопку, которой в новом бандле уже нет',
+  retired:
+    'вход снят вместе с функцией (ADR 0257, раздел 3): сервер оставил дверь для бандлов ' +
+    'предыдущего контракта и отвечает на неё отказом либо игнорирует тело, а портал её не зовёт',
 };
 
 /** Звено портала, которым дверь открывается: имя для поиска по коду и сам вызов для прогона. */
@@ -384,42 +400,56 @@ const DOORS: Record<string, Door> = {
     call: via('start'),
     entry: 'кнопка «Принять в работу» в подвале карточки, быстрая кнопка списка и пункт меню',
   },
-  'PUT /api/v1/service-requests/:id/estimate': {
-    call: via('saveEstimate'),
-    entry: 'окно «Объём работ»: сохранение состава',
-  },
-  'PUT /api/v1/service-requests/:id/estimate/breakdown': {
-    call: via('saveEstimateBreakdown'),
-    entry: 'кнопка «Разложить по графам» на вкладке «Объём работ» → то же окно состава',
-  },
-  'PATCH /api/v1/service-requests/:id/estimate/submit': {
-    call: via('submitEstimate'),
-    entry: 'окно «Объём работ»: кнопка предъявления',
-  },
-  'PATCH /api/v1/service-requests/:id/estimate/approval': {
-    call: via('decideEstimate'),
-    entry: 'кнопки «Согласовать» и «Не согласовано» под таблицей объёма работ',
-  },
-  'PATCH /api/v1/service-requests/:id/estimate/reopen': {
-    call: via('reopenEstimate'),
-    entry: 'кнопка «Вернуть в правку» под таблицей объёма работ',
+  // «Ведение» closes a request by hand: one reason, no completion window (ADR 0257).
+  'PATCH /api/v1/service-requests/:id/resolve': {
+    call: via('resolve'),
+    entry: 'пункт «Решить заявку» в меню и на теге статуса → окно «Решена» с причиной',
   },
   /*
-   * Спор об освобождении от подписи (Р9 плана
-   * `docs/office-equipment-on-site-and-invoice-estimate-plan.md`). Двери две, потому что действий
-   * два: остановить заявку и разрешить спор, — и открывает их «Ведение» из меню действий заявки.
+   * The estimate circle and the composition of consumables left the portal (ADR 0257, section 3).
+   * The server keeps the doors for bundles of the previous contract: the estimate doors answer one
+   * 422 (`assertEstimateApplies`), the composition door is untouched but nobody opens it any more.
+   * The rows disappear with the doors, when the client floor passes the bundle that drew them.
    */
+  'PUT /api/v1/service-requests/:id/estimate': {
+    call: null,
+    exempt: 'retired',
+    why: 'окно «Объём работ» снято вместе со сметой: сервер отвечает 422',
+  },
+  'PUT /api/v1/service-requests/:id/estimate/breakdown': {
+    call: null,
+    exempt: 'retired',
+    why: 'раскладка по графам была кнопкой вкладки «Объём работ», которой больше нет',
+  },
+  'PATCH /api/v1/service-requests/:id/estimate/submit': {
+    call: null,
+    exempt: 'retired',
+    why: 'предъявление объёма работ снято: исполнитель закрывает работы датой и словами',
+  },
+  'PATCH /api/v1/service-requests/:id/estimate/approval': {
+    call: null,
+    exempt: 'retired',
+    why: 'согласовывать нечего: объём работ портал не составляет',
+  },
+  'PATCH /api/v1/service-requests/:id/estimate/reopen': {
+    call: null,
+    exempt: 'retired',
+    why: 'возвращать в правку нечего: правки объёма работ в портале нет',
+  },
   'PATCH /api/v1/service-requests/:id/estimate/dispute': {
-    call: via('openEstimateDispute'),
-    entry: 'пункт «Оспорить освобождение» → окно причины',
+    call: null,
+    exempt: 'retired',
+    why: 'спор об освобождении от подписи снят вместе с подписью',
   },
   'PATCH /api/v1/service-requests/:id/estimate/dispute/resolution': {
-    call: via('resolveEstimateDispute'),
-    entry: 'пункт «Разрешить спор» → окно с тремя исходами',
+    call: null,
+    exempt: 'retired',
+    why: 'спор об освобождении от подписи снят вместе с подписью',
   },
   'PUT /api/v1/service-requests/:id/consumables': {
-    call: via('putConsumables'),
-    entry: 'кнопка под таблицей на вкладке «Расходники»',
+    call: null,
+    exempt: 'retired',
+    why: 'вкладка «Расходники» только для чтения: состав старой заявки больше не правят',
   },
   'PATCH /api/v1/service-requests/:id/consumables/issued': {
     call: via('setConsumablesIssued'),
@@ -427,7 +457,7 @@ const DOORS: Record<string, Door> = {
   },
   'PATCH /api/v1/service-requests/:id/complete': {
     call: via('complete'),
-    entry: 'пункт «Закрыть работы» или «Принудительно закрыть без документа» → окно закрытия',
+    entry: 'пункт «Закрыть работы» на теге статуса → окно закрытия',
   },
   // ── Ходы «Ведения» ──
   'PATCH /api/v1/service-requests/:id/accept': {
@@ -650,7 +680,7 @@ describe('двери без входа объявлены и остаются з
     for (const key of keysWhere((door) => door.call === null)) {
       const literal = absenceLiteral(key);
       expect(
-        mentionsOf(literal),
+        mentionsOfPath(literal),
         `дверь «${key}» объявлена реестром закрытой, а портал ходит в «${literal}»: если вход ` +
           'вернули — опишите его строкой реестра, если нет — уберите вызов',
       ).toEqual([]);
@@ -668,6 +698,18 @@ describe('двери без входа объявлены и остаются з
      */
     expect(sorted(keysWhere((door) => door.call === null && door.exempt === 'release-b'))).toEqual([
       'POST /api/v1/service-requests/:id/notify',
+    ]);
+    // The doors retired by ADR 0257, section 3: the seven of the estimate circle and the
+    // composition of consumables. A new door cannot slip into this mark without two places changing.
+    expect(sorted(keysWhere((door) => door.call === null && door.exempt === 'retired'))).toEqual([
+      'PATCH /api/v1/service-requests/:id/estimate/approval',
+      'PATCH /api/v1/service-requests/:id/estimate/dispute',
+      'PATCH /api/v1/service-requests/:id/estimate/dispute/resolution',
+      'PATCH /api/v1/service-requests/:id/estimate/reopen',
+      'PATCH /api/v1/service-requests/:id/estimate/submit',
+      'PUT /api/v1/service-requests/:id/consumables',
+      'PUT /api/v1/service-requests/:id/estimate',
+      'PUT /api/v1/service-requests/:id/estimate/breakdown',
     ]);
   });
 

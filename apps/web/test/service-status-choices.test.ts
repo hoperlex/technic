@@ -4,6 +4,7 @@ import {
   accessProfileLabel,
   allowedServiceStatusTransitions,
   can,
+  canResolveServiceRequest,
   permissionsFor,
   SERVICE_REQUEST_STATUSES,
   serviceResumeTarget,
@@ -29,7 +30,10 @@ import {
   serviceStatusChoices,
   type ServiceMenuItem,
 } from '../src/pages/service/serviceStatusChoices';
-import { serviceExecutorAssignment } from '../src/pages/service/serviceRequestRow';
+import {
+  serviceActionRow,
+  serviceExecutorAssignment,
+} from '../src/pages/service/serviceRequestRow';
 import type { ServiceRequestModals } from '../src/pages/service/serviceRequestModals';
 
 /**
@@ -44,10 +48,7 @@ import type { ServiceRequestModals } from '../src/pages/service/serviceRequestMo
 /** Набор окон, который ничего не открывает: перечень пунктов от их устройства не зависит. */
 const MODALS: ServiceRequestModals = {
   assign: () => {},
-  estimate: () => {},
-  approval: () => {},
-  disputeResolution: () => {},
-  consumables: () => {},
+  resolve: () => {},
   complete: () => {},
   issue: () => {},
   accept: () => {},
@@ -62,7 +63,7 @@ const MODALS: ServiceRequestModals = {
   node: null,
 };
 
-const RUN = { start: () => {}, approve: () => {}, rollbackStart: () => {}, notify: () => {} };
+const RUN = { start: () => {}, rollbackStart: () => {}, notify: () => {} };
 
 function itemsFor(request: ServiceRequestDto, user: AuthUser | null): ServiceMenuItem[] {
   return serviceRequestMenuItems(request, {
@@ -99,7 +100,6 @@ function requestsIn(status: ServiceRequestStatus): ServiceRequestDto[] {
   return [
     serviceRequest({ status }),
     assignedServiceRequest({ status }),
-    // Закрывающий документ подшит: без него «Закрыть работы» выключена, и пункт всё равно есть.
     assignedServiceRequest({ status, files: [serviceRequestFile('act')] }),
     estimatePendingServiceRequest({ status, service: { id: 'cp-1', name: 'КопиЛайт' } }),
   ];
@@ -113,11 +113,23 @@ describe('портал не предлагает того, чего сервер
       for (const status of SERVICE_REQUEST_STATUSES) {
         for (const request of requestsIn(status)) {
           const assignment = serviceExecutorAssignment(request, user);
-          const corridor = allowedServiceStatusTransitions(request.status, user, assignment);
+          const corridor = allowedServiceStatusTransitions(
+            request.status,
+            user,
+            assignment,
+            undefined,
+            serviceActionRow(request),
+          );
           const resume = serviceResumeTarget(request);
           for (const item of itemsFor(request, user)) {
             const to = item.key === 'resume' ? resume : item.toStatus;
             if (!to) continue;
+            // «Решена» by hand is not an arc of the corridor (ADR 0257): its own predicate is the
+            // question, the same one the door asks.
+            if (item.key === 'resolve') {
+              expect(canResolveServiceRequest(user, request), `${who}: «${item.label}»`).toBe(true);
+              continue;
+            }
             expect(
               corridor.includes(to) || to === resume,
               `${who}: «${request.status}» → «${to}» пунктом «${item.label}»`,
@@ -152,15 +164,16 @@ describe('портал не предлагает того, чего сервер
  */
 const TRANSITION_KEYS = [
   'start',
+  'resolve',
   'complete',
   'accept',
   'rework',
   'rollback-start',
   'rollback-accept',
+  'rollback-resolved',
   'reopen-request',
   'hold',
   'resume',
-  'reject',
   'cancel',
 ] as const;
 
@@ -233,14 +246,26 @@ describe('полнота вверх: коридор не остаётся без
          * `toStatus` у своего пункта не несёт вовсе.
          */
         const rollbackClosed = request.status === 'in_work' && !can(user, 'serviceRequests.status');
-        const corridor = [...allowedServiceStatusTransitions(request.status, user, assignment)]
+        // The executors row is passed as the portal's menu passes it: a request with executors does
+        // not roll back from «Решена» to «Новая» (ADR 0257, decision 4), and the corridor says so.
+        const corridor = [
+          ...allowedServiceStatusTransitions(
+            request.status,
+            user,
+            assignment,
+            undefined,
+            serviceActionRow(request),
+          ),
+        ]
           .filter((to) => !(rollbackClosed && to === 'new'))
           .sort()
           .join(', ');
         const covered = [
           ...new Set(
             itemsFor(request, user)
-              .filter((item) => item.key !== 'resume')
+              // «Решена» by hand has no arc in the corridor, and the return from a hold has none
+              // expressible in a table.
+              .filter((item) => item.key !== 'resume' && item.key !== 'resolve')
               .map((item) => item.toStatus)
               .filter((to): to is ServiceRequestStatus => !!to),
           ),
@@ -321,23 +346,115 @@ describe('кому вход виден (ADR 0161, решение 4)', () => {
     );
   });
 
-  it('оператор ведения отменяет и откладывает, но работы за исполнителя не принимает', () => {
+  it('оператор ведения принимает назначенную в работу и решает её, но работы за исполнителя не закрывает', () => {
     expect(labelsFor(assignedServiceRequest(), serviceOperator())).toEqual([
+      '«В работе» · принять в работу',
+      '«Решена» · решить заявку',
       '«Отложена» · отложить',
       '«Отменена» · отменить заявку',
     ]);
+    // In work the operator still has no «Закрыть работы»: that is the executor's step with a date.
+    expect(
+      labelsFor(assignedServiceRequest({ status: 'in_work' }), serviceOperator()),
+    ).not.toContain('«Решена» · закрыть работы');
+  });
+
+  it('нераспределённую «Новую» оператор не принимает в работу, но решает', () => {
+    const labels = labelsFor(serviceRequest({ status: 'new' }), serviceOperator());
+    expect(labels).not.toContain('«В работе» · принять в работу');
+    expect(labels).toContain('«Решена» · решить заявку');
+  });
+});
+
+describe('«Решена» по кнопке «Ведения» (ADR 0257, решения 2 и 6)', () => {
+  const admin = () => authUser({ role: 'admin' });
+
+  it('из трёх открытых статусов — «Ведению» и администратору', () => {
+    for (const user of [serviceOperator(), admin()]) {
+      for (const status of ['new', 'in_work'] as const) {
+        expect(labelsFor(assignedServiceRequest({ status }), user), status).toContain(
+          '«Решена» · решить заявку',
+        );
+        expect(labelsFor(serviceRequest({ status }), user), status).toContain(
+          '«Решена» · решить заявку',
+        );
+      }
+      // A hold taken from an open status is still resolvable, from «Решена» it is not.
+      expect(labelsFor(heldServiceRequest('in_work'), user)).toContain('«Решена» · решить заявку');
+      expect(labelsFor(heldServiceRequest('new'), user)).toContain('«Решена» · решить заявку');
+      expect(labelsFor(heldServiceRequest('done'), user)).not.toContain('«Решена» · решить заявку');
+    }
+  });
+
+  it('из закрытых статусов её нет ни у кого', () => {
+    for (const user of [serviceOperator(), admin()]) {
+      for (const status of ['done', 'accepted', 'cancelled'] as const) {
+        expect(labelsFor(serviceRequest({ status }), user), status).not.toContain(
+          '«Решена» · решить заявку',
+        );
+      }
+    }
+  });
+
+  it('исполнитель, заявитель и подрядчик её не видят', () => {
+    const request = assignedServiceRequest({ status: 'in_work' });
+    for (const user of [serviceExecutor(), serviceInHouseExecutor(), serviceCustomer()]) {
+      expect(labelsFor(request, user)).not.toContain('«Решена» · решить заявку');
+    }
+    // The operator of the contractor company holds the status right but not the profile.
+    const contractor = authUser({
+      role: 'operator',
+      counterpartyType: 'service',
+      counterpartyId: 'cp-1',
+    });
+    expect(labelsFor(request, contractor)).not.toContain('«Решена» · решить заявку');
+  });
+
+  it('главный шаг — там, где ждут оператора: у подрядчика в работе', () => {
+    const contractor = estimatePendingServiceRequest({
+      status: 'in_work',
+      service: { id: 'cp-1', name: 'КопиЛайт' },
+    });
+    const primary = (request: ServiceRequestDto) =>
+      itemsFor(request, serviceOperator())
+        .filter((item) => item.primary)
+        .map((item) => item.key);
+    expect(primary(contractor)).toEqual(['resolve']);
+    // On a request of an own executor the operator is not waited for: no item is his main step.
+    expect(primary(assignedServiceRequest({ status: 'in_work', service: null }))).toEqual([]);
+  });
+});
+
+describe('откат решённой заявки (ADR 0257, решение 4)', () => {
+  const admin = () => authUser({ role: 'admin' });
+
+  it('без исполнителей администратору — «Новая», без возврата на доработку', () => {
+    const labels = labelsFor(serviceRequest({ status: 'done' }), admin());
+    expect(labels).toContain('«Новая» · откатить решённую заявку');
+    expect(labels).not.toContain('«В работе» · вернуть на доработку');
+  });
+
+  it('с исполнителями — возврат на доработку, без отката в «Новую»', () => {
+    const labels = labelsFor(assignedServiceRequest({ status: 'done' }), admin());
+    expect(labels).toContain('«В работе» · вернуть на доработку');
+    expect(labels).not.toContain('«Новая» · откатить решённую заявку');
+  });
+
+  it('откат в «Новую» — только причиной и только у администратора', () => {
+    const request = serviceRequest({ status: 'done' });
+    const [item] = itemsFor(request, admin()).filter(
+      (candidate) => candidate.key === 'rollback-resolved',
+    );
+    expect(item?.toStatus).toBe('new');
+    expect(item?.danger).toBe(true);
+    expect(itemsFor(request, serviceOperator()).map((candidate) => candidate.key)).not.toContain(
+      'rollback-resolved',
+    );
   });
 });
 
 describe('подписи переходов (ADR 0161, решение 3)', () => {
-  it('два пути в «Отменена» из «В работе» различимы словами', () => {
-    const pending = estimatePendingServiceRequest();
-    const labels = labelsFor(pending, serviceOperator());
-    expect(labels).toContain('«Отменена» · не согласовать объём работ');
-    expect(labels).toContain('«Отменена» · отменить заявку');
-  });
-
-  it('без висящего предъявления путь в «Отменена» остаётся один', () => {
+  it('путь в «Отменена» из «В работе» один', () => {
     const labels = labelsFor(assignedServiceRequest({ status: 'in_work' }), serviceOperator());
     expect(labels.filter((label) => label.startsWith('«Отменена»'))).toEqual([
       '«Отменена» · отменить заявку',
@@ -358,7 +475,8 @@ describe('подписи переходов (ADR 0161, решение 3)', () =>
       assignedServiceRequest({ status: 'in_work' }),
       authUser({ role: 'admin' }),
     );
-    expect(labels).toContain('«Новая» · откатить приём в работу');
+    // The executors stay on the request, so the tag will say «Назначена» after the move (ADR 0252).
+    expect(labels).toContain('«Назначена» · откатить приём в работу');
   });
 
   it('администратор возвращает отменённую и отменяет приёмку', () => {
@@ -373,24 +491,15 @@ describe('подписи переходов (ADR 0161, решение 3)', () =>
 });
 
 describe('выключенность переносится вместе с причиной (ADR 0161, решение 5)', () => {
-  it('«Закрыть работы» без закрывающего документа виден, неактивен и объясняет себя', () => {
-    const request = assignedServiceRequest({ status: 'in_work' });
-    const [choice] = serviceStatusChoices(itemsFor(request, serviceExecutor()), request).filter(
-      (item) => item.key === 'complete',
-    );
-    expect(choice?.label).toBe('«Решена» · закрыть работы');
-    expect(choice?.disabled).toBe(true);
-    expect(choice?.disabledReason).toContain('Сначала подшейте');
-  });
-
-  it('с подшитым актом тот же пункт активен', () => {
-    const request = assignedServiceRequest({
-      status: 'in_work',
-      files: [serviceRequestFile('act')],
-    });
-    const [choice] = serviceStatusChoices(itemsFor(request, serviceExecutor()), request).filter(
-      (item) => item.key === 'complete',
-    );
-    expect(choice?.disabled).toBeFalsy();
+  it('«Закрыть работы» не заперто закрывающим документом: планки больше нет (ADR 0257)', () => {
+    for (const files of [[], [serviceRequestFile('act')]]) {
+      const request = assignedServiceRequest({ status: 'in_work', files });
+      const [choice] = serviceStatusChoices(itemsFor(request, serviceExecutor()), request).filter(
+        (item) => item.key === 'complete',
+      );
+      expect(choice?.label).toBe('«Решена» · закрыть работы');
+      expect(choice?.disabled).toBeFalsy();
+      expect(choice?.disabledReason).toBeUndefined();
+    }
   });
 });

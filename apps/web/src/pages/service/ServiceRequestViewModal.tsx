@@ -7,7 +7,6 @@ import {
   type ServiceRequestDto,
   serviceRequestChangeLabels,
   serviceConsumablesHiddenFrom,
-  serviceRequestNeedsEstimate,
   serviceRequestStatusColors,
   serviceRequestStatusLabels,
 } from '@technic/contracts';
@@ -19,9 +18,8 @@ import { useIsMobile } from '@shared/lib';
 import { type HistoryRow, RequestHistoryTable } from '@entities/request-history';
 import { ServiceRequestConsumablesTab } from './ServiceRequestConsumablesTab';
 import { ServiceRequestDocuments } from './ServiceRequestDocuments';
-import { ServiceRequestEstimate } from './ServiceRequestEstimate';
+import { ServiceRequestEstimateSummary } from './ServiceRequestEstimateSummary';
 import { cardMenuItems } from './serviceMenuPlacement';
-import { serviceActionRow } from './serviceRequestRow';
 import { serviceRequestViewFields } from './serviceRequestViewFields';
 
 /**
@@ -50,14 +48,14 @@ const SERVICE_HISTORY_STATUSES = {
 };
 
 /**
- * Карточка заявки на обслуживание (§9.4): вкладки «Заявка», «Объём работ», «Документы», «История».
- * Средняя из них зависит от заявки и от читателя: у расходников на её месте «Расходники»; у
- * заявителя (ADR 0160) и у внутреннего ремонта, по которому объёма работ не бывает (Р7), её нет
- * вовсе — вкладок остаётся три.
+ * The card of a service request (§9.4): tabs «Заявка», «Документы», «История», and «Расходники»
+ * only on an old consumables request (ADR 0257, section 3). The «Объём работ» tab is gone: the
+ * estimate circle is retired, and what the old requests carry of it (the approval, the totals, the
+ * act, the rows) is read on the «Заявка» tab in a read-only summary for the finance audience.
  *
- * Вкладками, а не одной длинной страницей: у заявки три стороны и три разных разговора — что
- * сломалось, во сколько это встало и чем подтверждено. В один свиток они складываются так, что
- * объём работ приходится искать прокруткой между фотографиями и историей.
+ * Tabs, not one long page: a request has three sides and three different conversations — what
+ * broke, when it stopped, and what confirms it. In one scroll they fold so that the paper has to be
+ * looked for between the photographs and the history.
  *
  * Ход заявки карточка не решает сама: набор действий ей строит коридор переходов
  * (`useServiceRequestActions`) — тот же, что и строке списка. Но открываются они отсюда, и потому
@@ -76,10 +74,10 @@ export function ServiceRequestViewModal({
   request: ServiceRequestDto | null;
   onClose: () => void;
   /**
-   * Ход заявки: набор строит `useServiceRequestActions` — коридором там, где действие ещё переход,
-   * и предикатами Р11 там, где оно им быть перестало. Не передан — карточка только на чтение
-   * (архив). Действия стоят в подвале, потому что решают, прочитав объём работ и историю, — то есть
-   * здесь, а не в строке списка.
+   * The moves of the request: the set is built by `useServiceRequestActions` — by the corridor
+   * where the action is still a transition, and by the Р11 predicates where it stopped being one.
+   * Absent — the card is read-only (the archive). The actions stand in the footer because they are
+   * decided after reading the card and its history, that is here and not in the list row.
    */
   actions?: (request: ServiceRequestDto) => ServiceMenuItem[];
   /**
@@ -164,12 +162,6 @@ export function ServiceRequestViewModal({
    * второй адрес у этого шага там единственный.
    */
   const start = allActions.find((item) => item.key === 'start');
-  /*
-   * Состав расходников (Р15) правится кнопкой на вкладке «Расходники» — там же, где его читают,
-   * тем же приёмом, что и назначение у поля «Исполнители». Из меню пункт поэтому вычеркнут: двум
-   * ручкам к одному действию в одном окне взяться неоткуда.
-   */
-  const consumables = allActions.find((item) => item.key === 'consumables');
   /*
    * Перемещение техники (backlog §12) уходит из меню туда, где читают реквизиты, — кнопкой к полю
    * «Наименование аппарата». Пункт берётся готовым, как назначение и обсуждение: доступность
@@ -281,76 +273,39 @@ export function ServiceRequestViewModal({
                * плана `office-equipment-card-and-list-cleanup-plan.md`): она объясняла пустоту,
                * которой в карточке не видно — поля «Отдел» у такой заявки нет вовсе, и читатель
                * узнавал из подписи о пробеле, который сам бы не заметил.
+               *
+               * Under the fields — the read-only summary of the retired estimate circle (ADR 0257,
+               * section 3, decision 1): for the finance audience of an OLD request only, a tab of
+               * its own would be an entry nobody needs on a request that never had an estimate.
                */
-              children: <ViewFields items={fields} />,
+              children: (
+                <>
+                  <ViewFields items={fields} />
+                  <ServiceRequestEstimateSummary request={request} />
+                </>
+              ),
             },
             /*
-             * Предмет заявки — либо объём работ, либо номенклатура, и вкладка у них одна (Н1): у
-             * расходников объёма работ нет вовсе (согласовывать картридж со своего склада не с
-             * кем), а у ремонта нет строк выдачи. Две вкладки, из которых одна всегда пуста,
-             * отвечали бы на вопрос «а где тут объём работ» каждый раз заново.
+             * «Расходники» is read-only and exists only for an OLD consumables request (ADR 0257,
+             * section 3): the create form fixes the kind to a repair, so no new request has the
+             * list, and the executor no longer edits the composition. The tab shows what was asked
+             * and what was issued — history of a request that is still in the registry.
              *
-             * Правит предмет заявки исполнитель, и правит его отсюда — на обеих вкладках одинаково
-             * (Р15): у ремонта окном объёма работ, у расходников окном состава. Симметрия здесь не
-             * украшение — у обоих видов заявки исполнитель отвечает на один вопрос, «что по ней
-             * пойдёт», и два разных места для одного ответа расходятся на первой же правке.
+             * The contractor's cut follows the server's (`nomenclatureHidden`): his response has no
+             * composition at all, and an empty tab would answer «нет расходников» where the truth
+             * is «вам не показывают».
              *
-             * Заявителю (`audience === 'requester'`) вкладки объёма работ НЕ СТРОИТСЯ ВОВСЕ —
-             * ADR 0160, решение 3: у него `items` пусты, суммы и согласование обнулены сервером, и
-             * оставленная вкладка показывала бы пустую таблицу вместо ответа «денег вам не видно».
-             * Прятать её стилем нельзя по той же причине, по которой сервер вычитает поля, а не
-             * полагается на портал: спрятанное остаётся в разметке.
-             *
-             * Расходники при этом остаются ОБЕИМ аудиториям: цен в их строках нет ни
-             * одной (Р4), и запрет «Объёма работ» подменять запретом соседней вкладки значило бы
-             * расширять задачу — предмет заявки на картридж заявитель обязан видеть.
-             *
-             * Аудитория читается из DTO, а не выводится из прав: сервер посчитал её для этой самой
-             * строки, и второй ответ разъехался бы с первым — карточкой без вкладки при полных
-             * данных либо вкладкой с пустой таблицей.
+             * A repair has no subject tab: the «Объём работ» tab left with the estimate circle.
              */
-            ...(request.kind === 'consumable'
-              ? nomenclatureHidden
-                ? []
-                : [
-                    {
-                      key: 'consumables',
-                      label: 'Расходники',
-                      children: (
-                        <ServiceRequestConsumablesTab request={request} edit={consumables} />
-                      ),
-                    },
-                  ]
-              : /*
-                 * Объём работ есть не у всякого ремонта (Р7), и обе половины условия обязательны.
-                 *
-                 * Первая — замок аудитории (ADR 0160, решение 3; Н9 плана): сними его, и заявителю
-                 * вернулась бы финансовая вкладка у любой заявки подрядчика — та самая, которую
-                 * сервер из ответа вычитает. Аудитория читается полем DTO, а не выводится из прав:
-                 * сервер посчитал её для ЭТОЙ строки, и второй ответ разошёлся бы с первым молча.
-                 *
-                 * Вторая — про прошлое: до этого выпуска объём работ был обязателен любому ремонту,
-                 * и внутренние заявки проходили предъявление и согласование. Спрятать их строки
-                 * значило бы стереть основание уже принятого решения. У свежей внутренней заявки
-                 * ревизия нулевая, и вкладок в карточке остаётся три.
-                 *
-                 * Признак — функцией контрактов через `serviceActionRow`: своей копии условия
-                 * «ремонт с подрядчиком» портал не держит, иначе вкладка предлагала бы решение, на
-                 * которое сервер отвечает отказом.
-                 */
-                request.audience === 'finance' &&
-                  (serviceRequestNeedsEstimate(serviceActionRow(request)) ||
-                    request.estimateRevision > 0)
-                ? [
-                    {
-                      key: 'estimate',
-                      label: 'Объём работ',
-                      // Решения по объёму работ живут кнопками под таблицей (Р11): пункты берутся
-                      // готовыми, чтобы вкладка и меню спрашивали одни и те же предикаты.
-                      children: <ServiceRequestEstimate request={request} actions={allActions} />,
-                    },
-                  ]
-                : []),
+            ...(request.kind === 'consumable' && !nomenclatureHidden
+              ? [
+                  {
+                    key: 'consumables',
+                    label: 'Расходники',
+                    children: <ServiceRequestConsumablesTab request={request} />,
+                  },
+                ]
+              : []),
             ...(nomenclatureHidden
               ? []
               : [

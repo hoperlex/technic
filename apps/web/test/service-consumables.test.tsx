@@ -19,7 +19,6 @@ import { ServiceRequestViewModal } from '../src/pages/service/ServiceRequestView
 import { RequestsTab } from '../src/pages/service/RequestsTab';
 import { ServiceCompleteModal } from '../src/features/service-complete/ui/ServiceCompleteModal';
 import { ServiceConsumablesIssueModal } from '../src/features/service-consumables-issue/ui/ServiceConsumablesIssueModal';
-import { ServiceRequestConsumablesModal } from '../src/pages/service/ServiceRequestConsumables';
 
 /**
  * Заявка на расходники (выпуск 3 плана `docs/office-equipment-requests-rework-plan.md`, §6.2).
@@ -173,15 +172,6 @@ function renderForm(routes: RouteMap = {}): HttpMock {
   return http;
 }
 
-/** Что стоит в поле позиции строки: подпись выбранного варианта. */
-function chosenConsumable(index = 0): string {
-  const field = document
-    .getElementById(`consumables_${index}_consumableId`)
-    ?.closest('.ant-select');
-  const content = field?.querySelector('.ant-select-content');
-  return content?.getAttribute('title') ?? content?.textContent ?? '';
-}
-
 function bodyOf(http: HttpMock, route: string): Record<string, unknown> {
   return http.lastCall(route)?.body as Record<string, unknown>;
 }
@@ -197,8 +187,8 @@ function descriptionPlaceholder(): string {
 
 /**
  * Заведение после Р15 и ADR 0253. Блока позиций в форме нет: заявитель номенклатуры не знает, и его
- * дело — сказать словами, чего не хватает. Подстановка и запрет пустого списка переехали в редактор
- * состава (`ServiceRequestConsumablesModal`) — там они и проверяются ниже, у своего окна.
+ * дело — сказать словами, чего не хватает. Окно исполнителя с составом расходников снято вместе с
+ * вкладкой «Объём работ»: вкладка «Расходники» стала только для чтения (ADR 0257, раздел 3).
  *
  * Вида «Расходники» в форме больше тоже нет: заявка заводится одним видом, а нужду в картридже
  * заявитель описывает в «Описании» так же, как поломку. Расходные заявки заводит ИТ-служба
@@ -253,91 +243,6 @@ describe('заведение заявки: один вид, номенклату
     expect(await screen.findByLabelText('Описание')).toBeDefined();
     expect(descriptionPlaceholder()).toContain('мнёт бумагу');
     expect(screen.queryByRole('button', { name: /Добавить позицию/ })).toBeNull();
-  });
-});
-
-// ── Состав расходников: окно исполнителя ───────────────────────────────────
-
-function renderConsumablesModal(request: ServiceRequestDto, routes: RouteMap = {}): HttpMock {
-  const http = mockHttp({
-    'GET /office-equipment': () => json(list([UNIT])),
-    // Отбор по модели — на стороне сервера: портал шлёт `modelId`, и проверяется именно это.
-    'GET /office-equipment-consumables': ({ query }) =>
-      json(list(query.get('modelId') === MODEL.id ? [FITTING] : [FITTING, FOREIGN])),
-    ...routes,
-  });
-  renderWithUser(<ServiceRequestConsumablesModal request={request} onClose={() => {}} />, {
-    user: OPERATOR,
-  });
-  return http;
-}
-
-describe('редактор состава расходников (Н10, Р15, Р13)', () => {
-  const saved = {
-    'PUT /service-requests/:id/consumables': () => json(consumableRequest('in_work', [line()])),
-  };
-
-  it('позиции подбираются по модели аппарата заявки, а единственная подставляется сама', async () => {
-    const http = renderConsumablesModal(consumableRequest('in_work', []), saved);
-
-    // Модель берётся у аппарата ЗАЯВКИ, а не спрашивается человеком: запрос ушёл с её `modelId`.
-    await waitFor(() =>
-      expect(http.lastCall('GET /office-equipment-consumables')?.query.get('modelId')).toBe(
-        MODEL.id,
-      ),
-    );
-
-    fireEvent.click(await screen.findByRole('button', { name: /Добавить позицию/ }));
-    // Та самая подстановка: к модели подходит одна позиция, и выбирать её не из чего.
-    await waitFor(() => expect(chosenConsumable()).toContain('Тонер Ricoh 201'));
-    // Код и остаток стоят в подписи: заказывая четыре тонера, человек видит, что на складе их
-    // четыре, а сверять со счётом будут по коду.
-    expect(chosenConsumable()).toContain('Д0000093569');
-    expect(chosenConsumable()).toContain('на складе 4');
-
-    fireEvent.change(screen.getByLabelText('Сколько нужно'), { target: { value: '2' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
-
-    await waitFor(() => expect(http.countOf('PUT /service-requests/:id/consumables')).toBe(1));
-    const body = bodyOf(http, 'PUT /service-requests/:id/consumables');
-    // Состав уходит списком целиком и с версией: ручка принимает предмет заявки, а не приращение.
-    expect(body.items).toEqual([{ consumableId: 'oec-1', requestedQuantity: 2 }]);
-    expect(body.version).toBe(3);
-  });
-
-  it('пустой список редактор не отпускает — в отличие от формы заведения (Р15)', async () => {
-    const http = renderConsumablesModal(consumableRequest('in_work', []), saved);
-    await screen.findByRole('button', { name: /Добавить позицию/ });
-
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
-
-    // Правило то же, что на сервере (`putServiceConsumablesSchema` держит `.min(1)`): сохранённый
-    // пустой состав оставил бы заявку на расходники без предмета.
-    expect(await screen.findByText('Добавьте хотя бы одну позицию')).toBeDefined();
-    expect(http.countOf('PUT /service-requests/:id/consumables')).toBe(0);
-  });
-
-  it('окно и уведомление называют состав расходниками, а термин учёта не трогают (Р13, Н15)', async () => {
-    const http = renderConsumablesModal(consumableRequest('in_work', [line()]), saved);
-
-    /*
-     * Заголовок — «Расходники заявки СО-14»: то же слово, что на вкладке карточки и в пункте
-     * действий, из которого окно открывают. Разойдись эти три подписи, человек искал бы в
-     * карточке вкладку с именем нажатого пункта.
-     */
-    expect(await screen.findByText('Расходники заявки СО-14')).toBeDefined();
-    /*
-     * А ПРЕДМЕТНЫЙ ТЕРМИН ОСТАЁТСЯ (Н15, лексическая граница Р13). «Код номенклатуры» — слово
-     * учётной системы: им подписан столбец в складских бумагах и по нему сверяют со счётом.
-     * Переименуй его заодно, и портал начал бы называть своим словом то, что печатается чужим.
-     */
-    expect(screen.getByLabelText('Позиция номенклатуры')).toBeDefined();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
-
-    await waitFor(() => expect(http.countOf('PUT /service-requests/:id/consumables')).toBe(1));
-    // Уведомление об успехе — та же пара слов, что и подпись изменения в истории (контракты).
-    expect(await screen.findByText('Состав расходников сохранён')).toBeDefined();
   });
 });
 
@@ -584,6 +489,15 @@ describe('строки расходников в карточке заявки (
     expect(screen.queryAllByLabelText(/^Выдано: /)).toHaveLength(0);
   });
 
+  it('вкладка только читается: ни кнопки правки состава, ни «Объёма работ» (ADR 0257)', async () => {
+    renderCard(consumableRequest('in_work', [line()]), { user: serviceInHouseExecutor() });
+    await openConsumablesTab();
+
+    expect(await screen.findByText('Тонер Ricoh 201')).toBeDefined();
+    expect(screen.queryByRole('tab', { name: 'Объём работ' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /(Заполнить|Изменить) расходники/ })).toBeNull();
+  });
+
   it('до отметки о выдаче колонок факта нет, а заголовки спрашивают, а не называют (Р14)', async () => {
     renderCard(consumableRequest('in_work', [line(), line({ id: 'src-2' })]));
     await openConsumablesTab();
@@ -635,7 +549,7 @@ describe('строки расходников в карточке заявки (
      * тот, кому везти. Строка называет и следующий шаг, и того, кто его делает.
      */
     expect(
-      await screen.findByText('Состав ещё не собран: позиции заполнит исполнитель, которому везти'),
+      await screen.findByText('Состав не собран: позиции в заявку не вносились'),
     ).toBeDefined();
     // Таблицы нет вовсе: пустая шапка и есть то, что заказчик принимал за ошибку.
     expect(hasColumn('Позиция')).toBe(false);
@@ -727,26 +641,22 @@ describe('отметка о выдаче в меню заявки (§6.2, Р6)',
   });
 });
 
-describe('подпись пункта состава (Р13)', () => {
+describe('состав расходников старой заявки только читается (ADR 0257, раздел 3)', () => {
   /*
-   * Проверяется НАСТОЯЩЕЕ меню, а не реестр входов: подпись пункта, вкладки и заголовка окна —
-   * три места одного слова, и расходятся они молча. Нажатый «Заполнить номенклатуру», открывающий
-   * окно «Расходники заявки СО-14», человек читает как «попал не туда» и закрывает окно.
-   *
-   * Смотрит меню строки СПИСКА: из меню карточки пункт вычеркнут (ADR 0140 — правят там же, где
-   * читают, кнопкой под таблицей), и второе место показа берёт ту же подпись у того же набора.
+   * The executor's window with the composition left with the tab's button: the item that opened it
+   * is not in the row menu either — two handles to an action that no longer exists would be worse
+   * than none. The issue mark stays: it moves the warehouse, which the composition never did.
    */
-  it('у пустого состава пункт зовёт его заполнить', async () => {
-    renderTab([executorRequest([])], serviceInHouseExecutor());
-
-    expect(await rowActionLabels()).toContain('Заполнить расходники');
-  });
-
-  it('у собранного состава пункт зовёт его изменить', async () => {
-    renderTab([executorRequest([line()])], serviceInHouseExecutor());
+  it.each([
+    ['пустого', []],
+    ['собранного', [line()]],
+  ])('у %s состава пункта «Заполнить / Изменить расходники» нет', async (_name, lines) => {
+    renderTab([executorRequest(lines)], serviceInHouseExecutor());
 
     const labels = await rowActionLabels();
-    expect(labels).toContain('Изменить расходники');
+    expect(labels).not.toContain('Заполнить расходники');
+    expect(labels).not.toContain('Изменить расходники');
+    expect(labels).toContain('Отметить выдачу');
     // Слова учётной системы в подписях действий не остаётся ни при пустом составе, ни при полном.
     expect(labels.filter((label) => /номенклатур/i.test(label))).toEqual([]);
   });
