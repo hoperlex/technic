@@ -10,7 +10,16 @@
   is written but no longer read) and the consequence «the right to distribute stays with the IT set
   but works only on its own»: the right is gone;
   [ADR 0106](0106-assignable-permission-grants.md) — the composition of the system set
-  `office_equipment_it_approver` loses one right
+  `office_equipment_it_approver` loses one right;
+  [ADR 0174](0174-service-request-internal-repair-without-estimate.md) — stage Э5 (the IT cancel):
+  its findings that the IT service «takes another's request by assignment» and that the arc
+  `in_work → new` comes to it through the right to assign no longer hold — the IT profile cannot
+  assign and holds no such arc; the cancel right itself and the per-target question of
+  `holdsServiceStatusRight` stay;
+  [ADR 0161](0161-service-request-quick-status-change.md) — the addendum on the second divergence of
+  the completeness guard: the sentence «у сисадмина остаётся «Изменить исполнителей»» is no longer
+  true (the IT profile has no assignment item), while the rule it states — an item asks the right of
+  its own door, not only the corridor arc — stays
 - Связано: [ADR 0174](0174-service-request-internal-repair-without-estimate.md) (the IT cancel, which
   stays), [ADR 0162](0162-service-request-actions-single-entry.md) (one predicate for the menu and the
   door), [ADR 0257](0257-service-request-led-by-hand.md) (the work started by hand — «Ведение» only)
@@ -69,14 +78,14 @@ in «Ведение»; a set assembled by hand may hold it (ADR 0106) and is not
 
 **4. What goes with the right, deliberately, for the IT profile only.** Everything below asks
 `serviceRequests.assign` and follows it without a code change; «Ведение» and the administrator keep
-all of it:
+all of it, except the dispute row, which ADR 0257 removed from everybody:
 
 | Surface | Before | Now, IT profile |
 | --- | --- | --- |
 | `PUT /:id/executors` (assign, reassign, assign oneself) | allowed on its scope | 403 at the route guard |
 | `GET /executor-candidates` | allowed | 403 |
 | bulk operation «assign» | allowed | 403; the bulk mode itself stays open through hold and cancel |
-| estimate-exemption disputes: open and resolve | allowed | not available (`canOpenServiceEstimateDispute`, `canResolveServiceEstimateDispute`) |
+| estimate-exemption disputes: open and resolve | allowed | gone for everyone, not for IT alone (ADR 0257: `canOpenServiceEstimateDispute` and `canResolveServiceEstimateDispute` answer «no» to every subject, the doors answer 422), so «Ведение» and the administrator do not keep this row |
 | «Ждут меня», side `operator` (`isWaitingOn` falls back to `has('assign')`) | the queue of requests waiting for distribution | empty; the executor sides come from the assignment join |
 | coordinator hints and notes (`canCoordinateServiceRequests`) | shown | hidden, as for any executor |
 | corridor arc «В работе» → «Новая» (the `assign` arc) | listed by the corridor but already refused to the IT profile by the status door (`holdsServiceStatusRight` asks `serviceRequests.status` for every target but «Отменена»), so never reachable | no longer listed; nothing changes in effect. The executor's own refusal of an assignment is a different door, works only from «Новая» and stays |

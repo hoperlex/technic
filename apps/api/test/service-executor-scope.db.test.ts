@@ -957,16 +957,55 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
       expect((own.json() as ServiceRequestDto).chat?.unreadMine).toBe(1);
     });
 
-    it('выключенный рубильник возвращает в бейдж обе — сужается именно область', async () => {
+    it('список колокольчика — те же заявки, что считает его число: свои и назначенные, без чужой', async () => {
       /*
-       * ВТОРАЯ ПОЛОВИНА ДОКАЗАТЕЛЬСТВА. Без неё «единица» выше могла бы означать что угодно —
-       * скажем, что вторая реплика не дошла или адресована не тому. Щёлкнув рубильник и не тронув
-       * ни одной реплики, мы видим ровно вклад области.
+       * THE LIST AND THE NUMBER ARE ONE RULE READ TWICE (ADR 0255), and for the IT profile with the
+       * scope on it is narrowed to «assigned to me ∨ authored by me» (ADR 0256). A message to the IT
+       * side in the second sysadmin's request is addressed to «me» by the set's code exactly as in
+       * my own, so the only thing that keeps it out of the dropdown is the scope (`visibility(p)`)
+       * the route passes with the same argument as the counter. Get it wrong here and the bell would
+       * say «2» above a list whose card answers 403 on a click.
+       *
+       * The authored request gets a message of its own: without it the case would exercise one
+       * branch of the disjunction, «assigned», and the other could break silently.
+       */
+      // «Ведение» writes it: the author of the request is the sysadmin himself, and customerA is
+      // neither its author nor one of its sides, so the discussion would refuse him (403).
+      const authoredNote = await sendMessage(fx.authored, ctx.operator.auth, 'Про вашу заявку', [
+        'it',
+      ]);
+      expect(authoredNote.statusCode, authoredNote.body).toBe(200);
+
+      const badge = await inject('GET', `${REQUESTS}/unread-count`, ctx.sysadmin.auth);
+      expect(badge.statusCode, badge.body).toBe(200);
+      const bell = await inject('GET', `${REQUESTS}/unread-list`, ctx.sysadmin.auth);
+      expect(bell.statusCode, bell.body).toBe(200);
+      const ids = (bell.json() as { items: { requestId: string }[] }).items.map(
+        (item) => item.requestId,
+      );
+
+      // Assigned and authored — yes; the foreign one with a message to the IT side — no.
+      expect([...ids].sort()).toEqual([fx.assigned, fx.authored].sort());
+      expect(ids).not.toContain(fx.foreign);
+      // The number over the bell equals the rows under it: two answers of one rule.
+      expect(badge.json()).toEqual({ count: ids.length });
+    });
+
+    it('выключенный рубильник возвращает в бейдж и чужую — сужается именно область', async () => {
+      /*
+       * THE SECOND HALF OF THE PROOF. Without it the «1» of the first case could mean anything — say,
+       * that the second message did not arrive or is addressed elsewhere. Flipping the switch and
+       * touching no message shows exactly the contribution of the scope.
        */
       await setExecutorScope(false);
       try {
         const badge = await inject('GET', `${REQUESTS}/unread-count`, ctx.sysadmin.auth);
-        expect(badge.json()).toEqual({ count: 2 });
+        // Assigned, authored and foreign: the authored one got its message in the case above.
+        expect(badge.json()).toEqual({ count: 3 });
+        // The list reads the same scope as the number, so it widens to three rows as well.
+        const bell = await inject('GET', `${REQUESTS}/unread-list`, ctx.sysadmin.auth);
+        expect(bell.statusCode, bell.body).toBe(200);
+        expect((bell.json() as { items: unknown[] }).items).toHaveLength(3);
       } finally {
         await setExecutorScope(true);
       }

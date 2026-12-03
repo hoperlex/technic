@@ -11,6 +11,11 @@
   from the author, the object-axis author names his own site in the field that the department axis
   already used (decision 2). The server side of ADR 0177 (scope by the final site, the hint order of
   `resolveCustomerDepartment`) is untouched
+- Изменяет: [ADR 0123](0123-request-customer-selection.md) — its office-equipment half: the
+  «Объект/отдел» customer picker of the request form (the header note on ADR 0085 §8 and decision 9,
+  the composition of the field) leaves the form, the customer being derived from the author
+  (decision 2). The shared picker of vehicle and mechanization requests, and the server rules of
+  decisions 10 and 11 (`null` versus an absent field, restrictions checked on a real change), stay
 - Изменяет: [ADR 0215](0215-service-request-current-place.md) — the wording of a unit's place
   (`officeEquipmentPlaceWords`): the site goes by its name, without the code (decision 5)
 - Связано: [ADR 0230](0230-request-local-drafts.md) (decision 1 touches what a restored draft
@@ -136,6 +141,12 @@ fill any more.
 «Наименование аппарата» (form field, card, action-window header); «Заявитель» (form, card, the grid
 column «Контакт», the letter line «Контакт:» → «Заявитель:», error labels). The row «Откуда обращаются»
 keeps its name: it is the author's department or site, a different fact from the person to call.
+
+«Что ещё важно знать» is still the label of the **device-report dialog**
+([ReportEquipmentModal.tsx](../../apps/web/src/features/missing-equipment/ui/ReportEquipmentModal.tsx)),
+on purpose: there it is the device's own comment («стоит у бухгалтерии, наклейки нет»), written to the
+report about the device, not the removed second free-text box of the request form (decision 3). A
+search for the phrase finds it in that dialog only, and that is correct.
 
 ### 5. The card says who asked and when
 

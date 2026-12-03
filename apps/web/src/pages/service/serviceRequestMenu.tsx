@@ -291,13 +291,15 @@ export function serviceRequestMenuItems(
    * THE PERMISSION IS ASKED SEPARATELY FROM THE ARC, the only item of this file for which the
    * corridor alone is not enough. The arc `in_work → new` comes into the corridor from
    * `SERVICE_ASSIGNER_TRANSITIONS`, that is by `serviceRequests.assign`, while the item goes to
-   * `PATCH /:id/status`, guarded by `serviceRequests.status`. The «Системный администратор»
-   * profile (`assign` and `hold`, no `status`) therefore drew the item and got a 403 «Недостаточно
-   * прав для смены статуса» — checked by asking the server directly. Exactly what the handler will
-   * ask is asked: the contracts function `holdsServiceStatusRight` that the door asks itself. Since
-   * workflow-fixes Р2 the guard of the door admits the cancel right of the IT service too, so the
-   * guard alone no longer closes this arc to that profile — the per-target question does, on the
-   * server and here.
+   * `PATCH /:id/status`, guarded by `serviceRequests.status`. A subject that holds `assign` and
+   * `hold` but not `status` would therefore draw the item and get a 403 «Недостаточно прав для
+   * смены статуса». The «Системный администратор» (IT) profile was that subject until ADR 0256 took
+   * `assign` off it; «Ведение» and the administrator hold both rights, so today only a hand-built
+   * set reaches the case, and the question stays because the corridor and the door are two places.
+   * Exactly what the handler will ask is asked: the contracts function `holdsServiceStatusRight`
+   * that the door asks itself. Since workflow-fixes Р2 the guard of the door admits the cancel right
+   * too, so the guard alone does not close this arc to such a subject — the per-target question
+   * does, on the server and here.
    *
    * The same arc used to serve REassignment too — `PUT /:id/executors` itself returned a running
    * request to «Новая». It no longer does (ADR 0187), and the arc has one move left: this one.

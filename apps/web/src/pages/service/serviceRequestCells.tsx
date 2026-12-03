@@ -9,7 +9,6 @@ import {
   warrantyClaimSourceLabels,
 } from '@technic/contracts';
 import {
-  isAwaitingDocuments,
   ServiceCurrentPlaceTag,
   serviceDocumentCounts,
   serviceRequestEquipmentName,
@@ -21,12 +20,12 @@ import { formatMoney } from '@shared/lib';
 
 /**
  * Ячейки списка заявок, которые собирают несколько признаков в одну колонку: реквизиты техники с
- * двумя разными гарантиями, «где стоит», состояние документов и пометка заявки, принятой без
+ * двумя разными гарантиями, «где стоит», подшитые документы и пометка заявки, принятой без
  * подписи.
  *
  * Отдельным модулем от самих колонок: обе отвечают на вопрос «что здесь на самом деле показано», и
- * путают их постоянно — гарантию техники с пометкой «заявка по гарантии», подшитый акт с
- * недостающим. Объяснения к ним длиннее самой разметки, и в файле колонок они тонули.
+ * путают их постоянно — гарантию техники с пометкой «заявка по гарантии». Объяснения к ним длиннее
+ * самой разметки, и в файле колонок они тонули.
  */
 
 /**
@@ -204,27 +203,22 @@ export function PlaceCell({ request }: { request: ServiceRequestDto }) {
 }
 
 /**
- * Что подшито и хватает ли этого (Р16): по этой ячейке и собирают очередь «Ожидаются документы».
+ * What is filed to the request, as green tags of the kinds that CLOSE it (`isServiceClosingFile`).
  *
- * ЗЕЛЁНЫЕ ТЕГИ И КРАСНЫЙ СЧИТАЮТСЯ ПО ОДНОМУ МНОЖЕСТВУ — тому, которое ЭТУ заявку закрывает
- * (`isServiceClosingFile`, Р5 плана `docs/office-equipment-on-site-and-invoice-estimate-plan.md`).
- * Прежде перечень видов стоял здесь литералом — третьей копией правила рядом с контрактами и SQL
- * очереди, — и с приходом документной подачи ячейка противоречила бы сама себе: зелёный «Счёт» и
- * красный «нет закрывающих» в одной строке, потому что у документной ревизии заявку закрывает
- * только акт, а счётом её открыли (он же основание объёма работ). Тег обязан означать «вот чем
- * закрыто», а не «вот что лежит»: «что лежит» показывает вкладка документов, где видны все виды.
+ * The tags and the kinds come from one set, the one that closes THIS request in its card's format,
+ * so a tag means "closed by this", not "this lies here": the documents tab shows every kind. There
+ * is no red "no closing documents" tag any more (ADR 0257): no document is required of anyone, and a
+ * tag for an obligation that does not exist would hang on every request forever.
  *
- * Формат берётся ИЗ КАРТОЧКИ, второго мнения портал не заводит, а `?? null` сказан вслух: поля в
- * ответе может не быть вовсе (старое приложение в окне выката), и это сегодняшняя планка из трёх
- * видов, а не «формат неизвестен, решай сама».
+ * The format is read FROM THE CARD, and `?? null` is deliberate: an old app in the release window
+ * may get an answer without the field, and that means today's three-kind bar, not "format unknown".
  */
 export function DocumentsCell({ request }: { request: ServiceRequestDto }) {
   const format = request.estimateFormat ?? null;
   const counts = serviceDocumentCounts(
     request.files.filter((file) => isServiceClosingFile(file, format)),
   );
-  const awaiting = isAwaitingDocuments(request);
-  if (request.files.length === 0 && !awaiting) {
+  if (request.files.length === 0) {
     return <Typography.Text type="secondary">—</Typography.Text>;
   }
   return (
@@ -236,14 +230,6 @@ export function DocumentsCell({ request }: { request: ServiceRequestDto }) {
             {serviceFileKindLabels[kind]}
           </Tag>
         ))}
-      {/* Один тег вместо трёх «нет: акт / нет: счёт / нет: талон» (Р112): перечень недостающих
-          видов читался бы как «нужны все три», хотя приёмку запирает отсутствие сразу всех — и
-          снимает её любой один. */}
-      {awaiting && (
-        <Tag color="red" style={{ marginInlineEnd: 0 }}>
-          нет закрывающих
-        </Tag>
-      )}
     </Space>
   );
 }

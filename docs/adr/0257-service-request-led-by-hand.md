@@ -29,7 +29,14 @@
   «Решена» and the signature lock of the acceptance (section 2, decisions 3 and 4);
   [ADR 0132](0132-office-equipment-consumables.md) — the executor's window with the composition of a
   consumables request and the button of the «Расходники» tab: the tab is read-only from now on
-  (section 3, decision 1)
+  (section 3, decision 1); [ADR 0085](0085-office-equipment-module.md) (the office-equipment module,
+  not the weekly vehicle request of the same number) — decisions 9–12: the estimate rows, the
+  approved revision, the act total and the warranties on done rows no longer arise for a new
+  request — it carries no estimate, no act total and no performed rows, so the warranty register stops
+  growing; the rows and warranties already stored stay and are read as before;
+  [ADR 0160](0160-service-request-audiences.md) — decision 9, its server half: the filter «Ожидаются
+  документы» is answered with an **empty** list for everyone who may ask it (the requester's silent
+  ignoring stays), because no request waits for a closing document any more (section 2, decision 3)
 - Связано: [ADR 0133](0133-service-request-unified-cycle.md) (the invariant «a working request has
   an executor» and the trigger that holds it), [ADR 0187](0187-service-assignment-keeps-status.md)
   (assignment keeps the status; «Назначена» is derived), [ADR 0252](0252-office-equipment-list-search-and-statuses.md)
@@ -427,11 +434,16 @@ unreachable and stays a row only so that the derivation is total.
 The line of the service counterparty in `COUNTERPARTY_TYPE_PERMISSIONS`
 (`packages/contracts/src/permissions.ts`) no longer holds `serviceRequests.files`. That right is the
 route guard of **both** `POST /:id/files` and `DELETE /:id/files/:fileId`, so upload and removal of
-his own files are refused with one change (403); the operator («Ведение») keeps attaching documents,
-which is how a mailed act or an invoice reaches the card until the chat attachments (ADR 0254) carry
-it. The line is code, not a database grant: a grant-only change would do nothing (the permission table
-of the contractor is code), so there is no migration. The matrix `docs/access-model.md`, the matrix
-test (`SERVICE_REQUEST_FILE_KEEPERS`) and the profile tests follow. Stream 1Д edits the IT line of the
+his own files are refused with one change (403); the operator («Ведение») keeps attaching documents:
+a mailed act or invoice is filed by «Ведение» into «Документы» with its kind and is **never posted
+to the chat**, because the requester reads the chat and a file uploaded there is visible to every
+reader of the discussion, the requester included (ADR 0254 decision 3), while a document of
+«Документы» is seen by the finance audience only (ADR 0160). What the contractor still has is the
+chat: he can write there and attach files to a message (ADR 0254 decision 4 asks for `canWriteChat`,
+not `serviceRequests.files`), and the requester sees those files. The line is code, not a database
+grant: a grant-only change would do nothing (the permission table of the contractor is code), so
+there is no migration. The matrix `docs/access-model.md`, the matrix test
+(`SERVICE_REQUEST_FILE_KEEPERS`) and the profile tests follow. Stream 1Д edits the IT line of the
 same file; the hunks do not meet.
 
 ## Consequences and limits of section 2
@@ -610,11 +622,14 @@ when the client floor passes the bundle that drew them.
   answer 422 with their own sentence, the old completion window sends bodies the server accepts and
   partly ignores (section 2, decision 2), and the old tab does not know `/resolve`: it does not draw
   «Решена». The next reload brings the new portal; the client floor is not raised by this change.
-- Dead code the portal still carries, outside this section's files: the documents cell of the list
-  (`serviceRequestCells.tsx`) and `isAwaitingDocuments` in the entity answer «no» for every request;
-  the shape `ServiceActionRequest` of the contracts still names the estimate fields that
-  `serviceActionRow` fills. They are removed with the list stream and with the contracts clean-up,
-  not here.
+- Dead code the portal carried outside this section's files is removed by the wave-1 review round:
+  the red «нет закрывающих» tag of the documents cell (`serviceRequestCells.tsx`) and
+  `isAwaitingDocuments` of the entity, which answered «no» for every request. The contracts
+  predicates (`serviceRequestNeedsClosingDocument`, `hasServiceClosingDocument`) stay: the server and
+  its matrix test still name them. The shape `ServiceActionRequest` of the contracts still names
+  the estimate fields that `serviceActionRow` fills, on purpose: the retired estimate predicates,
+  the doors that still answer old clients and the corridor tests read them, so they leave the type
+  together with those readers in a later contracts clean-up (a comment at the type says so).
 - The cards of requests that went through the estimate circle show its record only to the finance
   audience, as a summary (decision 1). The requester's card shows nothing of it, as it never did; the
   data is intact and is also read by the reports that read it.

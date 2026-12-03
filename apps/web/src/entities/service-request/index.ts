@@ -37,10 +37,7 @@ export { serviceRequestDisplayStatusOf } from './model/displayStatus';
 export { serviceRequestRequesterLine } from './model/requester';
 export { serviceChatErrorLabels } from './model/fieldLabels';
 export { serviceRepeatHint, serviceRepeatSummary } from './model/repeat';
-export {
-  isAwaitingDocuments,
-  serviceDocumentCounts,
-} from './model/documents';
+export { serviceDocumentCounts } from './model/documents';
 export {
   serviceRequestCurrentPlaceLine,
   serviceRequestEquipmentName,

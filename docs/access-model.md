@@ -115,10 +115,12 @@ requests are distributed by «Ведение» and the administrator only, and `
 taken off the set (catalog migration `*_office_equipment_it_drop_assign.sql`, which also raises the
 holders' `auth_version`). Everything that hung on the right goes with it, for the IT profile only:
 assignment and reassignment, executor candidates (`GET /executor-candidates`), the bulk «assign»
-operation, estimate-exemption disputes (opening and resolving), the `operator` side of the «Ждут
-меня» queue and the distributor's hints (`canCoordinateServiceRequests`). «Ведение» and the
-administrator keep all of it. The admission to the bulk mode stays with the IT service, through the
-hold and the cancel. Самой визы у набора больше нет: она упразднена вместе с ручкой `PATCH /:id/it-approval`, а
+operation, the `operator` side of the «Ждут меня» queue and the distributor's hints
+(`canCoordinateServiceRequests`). «Ведение» and the administrator keep all of it. The admission to
+the bulk mode stays with the IT service, through the hold and the cancel. Estimate-exemption
+disputes (opening and resolving) also asked the right, but they are gone for everyone, not for the
+IT profile alone (ADR 0257): the contract predicates answer «no» to every subject and the doors
+answer 422. Самой визы у набора больше нет: она упразднена вместе с ручкой `PATCH /:id/it-approval`, а
 мёртвое право `serviceRequests.approveIt` снято из состава миграцией `0269` (план профилей
 оргтехники, Э9) — в словаре прав и в матрице администратора оно осталось.
 **Отмена заявки ИТ-службой — своё право `serviceRequests.cancel`** (ADR 0174, волна 2; план
@@ -335,11 +337,15 @@ The executors' module permissions are listed by a matrix of their own —
 компании нет вовсе: «её» техника в справочнике ничем не отмечена, а реквизиты нужной единицы
 приходят снимком в самой заявке.
 
-⁹ The service company holds no upload right since ADR 0257 (section 2): it writes by email, and the
-documents reach the card through the operator («Документы» or a chat attachment). The row stays in
-the table so that the absence is a visible decision, not an omission; `POST /:id/files` and
-`DELETE /:id/files/:fileId` answer 403 to it, which closes upload and removal of its own files at
-once. The line is code (`COUNTERPARTY_TYPE_PERMISSIONS`), not a database grant.
+⁹ The service company holds no upload right since ADR 0257 (section 2): it writes by email, and a
+mailed act or invoice is filed by «Ведение» into «Документы» with its kind — never posted to the
+chat, because the requester reads the chat and a file uploaded there is visible to every reader of
+the discussion (ADR 0254 decision 3), while a document of «Документы» is seen by the finance
+audience only (ADR 0160). The contractor can still write in the chat, and what he attaches there
+is seen by the requester. The row stays in the table so that the absence is a visible decision, not
+an omission; `POST /:id/files` and `DELETE /:id/files/:fileId` answer 403 to it, which closes upload
+and removal of its own files at once. The line is code (`COUNTERPARTY_TYPE_PERMISSIONS`), not a
+database grant.
 
 ⁴ Примечание исполнителя в заявке вывоза (ADR 0053) — не правка заявки: предмет и ход её оно не
 меняет, а сказать площадке «будем после 15:00» исполнитель должен. Это одно из двух мест, где наборы

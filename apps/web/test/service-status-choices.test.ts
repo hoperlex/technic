@@ -238,9 +238,10 @@ describe('полнота вверх: коридор не остаётся без
          * ВТОРОЕ ЗАКОННОЕ РАСХОЖДЕНИЕ, и оно закреплено случаем ниже. Дугу `in_work → new` отдаёт
          * коридору `SERVICE_ASSIGNER_TRANSITIONS`, то есть право `serviceRequests.assign`, а
          * единственный её пункт — «Вернуть в «Новую»» — уходит в `PATCH /:id/status`. У субъекта с
-         * `assign` без `serviceRequests.status` — то есть у профиля «Системный администратор» —
-         * пункта поэтому нет, и это не забытый `toStatus`: сервер отвечал ему 403 «Недостаточно
-         * прав для смены статуса», пока пункт рисовался (проверено прямым опросом).
+         * `assign` без `serviceRequests.status` — до ADR 0256 это был профиль «Системный
+         * администратор», теперь только набор, собранный руками, — пункта поэтому нет, и это не
+         * забытый `toStatus`: сервер отвечал такому субъекту 403 «Недостаточно прав для смены
+         * статуса», пока пункт рисовался (проверено прямым опросом).
          *
          * Переназначение в этом расхождении больше не участвует: статуса оно не меняет (ADR 0187) и
          * `toStatus` у своего пункта не несёт вовсе.
@@ -288,27 +289,59 @@ describe('полнота вверх: коридор не остаётся без
     expect(labelsFor(plain, admin)).not.toContain('«В работе» · принять в работу');
   });
 
-  it('дуга «В работе» → «Новая» без права статуса остаётся без пункта: за ней ручка «Ведения»', () => {
+  it('у профиля ИТ дуги «В работе» → «Новая» нет вовсе: ни в коридоре, ни пунктом (ADR 0256)', () => {
     const sysadmin = serviceInHouseExecutor();
     const request = assignedServiceRequest({ status: 'in_work' });
 
-    // Коридор дугу отдаёт — её даёт право распределения, хотя ходит по ней только ручной возврат.
-    expect(
-      allowedServiceStatusTransitions(
-        'in_work',
-        sysadmin,
-        serviceExecutorAssignment(request, sysadmin),
-      ),
-    ).toContain('new');
-    // …а пункта отката нет: он уходит в `PATCH /:id/status`, которого сисадмину не открывали.
+    // The IT profile lost `serviceRequests.assign`, the only right that gave it this arc, and the
+    // set never held `status`. Neither the corridor nor the menu may offer a return to «Новая».
+    expect(can(sysadmin, 'serviceRequests.assign')).toBe(false);
+    expect(can(sysadmin, 'serviceRequests.status')).toBe(false);
+    const corridor = allowedServiceStatusTransitions(
+      'in_work',
+      sysadmin,
+      serviceExecutorAssignment(request, sysadmin),
+    );
+    expect(corridor).not.toContain('new');
+    // Anchor: the executor's own moves are still there, so the corridor is not empty by accident.
+    expect(corridor).toContain('done');
     const keys = itemsFor(request, sysadmin).map((item) => item.key);
     expect(keys).not.toContain('rollback-start');
-    // Законный путь к той же «Новой» у него при этом остаётся — своим пунктом и своей ручкой.
-    expect(keys).toContain('assign');
-    // А у «Ведения» право статуса есть, и пункт на месте: правило про право, а не про профиль.
+    // Distribution is gone too: no «Изменить исполнителей» for IT.
+    expect(keys).not.toContain('assign');
+    // «Ведение» holds `assign` and `status`, and the rollback item stays: the rule is about the
+    // right, not the profile.
     expect(itemsFor(request, serviceOperator()).map((item) => item.key)).toContain(
       'rollback-start',
     );
+  });
+
+  it('субъект с `assign` без права статуса: коридор дугу отдаёт, пункта возврата нет', () => {
+    // Hand-built, as no shipped profile holds `assign` without `status` since ADR 0256 — but the
+    // corridor table (`SERVICE_ASSIGNER_TRANSITIONS`) and the status door are two places, and a set
+    // assembled by hand can still meet in the gap: the item would lead to a 403.
+    const base = serviceInHouseExecutor();
+    const assigner = serviceInHouseExecutor({
+      grantPermissions: [...(base.grantPermissions ?? []), 'serviceRequests.assign'],
+    });
+    const request = assignedServiceRequest({ status: 'in_work' });
+
+    expect(can(assigner, 'serviceRequests.assign')).toBe(true);
+    expect(can(assigner, 'serviceRequests.status')).toBe(false);
+    // The corridor gives the arc — the right to distribute opens it, though only the manual
+    // rollback walks it…
+    expect(
+      allowedServiceStatusTransitions(
+        'in_work',
+        assigner,
+        serviceExecutorAssignment(request, assigner),
+      ),
+    ).toContain('new');
+    // …and the rollback item is absent: it goes to `PATCH /:id/status`, which this set lacks.
+    const keys = itemsFor(request, assigner).map((item) => item.key);
+    expect(keys).not.toContain('rollback-start');
+    // The lawful way to change the executors stays, with its own item and its own door.
+    expect(keys).toContain('assign');
   });
 
   it('у отложенной всегда есть возврат — с целью из самой заявки', () => {

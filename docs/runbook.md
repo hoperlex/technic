@@ -963,41 +963,52 @@ psql "${DATABASE_MIGRATION_URL:-$DATABASE_URL}" -c "begin;
   commit;"
 ```
 
-### Auto-close of office equipment requests (ADR 0133; anchor since ADR 0174 / plan Н14)
+### Auto-close of office equipment requests (ADR 0133; anchor since ADR 0174 / plan Н14; terms since ADR 0257)
 
 A request that has stood in «Решена» for 24 hours is closed by the portal itself: the worker calls
 `POST /internal/service-requests/auto-close` every five minutes, and the handler picks the mature
 requests and closes them in batches.
 
-**What the 24 hours count from.** Since the release with migration
-`*_service_request_done_at.sql` (workflow-fixes plan Н14) the anchor is the MOMENT the request
-entered «Решена» — `COALESCE(done_at, status_changed_at)` — and no longer `completed_at`. The
-latter holds the chosen date of the work at midnight, and a request closed with yesterday's date
-used to be mature the second it entered the status. For a service repair the anchor is still
-pushed to the first closing document (`GREATEST`), and an `auto_close_not_before` threshold still
-wins.
+**What a request needs to mature (ADR 0257, section 2, decision 4).** It is in «Решена», not
+archived, has a completion date, has no open dispute about an exemption, and **24 hours have passed
+since `GREATEST(COALESCE(done_at, status_changed_at), auto_close_not_before)`**. That is all: no
+closing document is needed, whatever the kind of the request and whoever executes it, and no
+signature under an estimate — a contractor repair «Ведение» resolved by hand closes by the timer like
+any other. A paper attached afterwards neither delays nor speeds the closing.
 
-**The release that brings the anchor needs no batch care.** Apart from the residual below, the new
-anchor is never earlier than the old one for the same request (the moment of entry is not before
-the midnight of the chosen date), so the first run after it closes no more than the old rule would
-have — some requests only mature later. The migration backfills `done_at` for the requests in
-«Решена» (the last real entry from the status history, otherwise `GREATEST(status_changed_at,
-completed_at)`) and stops with request numbers if any stays empty.
+- **The anchor** is the MOMENT the request entered «Решена» (`done_at`, plan Н14), not `completed_at`:
+  the latter holds the chosen date of the work at midnight, and a request closed with yesterday's
+  date used to be mature the second it entered the status. `done_at` is rewritten on every entry
+  into the status, so a return for rework and a second closing open the window anew.
+- **`auto_close_not_before` is the floor** («the window starts anew from here»). Two sources: an old
+  dispute resolution or signature of the retired estimate circle, and the **release day** — the
+  migration [0436_service_request_done_without_executor.sql](../apps/api/drizzle/0436_service_request_done_without_executor.sql)
+  stamps `now()` on every request that is in «Решена» when it runs. Contractor repairs that stood in
+  «Решена» without a document never matured under the old selection, their `done_at` is long past,
+  and without the stamp the first run after the deploy would have closed all of them at once with no
+  day to object (owner's decision of 02.12.2026). The release day is the moment the migration runs,
+  so there is no manual step at the push; the API does not read the migration journal for it (its
+  runtime user is DML-only).
+- **An open dispute holds a request**: the rows of `service_request_estimate_disputes` with
+  `state = 'open'` survive the release, the circle that opened them is gone, and «Ведение» ends each
+  with «Решена» or a cancel (ADR 0257, section 2, decision 1). The count before the push is the
+  owner's check: `select count(*) from service_request_estimate_disputes where state = 'open';`.
 
-Between the migration and the restart the previous server still serves, and it neither reads nor
-writes `done_at`:
+**The first day after the release is a burst, not a steady state.** Every request that was in
+«Решена» at the migration matures at the same moment, 24 hours after the migration, so the queue of
+step 1 holds all of them at once and the batch (50 by default) drains it over several runs. Shrink
+the batch if the count is dozens (step 2). In the deploy window the previous server still serves: it
+reads the same column in the same `GREATEST`, so for it a request simply waits up to a day longer,
+and it never writes the column except by a dispute resolution or a signature, both of which
+overwrite the stamp with a later moment.
 
-- A request it moves into «Решена» FROM ANOTHER STATUS keeps `done_at` empty and matures by
-  `status_changed_at` — 24 hours after its real transition.
-- **Residual: a request that was ALREADY in «Решена» at the backfill and that the previous server
-  re-enters inside this window** (rework and close again, hold and resume, accepted → done) keeps
-  its stale backfilled `done_at`: the old code writes `status_changed_at` but not the new column,
-  and the older `done_at` wins. Such a request can mature at the next five-minute tick instead of
-  24 hours after its real re-entry — it may close early. The window is minutes long and needs both
-  the backfilled row and a move in it, so it is expected to concern no request; the backfill and
-  the reader are kept as they are on purpose (plan Н14). A request that must not close early is
-  repaired by clearing its anchor by hand — the reader then falls back to `status_changed_at`,
-  the moment of the real re-entry: `update service_requests set done_at = null where num = …`.
+**The residual of the anchor (plan Н14), kept on purpose.** A request that was ALREADY in «Решена»
+when `done_at` was backfilled and that an older server re-entered into the status keeps a stale
+`done_at` (the old code writes `status_changed_at` but not the new column, and the older value
+wins). It may close at the next five-minute tick instead of 24 hours after the real re-entry; the
+case needs both the backfilled row and a move inside a window of minutes. A request that must not
+close early is repaired by clearing its anchor by hand — the reader then falls back to
+`status_changed_at`: `update service_requests set done_at = null where num = …`.
 
 **The 24 hours are not a setting and are not touched**: it is a rule of the cycle, the same for
 every request. Only the load and the frequency are settings:
@@ -1007,31 +1018,21 @@ every request. Only the load and the frequency are settings:
 | `SERVICE_REQUEST_AUTO_CLOSE_BATCH` | API, requests per run | `50` |
 | `SERVICE_AUTO_CLOSE_TICK_INTERVAL_MS` | worker, how often to wake | `300000` (5 min) |
 
-**1. The queue right now** (read-only; it repeats the selection: «Решена», 24 hours past the
-anchor, and a closing document either present or not required — an own repair and consumables).
-The closing kinds below are the line-format ones; a request whose estimate was submitted as a
-document is closed by the act only.
+**1. The queue right now** (read-only; it repeats the selection of
+`routes/internal-service-requests.ts`):
 
 ```bash
 psql "$DATABASE_URL" -c "
 select count(*) from service_requests r
  where r.status = 'done' and r.deleted_at is null and r.completed_at is not null
-   and (not (r.kind = 'repair' and r.service_counterparty_id is not null)
-        or exists (select 1 from service_request_files f
-                    where f.request_id = r.id and f.purpose = 'closing_evidence'
-                      and f.kind in ('act','invoice','warranty_card')))
-   and greatest(
-         case when r.kind = 'repair' and r.service_counterparty_id is not null
-              then greatest(coalesce(r.done_at, r.status_changed_at),
-                            (select min(f.attached_at) from service_request_files f
-                              where f.request_id = r.id and f.purpose = 'closing_evidence'
-                                and f.kind in ('act','invoice','warranty_card')))
-              else coalesce(r.done_at, r.status_changed_at) end,
-         r.auto_close_not_before) <= now() - interval '24 hours';"
+   and not exists (select 1 from service_request_estimate_disputes d
+                    where d.request_id = r.id and d.state = 'open')
+   and greatest(coalesce(r.done_at, r.status_changed_at), r.auto_close_not_before)
+         <= now() - interval '24 hours';"
 ```
 
-Up to a dozen — no need to shrink the batch. Dozens and more (a backlog after the worker was down)
-— step 2.
+Up to a dozen — no need to shrink the batch. Dozens and more (the first day after the release of
+ADR 0257, or a backlog after the worker was down) — step 2.
 
 **2. Shrink the batch** in `/etc/technic-portal/prod.env`; a deploy starts the containers with it,
 no separate restart is needed:
@@ -1060,23 +1061,10 @@ sudo sed -i '/^SERVICE_REQUEST_AUTO_CLOSE_BATCH=/d' /etc/technic-portal/prod.env
 docker compose -f deploy/docker-compose.yml -p technic up -d --force-recreate technic-api technic-worker
 ```
 
-**A request the auto-close will never take** — a service repair that went into «Решена» without a
-closing document. Such rows exist: before the closing-document bar moved to «Решена» a request
-passed without paper. The selection leaves them out on purpose (they would fill the batch and push
-out the lawful ones every run); a person resolves them — attaches the document or accepts the work
-by hand:
-
-```bash
-psql "$DATABASE_URL" -c "
-select r.num, coalesce(r.done_at, r.status_changed_at) as entered_done
-  from service_requests r
- where r.status = 'done' and r.deleted_at is null
-   and r.kind = 'repair' and r.service_counterparty_id is not null
-   and not exists (select 1 from service_request_files f
-                    where f.request_id = r.id and f.purpose = 'closing_evidence'
-                      and f.kind in ('act','invoice','warranty_card'))
- order by 2;"
-```
+**A request the auto-close skips** — one with an open dispute (see above), which «Ведение» ends by
+hand. Nothing else is skipped any more: before ADR 0257 a contractor repair that went into «Решена»
+without a closing document was left out on purpose and needed a person to attach the paper or accept
+the work; that bar is gone.
 
 **To stop the auto-close for one request**, put it on hold: a held request is `on_hold`, and the
 selection takes only `done`. This is a regular move of the portal, not an emergency measure. To

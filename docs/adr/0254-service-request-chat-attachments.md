@@ -1,7 +1,7 @@
 # ADR 0254. Attachments in the discussion of an office-equipment request («Вложения в обсуждении заявки оргтехники»)
 
-- Статус: Принято (02.12.2026). Implemented in branch `orgtech-1v` (from commit `f5e132ee`), not
-  yet in `origin/main`; ships in the first release of the customer-remarks block
+- Статус: Принято (02.12.2026). Implemented in branch `orgtech-1v` (from commit `f5e132ee`); ships in
+  the first release of the customer-remarks block
 - Домены: оргтехника, файлы-и-распознавание
 - Изменяет: [ADR 0141](0141-service-request-chat.md) — the border «вложений в реплике нет» (the
   section «Не входит» and «Цена и границы»): a message may now carry files, and this ADR is where

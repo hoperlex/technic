@@ -53,6 +53,15 @@ export const MODULE_MAIL_EVENTS = [
   'service_request_cancelled',
   'service_request_assigned',
   'service_request_status_changed',
+  /**
+   * RETIRED, BUT STILL IN THE REGISTRY (ADR 0257, section 2): the estimate circle is gone, every
+   * estimate door answers 422 before it prepares a letter, so nothing fires this event any more.
+   * It is not dropped because the registry is closed and typed: the `Record`s below, the DB `CHECK`
+   * of the switch table and the mail journal labels are keyed by it, and recipient rows already
+   * stored for it are listed by the server unfiltered — without a label they would render blank in
+   * the admin screen. Removing it is a separate clean-up with a migration of the `CHECK`; until then
+   * the hint below tells the administrator that the switch does nothing.
+   */
   'service_request_estimate',
   'service_request_document',
   'service_request_comment',
@@ -128,9 +137,8 @@ export const moduleMailEventHints: Record<ModuleMailEvent, string> = {
     'вернули на доработку. Заведение, отмена и назначение сюда не входят: у них свои события — ' +
     'иначе об одном действии ушло бы два письма.',
   service_request_estimate:
-    'Исполнитель предъявил объём работ, его согласовали или вернули на пересмотр. Правка позиций ' +
-    'до предъявления писем не ставит — это черновик исполнителя; отказ по объёму работ отменяет ' +
-    'заявку и уходит письмом об отмене.',
+    'Сейчас не наступает: сметы и их предъявления в цикле заявки больше нет. Строка оставлена, ' +
+    'чтобы прежние адресаты и записи журнала писем читались.',
   service_request_document:
     'К заявке приложили файлы — акт, счёт, фотографии. Пачка, приложенная одним действием, даёт ' +
     'одно письмо. Вложений письмо не носит: названы вид и число документов, а сам файл открывают ' +

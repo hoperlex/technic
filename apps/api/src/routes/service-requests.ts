@@ -3656,12 +3656,14 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
           )
         : undefined,
       /**
-       * «Ожидаются документы» — ПУСТАЯ выдача (ADR 0257, section 2): закрывающий документ больше
-       * никому не обязателен, и заявок, которые его ждут, не бывает. Параметр принимается, потому
-       * что вкладки сборки контракта 8 ещё шлют его; они получают пустой список, а не весь поток
-       * (игнорируй мы параметр, человек с включённой очередью видел бы ВСЕ заявки как «ждущие
-       * документов»). Это SQL-двойник `isAwaitingDocuments`, который всегда отвечает «нет», и
-       * держит их согласие тот же тест, что держал два вычисления правила.
+       * «Ожидаются документы» is an EMPTY result (ADR 0257, section 2): no closing document is
+       * required of anyone any more, so no request waits for one. The parameter is still accepted
+       * because tabs of a contract-8 bundle keep sending it; they get an empty list, not the whole
+       * stream (were the parameter ignored, a person with the queue switched on would see EVERY
+       * request as "awaiting documents"). The portal's own copy of the question
+       * (`isAwaitingDocuments`) is gone, so this `false` is the only place that answers it; the
+       * contracts predicate `serviceRequestNeedsClosingDocument` gives the same «no», and
+       * `service-request-gates.db.test.ts` pins the empty list.
        *
        * Заявителю параметр по-прежнему МОЛЧА ИГНОРИРУЕТСЯ (ADR 0160, решение 9), а не отвечает
        * пустотой: разница ответов «игнор» и «пусто» сама была бы оракулом по закрытому в карточке.

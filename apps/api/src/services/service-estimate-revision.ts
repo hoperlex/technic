@@ -22,12 +22,16 @@ import { err } from '../lib/errors';
  * Ревизии объёма работ заявки оргтехники: запись строки ревизии и чтение формата действующей —
  * Э3 плана `docs/office-equipment-on-site-and-invoice-estimate-plan.md` (решения Р4, Р5).
  *
- * ЗАЧЕМ ОТДЕЛЬНЫЙ ФАЙЛ, А НЕ ПОМОЩНИК В МАРШРУТЕ. Читателей правила «какая бумага закрывает
- * заявку» семь (Н8 плана), и двое из них — SQL: очередь «Ожидаются документы» в
- * `routes/service-requests.ts` и отбор пачки автозакрытия в `routes/internal-service-requests.ts`.
- * Второй живёт в другом файле и в другом процессе (его будит worker), и пока условие было написано
- * словами в обоих, оно уже разъезжалось: перечень видов пришлось сводить в контракты отдельной
- * правкой. Формат ревизии добавляет к правилу второй признак — разойтись теперь есть чему дважды.
+ * WHY A FILE OF ITS OWN, NOT A HELPER IN THE ROUTE. The rule «which paper closes a request» had
+ * seven readers (plan item Н8), two of them SQL: the «Ожидаются документы» queue in
+ * `routes/service-requests.ts` and the auto-close batch in `routes/internal-service-requests.ts`.
+ * Since ADR 0257 (section 2) neither asks any more — the queue answers an empty list and the
+ * auto-close no longer waits for a document — so nothing in the server calls the SQL helpers below;
+ * they stay as the one SQL phrasing of the rule (pinned against the contracts predicate by
+ * `service-closing-document-matrix.db.test.ts`) for whoever needs a document count in a query again.
+ * When two readers did exist, they lived in different files and processes (the worker wakes the
+ * second), and the wording had already drifted once: the kind list had to be moved into the
+ * contracts by a separate edit.
  *
  * ФОРМАТ ЧИТАЕТСЯ ИЗ СТРОКИ РЕВИЗИИ, А НЕ ВЫВОДИТСЯ ИЗ СОСТАВА. Догадка «строк нет — значит
  * документ» разошлась бы с правдой на первой же раскладке «Ведения»: она переиздаёт документную
@@ -423,19 +427,19 @@ function outerRef(ref: SQLWrapper): SQL {
 }
 
 /**
- * ВИДЫ, ЗАКРЫВАЮЩИЕ ЭТУ ЗАЯВКУ, НА SQL — вторая реализация правила Р5, и первая живёт в контрактах
- * (`closingKindsForFormat`). **Копия здесь неизбежна, и сказать это прямо дешевле, чем делать вид,
- * что правило одно.** Спрашивают его два отбора — очередь «Ожидаются документы» и пачка
- * автозакрытия, — а они выбирают МНОЖЕСТВО заявок одним запросом: формат у каждой строки свой, и
- * TS-предикат позвать из `WHERE` нечем. Вытащить сперва строки, а отсеять в приложении, нельзя ни
- * той, ни другой: очередь — это фильтр списка с пагинацией, а пачка автозакрытия, набранная до
- * проверки, заполнилась бы незакрываемыми заявками и вытесняла бы законные каждый прогон.
+ * KINDS THAT CLOSE THIS REQUEST, IN SQL — the second implementation of rule Р5; the first lives in
+ * the contracts (`closingKindsForFormat`). **The copy is unavoidable, and saying so is cheaper than
+ * pretending the rule is one.** A query that selects a SET of requests has a format per row, and a
+ * TS predicate cannot be called from a `WHERE`; fetching the rows first and filtering in the
+ * application would break pagination of a list filter, or fill a batch with unclosable requests that
+ * crowd out the legal ones on every run. Nothing calls it now (ADR 0257: the queue and the
+ * auto-close stopped asking), but the matrix test keeps it equal to the TS rule.
  *
- * ЧЕМ ДВЕ РЕДАКЦИИ ДЕРЖАТ В СОГЛАСИИ. Матричным тестом эквивалентности на живой базе: все клетки
- * `вид × роль × формат действующей ревизии` прогоняются и через TS-предикат, и через это условие,
- * ответы обязаны совпасть (§6 плана). Перечни видов при этом не переписаны словами, а приходят
- * параметрами из тех же констант контрактов — разойтись может только ФОРМА правила, и ровно её
- * ловит матрица.
+ * WHAT KEEPS THE TWO IN AGREEMENT. An equivalence matrix on a live database: every cell
+ * `kind × role × format of the active revision` runs through the TS predicate and through this
+ * condition, and the answers must match (§6 of the plan). The kind lists are not rewritten in words
+ * but passed as parameters from the same contract constants, so only the SHAPE of the rule can
+ * drift, and exactly that is what the matrix catches.
  *
  * ПУСТОЙ ОТВЕТ ПОДЗАПРОСА — ЭТО НАСЛЕДИЕ, И СРАВНЕНИЕ ЗДЕСЬ НЕ СЛУЧАЙНО ИМЕННО ТАКОЕ:
  * `NULL = 'document'` даёт `NULL`, то есть не `true`, и ветка `ELSE` отвечает сегодняшним перечнем.
@@ -453,14 +457,16 @@ function closingKindsSql(requestId: SQLWrapper): SQL {
 }
 
 /**
- * ЗАКРЫВАЮЩАЯ ЛИ ЭТО БУМАГА — условие на ОДНУ строку связи файла, ровно те два признака, что
- * читает `isServiceClosingFile` в контрактах: роль файла и вид, допустимый формату действующей
- * ревизии.
+ * IS THIS PAPER A CLOSING ONE — a condition on ONE file-link row, exactly the two features that
+ * `isServiceClosingFile` reads in the contracts: the file's role and the kind its active revision's
+ * format allows.
  *
- * Отдельно от `EXISTS` ниже потому, что у отбора автозакрытия тем же условием считается ещё и срок:
- * окно на возражение идёт от ПЕРВОЙ закрывающей бумаги, и `min(attached_at)` обязан выбирать из
- * того же множества. Разойдись они — заявка созревала бы от счёта, которым документная заявка не
- * закрывается, то есть закрылась бы раньше, чем получила акт.
+ * Kept apart from the `EXISTS` below because the auto-close batch once counted its deadline with the
+ * same condition (the objection window ran from the FIRST closing paper, and `min(attached_at)` had
+ * to select from the same set). The deadline is anchored on `done_at` now (ADR 0257), but a caller
+ * that needs the first closing paper still must take it from this condition, not from a second
+ * wording: an invoice does not close a document-format request, so a deadline counted from it would
+ * mature the request before the act arrived.
  *
  * Роль читается прямым сравнением, без `coalesce`: колонка `NOT NULL` с умолчанием
  * `closing_evidence` (миграция 0306), и подстраховка читалась бы как намёк, что пустая роль бывает.
@@ -478,8 +484,9 @@ export function serviceClosingFileMatchSql(
 }
 
 /**
- * «У ЗАЯВКИ ЕСТЬ ЗАКРЫВАЮЩИЙ ДОКУМЕНТ» — то же правило целиком, и это главный читатель условия:
- * очередь «Ожидаются документы» спрашивает его отрицанием, отбор автозакрытия — утверждением.
+ * «THE REQUEST HAS A CLOSING DOCUMENT» — the whole rule at once. It was the main reader of the
+ * condition (the queue asked it negated, the auto-close batch asked it affirmed); since ADR 0257 it
+ * has no caller in the server and is exercised by the matrix test only.
  *
  * Аргумент — ссылка на идентификатор заявки ВНЕШНЕГО запроса: `serviceRequests.id` из drizzle либо
  * ``sql`r.id` `` из шаблона пачки; квалификацию ей сохраняет `outerRef` выше. Псевдоним `scf` свой и

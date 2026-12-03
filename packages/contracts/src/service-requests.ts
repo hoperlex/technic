@@ -1017,6 +1017,16 @@ export function serviceEstimatePending(row: { estimatePendingRevision: number | 
  * Состав исполнителей входит в неё наследованием, потому что рядом с назначением всегда спрашивают
  * и `serviceIsFirstAssignment` — обязательность причины окно решает той же строкой.
  */
+/*
+ * THE FOUR ESTIMATE FIELDS BELOW ARE DEAD IN BEHAVIOUR AND STAY IN THE TYPE (ADR 0257, section 3).
+ * No request is given a new estimate any more, but the retired estimate predicates
+ * (`serviceEstimatePending`, the approval, dispute and reopen predicates, which `Pick` these fields),
+ * the server routes that still answer old clients, and the corridor and gate tests read them, and
+ * old rows still carry non-empty values. Dropping them from the type is a clean-up that has to take
+ * those readers with it — the predicates, the retired doors and their tests — in one change; doing
+ * it here would only break their compilation. Server body schemas are untouched either way: bodies
+ * of old clients must keep being accepted.
+ */
 export interface ServiceActionRequest extends ServiceExecutorsRow {
   kind: ServiceRequestKind;
   status: ServiceRequestStatus;

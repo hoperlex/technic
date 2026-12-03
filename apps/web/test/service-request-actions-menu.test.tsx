@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import type { AuthUser, ServiceRequestDto } from '@technic/contracts';
+import {
+  allowedServiceStatusTransitions,
+  can,
+  type AuthUser,
+  type ServiceRequestDto,
+} from '@technic/contracts';
 import { json, mockHttp, type RouteMap } from './http';
 import { renderWithUser } from './render';
 import { emptyList, list } from './factories/common';
@@ -19,6 +24,7 @@ import {
 import { objectDto } from './factories/waste';
 import { MOBILE_VIEWPORT, type Viewport } from './viewport';
 import { RequestsTab } from '../src/pages/service/RequestsTab';
+import { serviceExecutorAssignment } from '../src/pages/service/serviceRequestRow';
 
 /**
  * Состав меню действий заявки на обслуживание по МЕСТАМ ПОКАЗА (план
@@ -646,10 +652,15 @@ describe('«Редактировать» и «Удалить» у сисадми
 /**
  * Rolling back the start asks the status permission of «Ведение», not just the corridor arc.
  *
- * THE SYSADMIN HAS THE ARC `in_work → new`, and rightly so: the assigning corridor
- * (`SERVICE_ASSIGNER_TRANSITIONS`) grants it with `serviceRequests.assign`. The item «Вернуть в
- * „Новую“» goes to `PATCH /:id/status`, guarded by `serviceRequests.status`, which the «Системный
- * администратор» profile lacks: the server answered 403 while the portal drew the item.
+ * THE ARC `in_work → new` COMES FROM `serviceRequests.assign` (`SERVICE_ASSIGNER_TRANSITIONS`), but
+ * the item «Вернуть в „Новую“» goes to `PATCH /:id/status`, guarded by `serviceRequests.status`.
+ * A subject holding `assign` and `hold` without `status` therefore gets the arc in the corridor and
+ * a 403 at the door, and the portal must not draw the item for it.
+ *
+ * Since ADR 0256 no shipped profile is that subject — the IT profile (`SYSADMIN`) lost `assign` —
+ * so the case is a HAND-BUILT set: the IT grants plus `assign`. The anchor assertions on the
+ * corridor are what keep the case honest: with the arc missing from the corridor the item would be
+ * absent for the wrong reason and the case would pass without testing the status question.
  *
  * Since stage Э6 the item lives on the status tag only, so the tag is where the narrowing is
  * checked — in every place, because each place renders its own tag. Reassignment no longer returns
@@ -660,15 +671,40 @@ describe('«Вернуть в „Новую“» показывается тол
   const IN_WORK: ServiceRequestDto = assignedServiceRequest({ status: 'in_work' });
   // The executors stay on the request, so the tag will call it «Назначена» (ADR 0252).
   const ROLLBACK_CHOICE = '«Назначена» · откатить приём в работу';
+  /** `assign` + `hold` without `status`: the one shape that gets the arc but not the door. */
+  const ASSIGNER_WITHOUT_STATUS: AuthUser = serviceInHouseExecutor({
+    grantPermissions: [...(SYSADMIN.grantPermissions ?? []), 'serviceRequests.assign'],
+  });
+
+  it('якорь: у собранного руками набора коридор дугу отдаёт, а права статуса нет', () => {
+    expect(can(ASSIGNER_WITHOUT_STATUS, 'serviceRequests.assign')).toBe(true);
+    expect(can(ASSIGNER_WITHOUT_STATUS, 'serviceRequests.hold')).toBe(true);
+    expect(can(ASSIGNER_WITHOUT_STATUS, 'serviceRequests.status')).toBe(false);
+    expect(
+      allowedServiceStatusTransitions(
+        'in_work',
+        ASSIGNER_WITHOUT_STATUS,
+        serviceExecutorAssignment(IN_WORK, ASSIGNER_WITHOUT_STATUS),
+      ),
+    ).toContain('new');
+  });
 
   for (const place of PLACES) {
-    it(`у сисадмина пункта нет ни в меню, ни на теге: ${place.name}`, async () => {
-      const { menu, tag } = await menuAndTagAt(place, SYSADMIN, IN_WORK, 'В работе');
+    it(`у набора с «assign» без статуса пункта нет ни в меню, ни на теге: ${place.name}`, async () => {
+      const { menu, tag } = await menuAndTagAt(place, ASSIGNER_WITHOUT_STATUS, IN_WORK, 'В работе');
 
       expect(menu).not.toContain('Вернуть в «Новую»');
       expect(tag).not.toContain(ROLLBACK_CHOICE);
       // Anchor: hold comes from his own `serviceRequests.hold` — the tag opened, and his moves did
       // not vanish from it.
+      expect(tag).toContain('«Отложена» · отложить');
+    });
+
+    it(`у сисадмина (ИТ) дуги нет вовсе — распределение у него снято (ADR 0256): ${place.name}`, async () => {
+      const { menu, tag } = await menuAndTagAt(place, SYSADMIN, IN_WORK, 'В работе');
+
+      expect(menu).not.toContain('Вернуть в «Новую»');
+      expect(tag).not.toContain(ROLLBACK_CHOICE);
       expect(tag).toContain('«Отложена» · отложить');
     });
   }
