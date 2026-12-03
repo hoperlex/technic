@@ -144,6 +144,7 @@ export interface ServiceMailRecipient {
  * компании это эхо, а не уведомление.
  */
 export interface ServiceMailActor {
+  /** Empty when the actor is no account (the assigned company's mailbox writing by mail, ADR 0258). */
   id: string;
   email: string;
   counterpartyId: string | null;

@@ -50,6 +50,8 @@ const ROUTES: RouteMap = {
   'GET /service-requests/warranties': () => json(emptyList()),
   'GET /service-requests/waiting-count': () => json({ count: 0 }),
   'GET /counterparties': () => json(emptyList()),
+  // The module page asks «Ведение» whether the tab of unmatched reply letters exists (ADR 0258).
+  'GET /service-reply-mail/letters/summary': () => json({ count: 0, intakeSeen: false }),
 };
 
 function renderPage(user: AuthUser, search = '') {

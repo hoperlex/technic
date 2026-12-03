@@ -6141,13 +6141,16 @@ export const serviceChatSideLabels: Record<ServiceChatSide, string> = {
 };
 
 /**
- * Откуда взялась реплика. `import` — перенесённое «Примечание исполнителя» (§3.9): у неё бывает
- * пустой автор и приблизительное время, и портал обязан подписать её иначе, чем написанную
- * человеком, — «перенесено из примечания исполнителя», без имени. Словарь закрыт `CHECK`'ом схемы,
- * а не соглашением: третье значение здесь означало бы реплику, о происхождении которой никто
- * ничего не знает.
+ * Where a message came from. `chat` — written in the portal. `import` — the moved «Примечание
+ * исполнителя» (§3.9): it may have no author and an approximate time, and the portal must sign it
+ * differently from one written by a person — «перенесено из примечания исполнителя», no name.
+ * `mail` — a reply by email (ADR 0258): the sender's address is on the message (`mailFrom`), the
+ * author is the sender's account when the address is one and EMPTY when it is the assigned
+ * company's shared mailbox, and the time is exact. The vocabulary is closed by the schema's
+ * `CHECK`, not by agreement: another value would be a message of unknown origin, and adding one
+ * starts with a migration that says why.
  */
-export const SERVICE_CHAT_ORIGINS = ['chat', 'import'] as const;
+export const SERVICE_CHAT_ORIGINS = ['chat', 'import', 'mail'] as const;
 export type ServiceChatOrigin = (typeof SERVICE_CHAT_ORIGINS)[number];
 
 /**
@@ -6560,9 +6563,10 @@ export interface ServiceChatAttachmentDto extends AttachedFileDto {
 }
 
 /**
- * Реплика в ленте. Автор пустой только у перенесённых (§3.9) — там его действительно не
- * восстановить; `authorName` при этом непустой всегда: имя показывает лента, а «—» вместо имени
- * решает портал, а не сервер.
+ * A message of the feed. The author is empty in two cases only: a moved one (§3.9), whose author
+ * cannot be recovered, and a reply from the assigned company's shared mailbox, which is a company,
+ * not an account (`origin = 'mail'`, `mailFrom` names it). `authorName` is the empty string then; what
+ * to print instead of a name is the portal's decision, not the server's.
  */
 export interface ServiceChatMessageDto {
   id: string;
@@ -6571,6 +6575,15 @@ export interface ServiceChatMessageDto {
   authorId: string | null;
   authorName: string;
   origin: ServiceChatOrigin;
+  /**
+   * The address the message arrived from — set exactly when `origin = 'mail'` (the schema ties the
+   * two), `null` for everything else. It is what the portal prints in «получено по почте от …».
+   * Shown to every reader of the discussion, the requester included: the sender is a party of the
+   * request, and a message whose sender cannot be told is a message nobody can answer. An old
+   * bundle ignores the field and takes the missing author of a company-mailbox message for a moved
+   * note: no name, and «· дата приблизительная» beside an exact time.
+   */
+  mailFrom: string | null;
   body: string;
   /** У перенесённых — приблизительное (§3.9), и портал обязан пометить это словами. */
   createdAt: string;

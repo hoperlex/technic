@@ -602,7 +602,10 @@ export async function queueServiceMailForIntent(
     recipients: ServiceMailRecipient[] = [],
   ): Promise<ServiceMailResult> => {
     await writeAuditTx(tx, {
-      actorUserId: intent.actor.id,
+      // Empty for an actor that is no account: a reply that came by mail from the assigned
+      // company's shared mailbox (ADR 0258). The column is a foreign key to users, and a blank
+      // string is not a user; the sender's address is in the log of the incoming letter.
+      actorUserId: intent.actor.id || null,
       action: 'serviceRequest.mailPlanned',
       entityType: 'serviceRequest',
       entityId: params.requestId,

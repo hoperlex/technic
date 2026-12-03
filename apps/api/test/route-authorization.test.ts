@@ -61,6 +61,10 @@ const INTERNAL_ROUTES = new Set([
   '/internal/device-mail/cursor',
   '/internal/device-mail/messages',
   '/internal/device-mail/messages/:id/reparse',
+  // Replies by mail to the letters about a request (ADR 0258): the cursor and the hand-over, no
+  // rights, the shared secret.
+  '/internal/service-reply-mail/cursor',
+  '/internal/service-reply-mail/messages',
 ]);
 
 /** Маршруты «про себя»: доступны любому вошедшему независимо от роли. */

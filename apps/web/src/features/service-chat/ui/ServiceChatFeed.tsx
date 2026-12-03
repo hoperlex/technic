@@ -43,12 +43,19 @@ function AddresseeTags({ addressees }: { addressees: ServiceChatMessageDto['addr
  */
 function ChatMessage({ message }: { message: ServiceChatMessageDto }) {
   const imported = message.origin === 'import';
-  const anonymous = message.authorId === null;
+  const byMail = message.origin === 'mail';
+  // A message by mail from the assigned company's shared mailbox has no account either, but it is
+  // not anonymous: its time is exact and its sender is named by the address in the tag below. Only
+  // a moved note is «no author, approximate date».
+  const anonymous = message.authorId === null && !byMail;
   return (
     <div style={{ lineHeight: 1.4 }}>
       <Space size={8} wrap>
-        {!anonymous && <Typography.Text strong>{message.authorName}</Typography.Text>}
+        {!anonymous && message.authorName !== '' && (
+          <Typography.Text strong>{message.authorName}</Typography.Text>
+        )}
         {imported && <Tag color="default">перенесено из примечания исполнителя</Tag>}
+        {byMail && <Tag color="geekblue">получено по почте от {message.mailFrom ?? ''}</Tag>}
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           {formatDateTime(message.createdAt)}
           {anonymous && ' · дата приблизительная'}

@@ -1715,6 +1715,200 @@ psql "$DATABASE_URL" -c "select kind, to_email, status, last_error, created_at f
   where is_test and created_at > now() - interval '1 day' order by created_at desc;"
 ```
 
+## Оргтехника: включение приёма ответов по почте
+
+ADR [0258](adr/0258-service-request-mail-replies.md). A reply to a portal letter about an
+office-equipment request («СО-<номер> · …») becomes a message of that request's discussion. The
+worker reads a mailbox folder, the API decides what each letter is.
+
+**State at release: OFF, on purpose.** The customer has not granted IMAP access yet (02.12.2026).
+With no `SERVICE_REPLY_MAIL_*` settings the worker starts exactly as before and prints one line,
+`Приём ответов по почте выключен: SERVICE_REPLY_MAIL_ENABLED не true`. Nothing in the portal depends
+on the intake: letters already carry `Reply-To: repair@…`, people answer there and read the answers
+there, as before.
+
+### What the customer sets up (two things, both on THEIR side)
+
+1. **A folder** in the mailbox the worker will log in to, e.g. `Ответы`. The worker reads only this
+   folder. The exact path is whatever the server's `LIST` says: separators differ (Yandex uses `|`,
+   a nested folder looks like `INBOX|Ответы`, not the name shown in the web interface). A folder
+   that does not exist or is spelled differently shows up as `Папка «…» в ящике не открывается` in
+   `last_error` (below).
+2. **A server-side rule that COPIES (does not move) to that folder** the mail arriving at
+   `repair@`. People keep working in `repair@`: a copy leaves their mail where it was.
+   - **Put a condition on the rule: subject contains `СО-`** (and `CO-`, the Latin spelling people
+     type by accident). Without it every letter that reaches `repair@`, spam included, becomes a row
+     of the administrator's list of unmatched letters — the intake takes everything it is given and
+     answers with a reason, it does not guess what was meant.
+   - The rule must not copy letters SENT from `repair@` (the portal's own, and staff's). If it does,
+     nothing breaks: the intake drops them as `own_channel`. It only fills the log.
+
+### What staff must know
+
+**A reply written from the shared `repair@` mailbox itself does NOT reach the discussion.** The
+`From` of such a letter is the portal's own channel address, and the intake drops every letter with
+that sender (reason `own_channel`): the address says nothing about WHO of the staff wrote, and the
+same `From` is what anybody who forged it would carry. To put an answer into the discussion, write it
+in the portal, or answer from your own address when you have a portal account that takes part in
+the request (it is then recorded under your name).
+
+### Settings
+
+Worker (`/etc/technic-portal/prod.env`; the worker reads them at start, so **restart the worker**
+after a change). The folder has no default.
+
+| Variable                                     | Meaning                                                             | Default    |
+| -------------------------------------------- | ------------------------------------------------------------------- | ---------- |
+| `SERVICE_REPLY_MAIL_ENABLED`                 | the switch; anything but `true` — dormant                           | `false`    |
+| `SERVICE_REPLY_MAIL_TRANSPORT`               | `imap`, or `dir` (a directory of `.eml` files, for checks)          | `imap`     |
+| `SERVICE_REPLY_MAIL_IMAP_HOST` / `_PORT`     | server and port                                                     | — / `993`  |
+| `SERVICE_REPLY_MAIL_IMAP_SECURE`             | `true` — TLS on 993, `false` — STARTTLS on 143; never cleartext     | `true`     |
+| `SERVICE_REPLY_MAIL_IMAP_USER` / `_PASSWORD` | the mailbox account; the password is read by the worker only        | —          |
+| `SERVICE_REPLY_MAIL_IMAP_MAILBOX`            | the folder; **required**, `INBOX` is lawful but must be said aloud  | —          |
+| `SERVICE_REPLY_MAIL_IMAP_PROCESSED_MAILBOX`  | move taken letters here; empty — mark them read                     | empty      |
+| `SERVICE_REPLY_MAIL_DIR`                     | the directory of the `dir` transport                                | —          |
+| `SERVICE_REPLY_MAIL_ACCOUNT`                 | the key of the cursor in the portal                                 | `replies`  |
+| `SERVICE_REPLY_MAIL_POLL_INTERVAL_MS`        | how often to visit                                                  | `300000`   |
+| `SERVICE_REPLY_MAIL_BATCH`                   | letters per visit                                                   | `50`       |
+| `SERVICE_REPLY_MAIL_MAX_SIZE_BYTES`          | a letter over this is NOT downloaded (an unmatched row `too_large`) | `20971520` |
+
+The API reads three of them (the same `prod.env`): `SERVICE_REPLY_MAIL_ACCOUNT`,
+`SERVICE_REPLY_MAIL_MAX_SIZE_BYTES` (it sets the route's body limit, with the base64 overhead) and
+`SERVICE_REPLY_MAIL_RAW_TTL_DAYS` (how long the raw letter stays in the storage, `30`). The worker
+and the API must agree on the account and on the size cap; restart both after changing them.
+`INTERNAL_API_TOKEN` must be set for both, or the worker prints
+`…включён, но INTERNAL_API_TOKEN не задан` and does not read the mailbox.
+
+### Switch on
+
+1. The customer creates the folder and the rule; check that a test letter with `СО-1` in the subject
+   lands in the folder.
+2. Set the variables above, `SERVICE_REPLY_MAIL_ENABLED=true` last.
+3. `docker compose -p technic up -d technic-worker` (the worker only).
+4. In the worker's log, once: `Приём ответов по почте включён` with the account, the transport and
+   the folder. Instead of it, `…включён, но не настроен, не хватает: …` names what is missing.
+
+### Check the first letters
+
+Send a reply to a portal letter of a test request from a portal account (not from `repair@`), wait a
+polling period (five minutes by default), then:
+
+```bash
+# The worker: it logs a visit only when it did something or ran into something
+docker compose -p technic logs --since 15m technic-worker | grep "Приём ответов по почте"
+
+# The mailbox: when it was last visited, why it could not be read, where the cursor stands
+psql "$DATABASE_URL" -c "select account, uid_validity, last_uid, last_poll_at, last_error,
+  stuck_attempts from service_reply_mail_mailboxes;"
+
+# The letters: what the portal made of each
+psql "$DATABASE_URL" -c "select received_at, status, reason, from_address, subject, request_id,
+  chat_message_id from service_reply_mail_letters order by received_at desc limit 20;"
+```
+
+A matched letter is a message in the request's «Обсуждение» with «получено по почте от <адрес>»;
+its files are visible to the service side and hidden from the requester («Вложения доступны
+службе»).
+
+**If the first test reply is `ignored` as `own_channel` or `auto_reply`, the server rule is wrong,
+not the portal.** Such a letter arrives with the portal's own address in `From`, or with an
+`Auto-Submitted` header, when the rule FORWARDS or REDIRECTS the mail (the server rewrites `From`
+to the mailbox's own address or marks the letter as automatic) instead of COPYING it. Ask the
+customer to change the action of the rule to «copy to folder» (keep the original in the inbox) and
+send the test again; the earlier letter will not be taken a second time, its row stays as it is.
+What the other outcomes mean and what to do:
+
+| `status` / `reason`                | Meaning                                                               | Do                                                                                                                                                                              |
+| ---------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `matched` / `ok`                   | became a message                                                      | nothing                                                                                                                                                                         |
+| `unmatched` / `no_number`          | no `СО-<n>` in the subject                                            | attach by hand (the list)                                                                                                                                                       |
+| `unmatched` / `ambiguous_number`   | two different numbers                                                 | attach by hand                                                                                                                                                                  |
+| `unmatched` / `thread_mismatch`    | answers a letter about ANOTHER request than the subject names         | read it, attach by hand to the right one                                                                                                                                        |
+| `unmatched` / `request_not_found`  | the number names no (or an archived) request                          | check the number                                                                                                                                                                |
+| `unmatched` / `unknown_sender`     | the address is no active account and no assigned company's mailbox    | the sender is a stranger or writes from another address: read it, attach, or put the address into the company's card, field «Email для заявок» (its shared mailbox)             |
+| `unmatched` / `sender_not_allowed` | an account, but not a party of THAT request                           | read it, attach by hand                                                                                                                                                         |
+| `unmatched` / `request_closed`     | the request is «Принята» or «Отменена»                                | read it, reopen if needed                                                                                                                                                       |
+| `unmatched` / `empty_body`         | nothing left after the quotes and the signature are cut               | read the raw letter                                                                                                                                                             |
+| `unmatched` / `too_large`          | over `SERVICE_REPLY_MAIL_MAX_SIZE_BYTES`; the body was not downloaded | ask for a smaller one                                                                                                                                                           |
+| `ignored` / `auto_reply`, `bounce` | a robot or a delivery report                                          | nothing — but on the FIRST test letter it means the server rule forwards or redirects instead of copying: fix the rule (see above)                                              |
+| `ignored` / `own_channel`          | sent from the portal's own address                                    | staff's answer from the shared mailbox: see «What staff must know»; on the FIRST test letter the server rule forwards or redirects instead of copying: fix the rule (see above) |
+| `ignored` / `processing_failed`    | the intake failed on this very letter ten times and gave up           | read the worker's and the API's log around its UID; the raw letter is NOT stored                                                                                                |
+
+### The list of unmatched letters in the portal
+
+The `unmatched` rows are worked in the portal: «Оргтехника» → the tab **«Нераспознанные письма»**
+(ADR 0258, L1–L7), for the administrator and the holder of «Ведение»; nobody else sees it. The tab
+does not exist until the worker has visited the mailbox once (a row in `service_reply_mail_mailboxes`)
+— no tab on a fresh portal is not a fault, and it is the first sign that the intake has not run. The
+badge is the number of letters waiting.
+
+- **Open** a letter: the text, the sender, the reason, the names of the attachments, and the request
+  its subject named (when it is open the number is already in the field).
+- **Attach** by the request's number: the letter becomes a message of that request «получено по почте
+  от <адрес>», its files are the service's, the office is mailed. Needs an OPEN request that the
+  operator sees. The message has no author (the sender is named by the address), the history of the
+  request says «привязано вручную: <кто>», the audit has the line `serviceReplyMail.attach`.
+- **Discard**: for spam, a stranger's letter or a letter nobody can use. Final: the letter leaves the
+  list, stays in the log as `ignored / discarded`, and cannot be brought back.
+- **A letter whose raw is gone can only be discarded** (the screen says so): the raw letter is deleted
+  thirty days after it was taken, and a letter over the size cap (`too_large`) never had one. So the
+  list should be read at least every few days — a letter left for a month loses its files. To save
+  the TEXT of an old letter, copy it from the screen before discarding.
+- **Taking a raw letter out of the storage** (a `parse_failed` letter, or any letter whose text the
+  portal does not show well): the portal never hands the raw letter to a browser. An administrator
+  with access to the bucket takes it by its key, within the thirty days:
+
+  ```bash
+  psql "$DATABASE_URL" -c "select id, raw_object_key, raw_expires_at from service_reply_mail_letters
+    where id = '<letter id>';"
+  aws s3 cp --endpoint-url "$S3_ENDPOINT" "s3://$S3_BUCKET/<raw_object_key>" ./letter.eml
+  ```
+
+  Open the `.eml` in a mail client on a machine that is not the server; it is an unscreened file from
+  a stranger, so read it as text and do not open its attachments there. After `raw_expires_at` the
+  object is gone.
+- **A letter to a closed request** (`request_closed`) cannot be attached to it: reopen the request
+  first, or attach to the request the answer really belongs to.
+
+### When it does not work
+
+- **`last_error` of the mailbox row is not empty** — the worker could not read the mailbox (wrong
+  password, no folder, TLS). The text is the server's. The row is cleared by the first letter taken
+  after the fix.
+- **`last_poll_at` is old** — the worker is not asking: the intake is switched off, the worker is
+  down, or the API did not answer (`Приём ответов по почте: API не ответил` in the worker's log).
+- **The cursor stands, the folder has letters** — the API refused the letter at the cursor. A 503
+  (`service_reply_mail_paused`) is the storage being down: nothing is lost, the letter waits and the
+  stuck counter does not grow. Another refusal grows `stuck_attempts`; after ten the letter is
+  closed as `processing_failed` and the mailbox moves on.
+- **A reply sent, no message** — look the letter up by address and subject in
+  `service_reply_mail_letters`; the reason is there. No row at all means the letter never reached
+  the folder (the server rule) or the worker has not visited yet.
+
+### Switch off
+
+Set `SERVICE_REPLY_MAIL_ENABLED=false` (or remove the variables) and restart the worker. Letters
+already in the folder stay there and the cursor stays where it was: switched on again, the worker
+reads from the cursor, nothing is lost and nothing is taken twice. Messages that already entered
+discussions stay (the discussion only grows). To stop the copying itself, remove the rule on the mail
+server.
+
+### Retention and the storage
+
+The raw letter (`message/rfc822`) of a matched or unmatched letter is kept `SERVICE_REPLY_MAIL_RAW_TTL_DAYS`
+(30) days under `service-reply-mail/raw/`, then deleted by a delayed job; the row, the text and the
+list of attachments stay. A person attaching an unmatched letter by hand re-reads the raw letter, so
+the list can be worked through within those thirty days. The files of a matched reply are ordinary
+files of the discussion (`service-reply-mail/files/`), kept as long as the message. Objects that
+nothing refers to (a process that died between the storage and the database) are found by the prefix
+`service-reply-mail/`.
+
+### Check on a machine without a mailbox
+
+`SERVICE_REPLY_MAIL_TRANSPORT=dir`, `SERVICE_REPLY_MAIL_DIR=/path/to/folder` and `.eml` files put into
+it. The state of the directory (which file got which UID) lives next to it, in
+`<folder>.device-mail-state.json`; delete it to start over.
+
 ## Рассылки по расписанию
 
 Расписания заводит администратор: **Администрирование → Рассылки** (право `mailings.manage`).

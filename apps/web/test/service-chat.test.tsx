@@ -71,6 +71,7 @@ function chatMessage(over: Partial<ServiceChatMessageDto> = {}): ServiceChatMess
     authorId: 'u-9',
     authorName: 'Сервисов С. С.',
     origin: 'chat',
+    mailFrom: null,
     body: 'ждём запчасть от поставщика',
     createdAt: '2026-08-27T10:00:00.000Z',
     addressees: { sides: ['all'], users: [] },
@@ -266,6 +267,44 @@ describe('лента обсуждения', () => {
     // общее поле заявки, и через месяц там стоит тот, кто последним двигал статус.
     expect(await screen.findByText('перенесено из примечания исполнителя')).toBeDefined();
     expect(chatWindow().getByText(/дата приблизительная/)).toBeDefined();
+  });
+
+  it('ответ по почте подписан адресом отправителя: учётка — с именем, ящик компании — без имени и с точной датой', async () => {
+    renderTab([serviceRequest({ status: 'in_work' })], {
+      [MESSAGES]: () =>
+        json(
+          chatPage([
+            chatMessage({
+              id: 'm-1',
+              seq: 1,
+              origin: 'mail',
+              mailFrom: 'ivan@example.ru',
+              authorName: 'Иванов И. И.',
+              body: 'Картридж привезли',
+            }),
+            chatMessage({
+              id: 'm-2',
+              seq: 2,
+              origin: 'mail',
+              // The shared mailbox of the assigned company: no account, no name, but an exact time.
+              authorId: null,
+              authorName: '',
+              mailFrom: 'service@contractor.ru',
+              body: 'Выезд завтра',
+            }),
+          ]),
+        ),
+      [READ]: () => json({ readThroughSeq: 2, lastSeq: 2 }),
+    });
+    await screen.findByText('СО-14');
+    await openChatFromRow();
+
+    expect(await screen.findByText('получено по почте от ivan@example.ru')).toBeDefined();
+    expect(screen.getByText('получено по почте от service@contractor.ru')).toBeDefined();
+    expect(screen.getByText('Иванов И. И.')).toBeDefined();
+    // A moved note carries the approximate-date mark; a reply by mail never does.
+    expect(chatWindow().queryByText(/дата приблизительная/)).toBeNull();
+    expect(chatWindow().queryByText('перенесено из примечания исполнителя')).toBeNull();
   });
 });
 
@@ -876,6 +915,8 @@ describe('адрес карточки с обсуждением', () => {
       'GET /counterparties': () => json(emptyList()),
       'GET /office-equipment': () => json(emptyList()),
       'GET /office-equipment-types': () => json(emptyList()),
+      // The module page asks «Ведение» whether the tab of unmatched reply letters exists (ADR 0258).
+      'GET /service-reply-mail/letters/summary': () => json({ count: 0, intakeSeen: false }),
     });
     renderWithUser(<ServiceRequestsPage />, {
       user: OPERATOR,

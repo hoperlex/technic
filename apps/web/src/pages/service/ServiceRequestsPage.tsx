@@ -1,6 +1,9 @@
 import { lazy } from 'react';
 import { useSearchParams } from 'react-router';
+import { useQuery } from '@tanstack/react-query';
+import { canHandleUnmatchedServiceMail } from '@technic/contracts';
 import { serviceRequestKeys } from '@entities/service-request';
+import { unmatchedMailSummaryQuery } from '@entities/service-reply-mail';
 import { useAuth } from '@entities/session';
 import { PageTabs } from '@shared/ui';
 import { canSeeArchiveTab } from '@entities/request';
@@ -19,6 +22,9 @@ const EquipmentTab = lazy(() =>
 );
 const ConsumablesTab = lazy(() =>
   import('./ConsumablesTab').then((module) => ({ default: module.ConsumablesTab })),
+);
+const UnmatchedMailLetters = lazy(() =>
+  import('./UnmatchedMailLetters').then((module) => ({ default: module.UnmatchedMailLetters })),
 );
 
 /**
@@ -41,16 +47,22 @@ const ConsumablesTab = lazy(() =>
  * This page owns its tab list. The section registry (ADR 0121) names portal sections, not their
  * internal composition; copying these tabs into it would create a second owner.
  */
-const TABS = ['requests', 'warranties', 'archive', 'equipment', 'consumables'] as const;
+const TABS = ['requests', 'warranties', 'archive', 'equipment', 'consumables', 'letters'] as const;
 
 export function ServiceRequestsPage() {
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const [sp, setSp] = useSearchParams();
 
   const canRequests = can('serviceRequests.read');
   const canEquipment = can('officeEquipment.read');
   // Share the archive predicate with links, or a link could target a tab the user cannot see.
   const showArchive = canRequests && canSeeArchiveTab(can);
+  // Unmatched reply letters (ADR 0258): the same contracts predicate the server asks, and the tab
+  // exists only once the intake has left a trace — a tab that sits empty in a portal where nothing
+  // can arrive is a question, not a feature.
+  const canLetters = canRequests && canHandleUnmatchedServiceMail(user);
+  const { data: letters } = useQuery({ ...unmatchedMailSummaryQuery(), enabled: canLetters });
+  const showLetters = canLetters && letters?.intakeSeen === true;
 
   const items = [
     ...(canRequests
@@ -68,6 +80,18 @@ export function ServiceRequestsPage() {
      */
     ...(canEquipment
       ? [{ key: 'consumables', label: 'Расходники', children: <ConsumablesTab /> }]
+      : []),
+    ...(showLetters
+      ? [
+          {
+            key: 'letters',
+            label:
+              letters.count > 0
+                ? `Нераспознанные письма (${letters.count})`
+                : 'Нераспознанные письма',
+            children: <UnmatchedMailLetters />,
+          },
+        ]
       : []),
   ];
 

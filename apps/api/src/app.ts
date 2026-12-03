@@ -31,6 +31,7 @@ import officeEquipmentCandidatesRoutes from './routes/office-equipment-candidate
 import officeEquipmentRoutes from './routes/office-equipment';
 import officeEquipmentTelemetryRoutes from './routes/office-equipment-telemetry';
 import deviceMailReviewRoutes from './routes/device-mail-review';
+import serviceReplyMailLetterRoutes from './routes/service-reply-mail-letters';
 import deviceMailIdentityRoutes from './routes/device-mail-identities';
 import deviceMailRuleRoutes from './routes/device-mail-rules';
 import devicePollRoutes from './routes/device-poll';
@@ -80,6 +81,7 @@ import mailLogRoutes from './routes/mail-log';
 import internalMailRoutes from './routes/internal-mail';
 import internalDeviceMailRoutes from './routes/internal-device-mail';
 import internalServiceRequestRoutes from './routes/internal-service-requests';
+import internalServiceReplyMailRoutes from './routes/internal-service-reply-mail';
 import auditRoutes from './routes/audit';
 import analyticsRoutes from './routes/analytics';
 import releasesRoutes from './routes/releases';
@@ -227,6 +229,9 @@ export async function buildApp(options: BuildAppOptions = {}) {
   // `/office-equipment/:id/…`: у письма в очереди карточки ещё НЕТ, и адрес, начинающийся с единицы
   // справочника, обещал бы обратное.
   await app.register(deviceMailReviewRoutes, { prefix: '/api/v1/device-mail' });
+  // The list of unmatched reply letters (ADR 0258): its own prefix, because a letter has no request
+  // yet. The door is the module's read right plus `canHandleUnmatchedServiceMail` in the handler.
+  await app.register(serviceReplyMailLetterRoutes, { prefix: '/api/v1/service-reply-mail/letters' });
   // Реестр ключей опознания — тот же префикс и то же право, другой предмет: не письма, а привязки.
   await app.register(deviceMailIdentityRoutes, { prefix: '/api/v1/device-mail' });
   // Правила разбора: чем именно вынимать ключ и показание из письма.
@@ -344,6 +349,10 @@ export async function buildApp(options: BuildAppOptions = {}) {
   // письмо целиком и позвать перечитывание; разбор живёт в API (Р2). У маршрута свой `bodyLimit`:
   // письмо едет телом в base64, и общий мегабайт приложения ему мал.
   await app.register(internalDeviceMailRoutes, { prefix: '/internal/device-mail' });
+  // Replies by mail to the letters about a request (ADR 0258): the same internal door and the same
+  // secret. The worker only carries the letter; what it becomes is decided here. Its own
+  // `bodyLimit`, from the letter's size cap, like the device mailbox's.
+  await app.register(internalServiceReplyMailRoutes, { prefix: '/internal/service-reply-mail' });
   await app.register(auditRoutes, { prefix: '/api/v1/audit' });
   // Сводная аналитика трёх модулей (`docs/analytics-summary-export-plan.md`, Р14): своим
   // префиксом, а не веткой заказа техники, — свод не принадлежит ни одному из сводимых модулей, и

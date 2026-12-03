@@ -121,6 +121,8 @@ export function createImapMailbox(
           dateHeader: date instanceof Date ? date.toISOString() : (date ?? undefined),
           messageIdHeader: msg.envelope?.messageId ?? undefined,
           envelopeTo: msg.envelope?.to?.[0]?.address ?? undefined,
+          subject: msg.envelope?.subject ?? undefined,
+          fromAddress: msg.envelope?.from?.[0]?.address ?? undefined,
         });
       }
       return out.sort((a, b) => a.uid - b.uid);

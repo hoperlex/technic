@@ -11,3 +11,4 @@ export { ServiceChatModal } from './ui/ServiceChatModal';
 export { ServiceChatMark } from './ui/ServiceChatMark';
 export { MarkAllChatReadButton } from './ui/MarkAllChatReadButton';
 export { useServiceChatUnreadCount } from './model/useServiceChatUnreadCount';
+export { useServiceChatInvalidate } from './model/invalidate';

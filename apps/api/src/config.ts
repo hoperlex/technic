@@ -53,6 +53,14 @@ const boolFromEnv = (def: boolean) =>
     .optional()
     .transform((v) => (v === undefined ? def : v.toLowerCase() === 'true'));
 
+/**
+ * An empty string is a missing value for the variables that have a default: `NAME=` in an env file
+ * is the usual way to «leave it at the default», and zod's `default` does not see it as missing.
+ */
+function emptyAsDefault<T extends z.ZodType>(schema: T) {
+  return z.preprocess((value) => (value === '' ? undefined : value), schema);
+}
+
 const rawSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   API_PORT: z.coerce.number().int().default(3000),
@@ -156,6 +164,30 @@ const rawSchema = z.object({
   // Срок хранения сырья. Тридцать дней — это ограничение на перечитывание, и оно принято вслух:
   // правка профиля перечитает только свежие письма.
   DEVICE_MAIL_RAW_TTL_DAYS: z.coerce.number().int().positive().default(30),
+
+  // ── Replies by mail to the letters about an office-equipment request (ADR 0258) ──
+  //
+  // ONLY WHAT THE API ITSELF READS, the way the device mailbox above does it: the mailbox's address,
+  // credentials, folder and polling period live in the worker (`apps/worker/src/service-reply-mail/
+  // config.ts`), and the password stays out of this process. The three values here must agree with
+  // the worker's by name and default: the account is the key of the cursor, and the size cap sets
+  // the route's body limit.
+  //
+  // An EMPTY value takes the default, here as in the worker (`apps/worker/src/service-reply-mail/
+  // config.ts`, `||` and `num`): `.env.example` says so, and `SERVICE_REPLY_MAIL_ACCOUNT=` left in
+  // `prod.env` must not stop the API from booting. zod's `default` fires on a missing value only, so
+  // the empty one is mapped to missing first (`emptyAsDefault`). Were the two sides to disagree,
+  // an empty account would be an empty cursor key here against `replies` there.
+  SERVICE_REPLY_MAIL_ACCOUNT: emptyAsDefault(z.string().min(1).default('replies')),
+  // The cap of one letter. Above the device mailbox's five megabytes on purpose: a reply carries a
+  // contractor's invoice or an act scanned at a few megabytes, and mail servers allow 20-25. The
+  // route's body limit is computed from it WITH THE BASE64 OVERHEAD.
+  SERVICE_REPLY_MAIL_MAX_SIZE_BYTES: emptyAsDefault(
+    z.coerce.number().int().positive().default(20_971_520),
+  ),
+  // How long the raw letter stays in the storage. A person attaching an unmatched letter by hand
+  // re-reads it, so thirty days is also the time that list can be worked through.
+  SERVICE_REPLY_MAIL_RAW_TTL_DAYS: emptyAsDefault(z.coerce.number().int().positive().default(30)),
 
   // ── Опрос аппаратов по сети (решение `docs/adr/0205-device-network-poll.md`) ──
   //
@@ -681,6 +713,11 @@ function loadConfig() {
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean),
       rawTtlDays: env.DEVICE_MAIL_RAW_TTL_DAYS,
+    },
+    serviceReplyMail: {
+      account: env.SERVICE_REPLY_MAIL_ACCOUNT,
+      maxSizeBytes: env.SERVICE_REPLY_MAIL_MAX_SIZE_BYTES,
+      rawTtlDays: env.SERVICE_REPLY_MAIL_RAW_TTL_DAYS,
     },
     devicePoll: {
       /** Сырая строка реестра: разбирает её `parsePollTargets`, и делает это в одном месте. */

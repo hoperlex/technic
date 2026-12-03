@@ -1,6 +1,11 @@
 import { extname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { DeleteObjectCommand, HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+} from '@aws-sdk/client-s3';
 import { config } from '../config';
 import { createS3Client, presignGetUrl, presignPutUrl } from './s3-client';
 
@@ -83,6 +88,23 @@ export async function putObject(
       ContentType: contentType,
     }),
   );
+}
+
+/**
+ * Read an object whole, from the application. `null` for an object that is not there: a delayed job
+ * deletes some objects after their retention, and «gone» must stay distinguishable from «the storage
+ * is down», which is the thrown error.
+ */
+export async function getObjectBytes(objectKey: string): Promise<Buffer | null> {
+  try {
+    const res = await s3.send(new GetObjectCommand({ Bucket: config.s3.bucket, Key: objectKey }));
+    if (!res.Body) return null;
+    return Buffer.from(await res.Body.transformToByteArray());
+  } catch (e) {
+    const name = (e as { name?: string }).name;
+    if (name === 'NoSuchKey' || name === 'NotFound') return null;
+    throw e;
+  }
 }
 
 /** Идемпотентно: удаление отсутствующего объекта считается успехом (§15). */

@@ -119,8 +119,17 @@ function writeState(dir: string, state: DirMailboxState): void {
  * Снять с начала файла то, что при `imap` отдаёт сервер: `Date`, `Message-ID` и адрес получателя.
  * Читается только шапка — до первой пустой строки и не больше восьми килобайт.
  */
-function peekHeaders(file: string): { date?: string; messageId?: string; to?: string } {
-  const head = readFileSync(file).subarray(0, 8192).toString('latin1');
+function peekHeaders(file: string): {
+  date?: string;
+  messageId?: string;
+  to?: string;
+  subject?: string;
+  from?: string;
+} {
+  // UTF-8 and not Latin-1: real mail keeps headers in ASCII, so nothing changes for it, and a
+  // fixture written with a Russian subject is read as written. The reply mailbox shows the subject
+  // of a letter it never downloads.
+  const head = readFileSync(file).subarray(0, 8192).toString('utf8');
   const end = head.search(/\r?\n\r?\n/);
   const block = end >= 0 ? head.slice(0, end) : head;
   // Развёрнутый перенос: продолжение заголовка начинается с пробела или табуляции.
@@ -132,7 +141,17 @@ function peekHeaders(file: string): { date?: string; messageId?: string; to?: st
   };
   const to = pick('To');
   const angle = to ? /<([^>]+)>/.exec(to) : null;
-  return { date: pick('Date'), messageId: pick('Message-ID'), to: angle ? angle[1] : to };
+  const from = pick('From');
+  const fromAngle = from ? /<([^>]+)>/.exec(from) : null;
+  return {
+    date: pick('Date'),
+    messageId: pick('Message-ID'),
+    to: angle ? angle[1] : to,
+    // The subject as written, encoded words and all: a file mailbox is a fixture, and decoding is
+    // the API's job (it parses the body); this is the stand-in for what IMAP's envelope decodes.
+    subject: pick('Subject'),
+    from: fromAngle ? fromAngle[1] : from,
+  };
 }
 
 export function createDirMailbox(cfg: DeviceMailConfig): DeviceMailbox {
@@ -204,6 +223,8 @@ export function createDirMailbox(cfg: DeviceMailConfig): DeviceMailbox {
           dateHeader: headers.date,
           messageIdHeader: headers.messageId,
           envelopeTo: headers.to,
+          subject: headers.subject,
+          fromAddress: headers.from,
         });
       }
       return out;

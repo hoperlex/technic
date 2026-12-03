@@ -281,6 +281,14 @@ const INITIAL_STOCK_REFUSAL = 'Заведите позицию с нулевым
 const WHOLE_ORGANIZATION_REFUSAL = 'Выгрузка сводит все площадки';
 
 /**
+ * The handler's refusal at the list of unmatched reply letters (ADR 0258): the guard is the module's
+ * read right, and the question «who may handle the letters» is `canHandleUnmatchedServiceMail`, a
+ * rule of a set's code that no permission expresses. A literal, not the route's constant: the
+ * expectation must not come from the checked code.
+ */
+const UNMATCHED_MAIL_REFUSAL = 'Нераспознанные письма разбирает ведущий заявки';
+
+/**
  * The handler's refusal of a non-lessor at the mechanization lessor's reads (lessor receipt plan,
  * P12). A literal, not the server's constant: the expectation must not come from the checked code.
  */
@@ -307,6 +315,11 @@ const FIXTURES: Partial<Record<ManifestRouteKey, RouteFixture>> = {
   // проверка доступа мерила бы валидацию. Сырьё не нужно: до разбора запрос без секрета не доедет.
   'POST /internal/device-mail/messages': {
     payload: { account: 'default', uidValidity: 1, uid: 1, size: 0, skipReason: 'too_large' },
+  },
+  // Replies by mail (ADR 0258): the body is required by the schema, so the sweep sends a minimal
+  // one — a letter over the cap carries no raw letter — and the secret check is what is measured.
+  'POST /internal/service-reply-mail/messages': {
+    payload: { account: 'replies', uidValidity: 1, uid: 1, size: 0, skipReason: 'too_large' },
   },
   // Очередь «Письма устройств»: у обеих ручек привязки схема стоит до стража, и без ключа со
   // значением ответом был бы 400 от схемы, а не 403 от права — проверка мерила бы валидацию.
@@ -977,6 +990,21 @@ const FIXTURES: Partial<Record<ManifestRouteKey, RouteFixture>> = {
   // let `.read` through, the negative one that it asks for it.
   'GET /api/v1/mech-requests/lessor-rentals': { selfRefusal: MECH_LESSOR_RENTALS_ONLY },
   'GET /api/v1/mech-requests/lessor-rentals/:id': { selfRefusal: MECH_LESSOR_RENTALS_ONLY },
+  // The list of unmatched reply letters (ADR 0258): past the guard the sweep's subject is no
+  // administrator and holds no code of «Ведение», so the handler refuses it in its own words — the
+  // positive case proves the guard let `serviceRequests.read` through, the negative one that it asks
+  // for it. Who the handler does let in is proved on a database (`service-reply-mail-letters.db.test.ts`).
+  'GET /api/v1/service-reply-mail/letters/summary': { selfRefusal: UNMATCHED_MAIL_REFUSAL },
+  'GET /api/v1/service-reply-mail/letters': { selfRefusal: UNMATCHED_MAIL_REFUSAL },
+  'GET /api/v1/service-reply-mail/letters/:id': { selfRefusal: UNMATCHED_MAIL_REFUSAL },
+  'POST /api/v1/service-reply-mail/letters/:id/attach': {
+    payload: { requestNumber: 1 },
+    selfRefusal: UNMATCHED_MAIL_REFUSAL,
+  },
+  'POST /api/v1/service-reply-mail/letters/:id/discard': {
+    payload: {},
+    selfRefusal: UNMATCHED_MAIL_REFUSAL,
+  },
   // Фактическая дата не бывает в будущем (Р2), и проверяет это схема: `FUTURE_DATE` дал бы 400
   // раньше стража.
   'POST /api/v1/mech-requests/:id/issue': { payload: { actualFrom: PAST_DATE, version: 1 } },

@@ -27,6 +27,13 @@ export interface DeviceMailEnvelope {
   messageIdHeader?: string;
   /** Адрес, на который письмо пришло: по нему ящик различают, когда их станет несколько. */
   envelopeTo?: string;
+  /**
+   * The envelope's subject and sender, when the mailbox reports them. Only the reply mailbox reads
+   * them (ADR 0258): for a letter over the size cap the body is never downloaded, and these two are
+   * all the administrator's list can show of it. The device mailbox ignores both.
+   */
+  subject?: string;
+  fromAddress?: string;
 }
 
 /**

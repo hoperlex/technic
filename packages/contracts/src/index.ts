@@ -62,6 +62,10 @@ export * from './office-equipment-profiles';
  * бы эту границу — ту самую, ради которой сообщение и отделено от карточки. */
 export * from './office-equipment-candidates';
 export * from './service-requests';
+/* Replies by mail to the letters about a request (`service-reply-mail.ts`): right after the request
+ * they continue; the server and the portal both read the outcome vocabulary, the number in a subject
+ * and the sender predicate. */
+export * from './service-reply-mail';
 export * from './container-types';
 export * from './vehicle-kinds';
 export * from './vehicle-types';

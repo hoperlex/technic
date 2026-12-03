@@ -12,6 +12,11 @@ import { tickMailings } from './mail-scheduler';
 import { watchLoop } from './loop-watch';
 import { readDeviceMailConfig, startDeviceMailPoller } from './device-mail';
 import {
+  describeDormancy,
+  readServiceReplyMailConfig,
+  startServiceReplyMailPoller,
+} from './service-reply-mail';
+import {
   createEngineFrom,
   markReviewStale,
   preprocessOptionsFrom,
@@ -153,6 +158,14 @@ const deviceMailConfig = readDeviceMailConfig(process.env);
  * недельных отчётов и аварийных писем — избыточная точность, а не грубая.
  */
 const DEVICE_MAIL_TICK_MS = deviceMailConfig?.pollIntervalMs ?? 300_000;
+/**
+ * The replies mailbox (ADR 0258): a mailbox of people's answers to the letters about requests,
+ * behind its own `SERVICE_REPLY_MAIL_*` settings. DORMANT unless they are complete and the switch
+ * is on — the customer has not granted access to a mailbox yet, and the worker must start the same
+ * way without any of it.
+ */
+const serviceReplyMail = readServiceReplyMailConfig(process.env);
+const SERVICE_REPLY_MAIL_TICK_MS = serviceReplyMail.config?.pollIntervalMs ?? 300_000;
 /**
  * Перечитать письмо нынешними правилами разбора (Р26). Нагрузка — `{ messageId }` и ничего больше.
  * Реестр типов задач продублирован здесь и в `apps/api/src/lib/jobs.ts`: первая копия ставит
@@ -1123,6 +1136,7 @@ let stopping = false;
 let lastCleanup = 0;
 let lastMailingTick = 0;
 let lastDeviceMailTick = 0;
+let lastServiceReplyMailTick = 0;
 let lastServiceAutoCloseTick = 0;
 
 /**
@@ -1146,6 +1160,57 @@ const deviceMailPoller =
         warn: (meta, msg) => logger.warn(meta, msg),
       })
     : null;
+
+/**
+ * The poller of the replies mailbox. Built only when the settings are complete AND the internal
+ * secret is there (`/internal/service-reply-mail/*` refuses without it, and knocking every five
+ * minutes is pointless). ONE line at start says which of the three it is — running, switched off,
+ * or switched on with something missing — because «on and silent» looks exactly like «off».
+ */
+const serviceReplyMailPoller =
+  serviceReplyMail.config && INTERNAL_API_TOKEN
+    ? startServiceReplyMailPoller({
+        config: serviceReplyMail.config,
+        apiBaseUrl: INTERNAL_API_URL,
+        internalToken: INTERNAL_API_TOKEN,
+        log: (meta, msg) => logger.info(meta, msg),
+        warn: (meta, msg) => logger.warn(meta, msg),
+      })
+    : null;
+
+if (serviceReplyMailPoller && serviceReplyMail.config) {
+  logger.info(
+    {
+      account: serviceReplyMail.config.account,
+      transport: serviceReplyMail.config.transport,
+      mailbox: serviceReplyMail.config.mailbox,
+      everyMs: serviceReplyMail.config.pollIntervalMs,
+    },
+    'Приём ответов по почте включён',
+  );
+} else if (serviceReplyMail.dormant) {
+  const line = describeDormancy(serviceReplyMail.dormant);
+  if (serviceReplyMail.dormant.reason === 'disabled') logger.info(line);
+  else logger.warn(line);
+} else {
+  logger.warn('Приём ответов по почте включён, но INTERNAL_API_TOKEN не задан: ящик не читается');
+}
+
+async function tickServiceReplyMailSafely(): Promise<void> {
+  if (!serviceReplyMailPoller) return;
+  try {
+    const stats = await serviceReplyMailPoller.tick();
+    // Only the visits that did something or ran into something: the empty ones are the majority and
+    // would make a line every five minutes of the journal.
+    if (stats.accepted > 0 || stats.vanished > 0 || stats.paused || stats.mailboxError) {
+      logger.info(stats, 'Приём ответов по почте');
+    }
+  } catch (e) {
+    // The cursor is asked of the API, and during a release it may not be there. Nothing is lost:
+    // the letters stay in the mailbox and the next visit takes the same ones.
+    logger.warn({ err: e }, 'Приём ответов по почте: API не ответил');
+  }
+}
 
 async function tickDeviceMailSafely(): Promise<void> {
   if (!deviceMailPoller) return;
@@ -1265,6 +1330,11 @@ async function loop(): Promise<void> {
         lastDeviceMailTick = Date.now();
         loopWatch.enter('device-mail');
         await tickDeviceMailSafely();
+      }
+      if (Date.now() - lastServiceReplyMailTick > SERVICE_REPLY_MAIL_TICK_MS) {
+        lastServiceReplyMailTick = Date.now();
+        loopWatch.enter('service-reply-mail');
+        await tickServiceReplyMailSafely();
       }
       if (Date.now() - lastServiceAutoCloseTick > SERVICE_AUTO_CLOSE_TICK_MS) {
         lastServiceAutoCloseTick = Date.now();

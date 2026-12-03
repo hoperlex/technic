@@ -260,6 +260,16 @@ export const ACCESS_MANIFEST = {
     kind: 'internalToken',
     why: 'задача очереди просит перечитать письмо нынешними правилами разбора (Р26)',
   },
+  // Replies by mail to the letters about a request (ADR 0258): nobody acts for a letter, the door is
+  // the shared secret, like the device mailbox's two above.
+  'GET /internal/service-reply-mail/cursor': {
+    kind: 'internalToken',
+    why: 'worker asks for the cursor of the replies mailbox before a visit (ADR 0258)',
+  },
+  'POST /internal/service-reply-mail/messages': {
+    kind: 'internalToken',
+    why: 'worker hands over a reply letter whole; what it becomes is decided by the API (ADR 0258)',
+  },
 
   // ── Вход, письма и self-service ──
   // Публичны те ручки, по которым ходит ещё не вошедший: сам вход, регистрация, ссылки из писем
@@ -828,6 +838,32 @@ export const ACCESS_MANIFEST = {
   'POST /api/v1/device-mail/messages/:id/ignore': {
     kind: 'permissions',
     allOf: ['officeEquipment.telemetry'],
+  },
+  // The list of unmatched reply letters (ADR 0258, the list section). The guard is the module's read
+  // right, and it is only the first lock: the handler of every route asks `canHandleUnmatchedServiceMail`
+  // (the administrator and «Ведение», never a contractor) before reading anything. A set code is not
+  // a permission and the permission that fits (`serviceRequests.status`) is the contractor's too, so
+  // the real door cannot be written as a right here; `access-conditions.test.ts` names the handler's
+  // refusal (`selfRefusal`) and `service-reply-mail-letters.db.test.ts` proves who passes it.
+  'GET /api/v1/service-reply-mail/letters/summary': {
+    kind: 'permissions',
+    allOf: ['serviceRequests.read'],
+  },
+  'GET /api/v1/service-reply-mail/letters': {
+    kind: 'permissions',
+    allOf: ['serviceRequests.read'],
+  },
+  'GET /api/v1/service-reply-mail/letters/:id': {
+    kind: 'permissions',
+    allOf: ['serviceRequests.read'],
+  },
+  'POST /api/v1/service-reply-mail/letters/:id/attach': {
+    kind: 'permissions',
+    allOf: ['serviceRequests.read'],
+  },
+  'POST /api/v1/service-reply-mail/letters/:id/discard': {
+    kind: 'permissions',
+    allOf: ['serviceRequests.read'],
   },
   // Реестр ключей опознания аппарата: тот же служебный экран и то же право, что у очереди писем, —
   // предмет другой (привязки, а не письма), а срез парка строка несёт тот же.

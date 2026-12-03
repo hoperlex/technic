@@ -38,6 +38,7 @@ import type {
   ModuleMailEvent,
   OfficeEquipmentCandidateStatus,
   ReplyToMode,
+  ServiceReplyMailReason,
   ServiceRequestBulkOperation,
   ServiceRequestBulkResultDto,
   ServiceRequestBulkRowResultDto,
@@ -4533,8 +4534,20 @@ export const serviceRequestMessages = pgTable(
      * транзакции и текста не несёт.
      */
     authorId: uuid('author_id').references(() => users.id, { onDelete: 'restrict' }),
-    /** `chat` — написано в портале, `import` — перенесено из «Примечания исполнителя» (§3.9). */
-    origin: text('origin').$type<'chat' | 'import'>().notNull().default('chat'),
+    /**
+     * `chat` — written in the portal, `import` — moved from the executor's note (§3.9), `mail` — a
+     * reply by email (ADR 0258). The vocabulary lives in `SERVICE_CHAT_ORIGINS`; the schema's
+     * `CHECK` keeps its own copy and a test compares them.
+     */
+    origin: text('origin').$type<'chat' | 'import' | 'mail'>().notNull().default('chat'),
+    /**
+     * The address a mail-born message came from, as the `From` header gave it, lowercased. Set
+     * exactly for `origin = 'mail'` (`service_request_messages_mail_from_check`). It is the ONLY
+     * trace of the sender when the author is empty — a reply from the assigned company's shared
+     * mailbox has no account — and it is kept beside the author for an account too: the address is
+     * the claim the intake acted on, and the discussion is cited in disputes.
+     */
+    mailFrom: text('mail_from'),
     /**
      * `md5` перенесённого текста. Идемпотентность переноса держится на нём, а не на признаке «эту
      * заявку уже переносили»: повторный прогон в выпуске C не обязан знать, что изменилось после
@@ -4552,7 +4565,15 @@ export const serviceRequestMessages = pgTable(
   (t) => ({
     originCheck: check(
       'service_request_messages_origin_check',
-      sql`${t.origin} IN ('chat','import')`,
+      sql`${t.origin} IN ('chat','import','mail')`,
+    ),
+    // «A mail message names its sender, and only a mail message does»: the address is the one trace
+    // of a company-mailbox sender, and an address on a portal message would claim a mail that never
+    // came. The bounds are the longest address SMTP allows and «not blank».
+    mailFromCheck: check(
+      'service_request_messages_mail_from_check',
+      sql`(${t.origin} = 'mail') = (${t.mailFrom} IS NOT NULL)
+        AND (${t.mailFrom} IS NULL OR (btrim(${t.mailFrom}) <> '' AND length(${t.mailFrom}) <= 320))`,
     ),
     // Нумерация с единицы: `readThroughSeq = 0` означает «не читал ничего», и реплика с нулевым
     // номером родилась бы прочитанной у всех.
@@ -4563,7 +4584,9 @@ export const serviceRequestMessages = pgTable(
       'service_request_messages_import_check',
       sql`(${t.origin} = 'import') = (${t.importedHash} IS NOT NULL)`,
     ),
-    // Анонимность — привилегия только переноса: у реплики из портала принципал под рукой всегда.
+    // Anonymity is the privilege of a moved note and of a reply by mail (whose sender is named by
+    // `mail_from` instead): a portal message always has a principal at hand. Unchanged by the mail
+    // origin on purpose — `origin <> 'chat'` already lets it through.
     authorCheck: check(
       'service_request_messages_author_check',
       sql`${t.origin} <> 'chat' OR ${t.authorId} IS NOT NULL`,
@@ -4747,6 +4770,156 @@ export const serviceRequestMessageReads = pgTable(
     }),
     // Ноль законен и означает «открывал, но не дочитал ни до чего»; отрицательного курсора нет.
     seqCheck: check('service_request_message_reads_seq_check', sql`${t.readThroughSeq} >= 0`),
+  }),
+);
+
+// ── Replies by mail to the letters about a request (ADR 0258, the intake) ──
+
+/**
+ * The cursor of the mailbox the worker reads for replies. One row per configured mailbox, created
+ * by the intake on first contact (the name comes from the environment, which a migration cannot
+ * know). The worker has no tables of its own, so the cursor lives here and travels over the internal
+ * route — the device mailbox does the same (`deviceMailAccounts`), without its «reset barrier»: a
+ * human reply read twice is dropped by its Message-ID, so a recreated mailbox needs no fence.
+ */
+export const serviceReplyMailMailboxes = pgTable(
+  'service_reply_mail_mailboxes',
+  {
+    account: text('account').primaryKey(),
+    uidValidity: bigint('uid_validity', { mode: 'bigint' }).notNull().default(0n),
+    lastUid: bigint('last_uid', { mode: 'bigint' }).notNull().default(0n),
+    /** The letter the intake keeps failing on, as «epoch + UID»: a bare UID could name another letter. */
+    stuckUidValidity: bigint('stuck_uid_validity', { mode: 'bigint' }),
+    stuckUid: bigint('stuck_uid', { mode: 'bigint' }),
+    stuckAttempts: integer('stuck_attempts').notNull().default(0),
+    /** Why the last visit could not read the mailbox; the one door of that news into the portal. */
+    lastError: text('last_error').notNull().default(''),
+    lastPollAt: timestamp('last_poll_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => ({
+    countersCheck: check(
+      'service_reply_mail_mailboxes_counters_check',
+      sql`${t.uidValidity} >= 0 AND ${t.lastUid} >= 0 AND ${t.stuckAttempts} >= 0`,
+    ),
+  }),
+);
+
+/** One attachment of a letter as the intake saw it (the `attachments` document of the log row). */
+export interface ServiceReplyMailAttachment {
+  name: string;
+  size: number;
+  contentType: string;
+  /**
+   * `saved` — a file of the chat message; `held` — only in the raw letter, because the letter has no
+   * request to attach it to; `skipped` — dropped, with a `reason`.
+   */
+  state: 'saved' | 'held' | 'skipped';
+  reason?:
+    | 'inline'
+    | 'winmail'
+    | 'too_large'
+    | 'over_limit'
+    | 'storage_failed'
+    /** A contractor's file on a consumables request: the portal refuses it, so does the intake. */
+    | 'contractor_consumables';
+  fileId?: string;
+}
+
+/**
+ * Every incoming reply letter the intake took, whatever became of it: a message of a discussion
+ * (`matched`), a row on the administrator's list (`unmatched`) or the answer to «why was my reply
+ * not in the portal» (`ignored`). The pair status/reason is closed by one constraint and mirrored
+ * by `SERVICE_REPLY_MAIL_REASONS` in the contracts.
+ *
+ * Idempotency is held by the UNIQUE Message-ID and, for a lost response, by the position in the
+ * mailbox. The raw letter is kept for matched and unmatched rows (`rawObjectKey`) until
+ * `rawExpiresAt`, when a delayed job deletes the object; the row and its text stay.
+ */
+export const serviceReplyMailLetters = pgTable(
+  'service_reply_mail_letters',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    account: text('account')
+      .notNull()
+      .references(() => serviceReplyMailMailboxes.account, { onDelete: 'restrict' }),
+    uidValidity: bigint('uid_validity', { mode: 'bigint' }).notNull(),
+    uid: bigint('uid', { mode: 'bigint' }).notNull(),
+    messageIdHeader: text('message_id_header').notNull(),
+    fromAddress: text('from_address').notNull().default(''),
+    fromName: text('from_name').notNull().default(''),
+    subject: text('subject').notNull().default(''),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull().default(0),
+    status: text('status').$type<'matched' | 'unmatched' | 'ignored'>().notNull(),
+    reason: text('reason').$type<ServiceReplyMailReason>().notNull(),
+    requestId: uuid('request_id').references(() => serviceRequests.id, { onDelete: 'set null' }),
+    chatMessageId: uuid('chat_message_id').references(() => serviceRequestMessages.id, {
+      onDelete: 'set null',
+    }),
+    senderUserId: uuid('sender_user_id').references(() => users.id, { onDelete: 'set null' }),
+    senderCounterpartyId: uuid('sender_counterparty_id').references(() => counterparties.id, {
+      onDelete: 'set null',
+    }),
+    /** The text after the quotes and the signature are cut, in full; the message keeps 2000 characters. */
+    bodyText: text('body_text').notNull().default(''),
+    attachments: jsonb('attachments')
+      .$type<ServiceReplyMailAttachment[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    rawObjectKey: text('raw_object_key'),
+    rawExpiresAt: timestamp('raw_expires_at', { withTimezone: true }),
+    /** A person's decision about an unmatched letter (attach or discard); the list's own columns. */
+    handledBy: uuid('handled_by').references(() => users.id, { onDelete: 'set null' }),
+    handledAt: timestamp('handled_at', { withTimezone: true }),
+    handledNote: text('handled_note').notNull().default(''),
+  },
+  (t) => ({
+    statusReasonCheck: check(
+      'service_reply_mail_letters_status_reason_check',
+      sql`(${t.status} = 'matched' AND ${t.reason} IN ('ok', 'attached'))
+        OR (${t.status} = 'unmatched' AND ${t.reason} IN (
+          'no_number', 'ambiguous_number', 'thread_mismatch', 'request_not_found', 'unknown_sender',
+          'sender_not_allowed', 'request_closed', 'empty_body', 'too_large', 'parse_failed'))
+        OR (${t.status} = 'ignored' AND ${t.reason} IN (
+          'auto_reply', 'bounce', 'own_channel', 'discarded', 'processing_failed'))`,
+    ),
+    handledCheck: check(
+      'service_reply_mail_letters_handled_check',
+      sql`(${t.reason} IN ('attached', 'discarded')) = (${t.handledAt} IS NOT NULL)`,
+    ),
+    rawCheck: check(
+      'service_reply_mail_letters_raw_check',
+      sql`(${t.rawObjectKey} IS NULL) = (${t.rawExpiresAt} IS NULL)`,
+    ),
+    countersCheck: check(
+      'service_reply_mail_letters_counters_check',
+      sql`${t.uidValidity} >= 0 AND ${t.uid} >= 0 AND ${t.sizeBytes} >= 0`,
+    ),
+    textCheck: check('service_reply_mail_letters_text_check', sql`length(${t.bodyText}) <= 100000`),
+    senderCheck: check(
+      'service_reply_mail_letters_sender_check',
+      sql`${t.senderUserId} IS NULL OR ${t.senderCounterpartyId} IS NULL`,
+    ),
+    messageIdUnique: uniqueIndex('service_reply_mail_letters_message_id_unique').on(
+      t.messageIdHeader,
+    ),
+    positionUnique: uniqueIndex('service_reply_mail_letters_position_unique').on(
+      t.account,
+      t.uidValidity,
+      t.uid,
+    ),
+    unmatchedIdx: index('service_reply_mail_letters_unmatched_idx')
+      .on(t.receivedAt.desc(), t.id)
+      .where(sql`${t.status} = 'unmatched'`),
+    requestIdx: index('service_reply_mail_letters_request_idx')
+      .on(t.requestId)
+      .where(sql`${t.requestId} IS NOT NULL`),
+    messageIdx: index('service_reply_mail_letters_message_idx')
+      .on(t.chatMessageId)
+      .where(sql`${t.chatMessageId} IS NOT NULL`),
   }),
 );
 

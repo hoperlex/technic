@@ -1,4 +1,4 @@
-import { desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import {
   officeEquipmentStateLabels,
   projectHistoryForAudience,
@@ -20,6 +20,7 @@ import {
   departments,
   officeEquipment,
   officeEquipmentMovements,
+  serviceReplyMailLetters,
   serviceRequestMessageAddressees,
   serviceRequestMessages,
   serviceRequestStatusHistory,
@@ -398,6 +399,31 @@ function attachmentsNote(
 }
 
 /**
+ * Who attached a mail message BY HAND (ADR 0258, the list of unmatched letters): the operator's name
+ * by the id of the message the letter became. A message the intake matched by itself has no entry,
+ * and so says nothing — the history names a person only where a person acted.
+ *
+ * Asked about the mail messages of the page only, and through the letter's own index
+ * (`chat_message_id`): an ordinary request has none, and the history must not pay for a feature the
+ * request never used. An operator whose account was deleted since is an entry with an empty name,
+ * and the line says «оператор» — the fact of a hand's decision outlives the account.
+ */
+async function attachedByOperatorOf(messageIds: string[]): Promise<Map<string, string>> {
+  if (messageIds.length === 0) return new Map();
+  const rows = await db
+    .select({ messageId: serviceReplyMailLetters.chatMessageId, name: users.fullName })
+    .from(serviceReplyMailLetters)
+    .leftJoin(users, eq(serviceReplyMailLetters.handledBy, users.id))
+    .where(
+      and(
+        inArray(serviceReplyMailLetters.chatMessageId, messageIds),
+        eq(serviceReplyMailLetters.reason, 'attached'),
+      ),
+    );
+  return new Map(rows.map((row) => [row.messageId!, row.name ?? '']));
+}
+
+/**
  * Реплики обсуждения — третий источник истории (ADR 0141, §3.8).
  *
  * Живёт по правилам первых двух: свой `.limit(HISTORY_LIMIT)`, и только потом общий список
@@ -423,6 +449,8 @@ async function loadChatEvents(
       at: serviceRequestMessages.createdAt,
       actorId: serviceRequestMessages.authorId,
       actorName: users.fullName,
+      origin: serviceRequestMessages.origin,
+      mailFrom: serviceRequestMessages.mailFrom,
     })
     .from(serviceRequestMessages)
     .leftJoin(users, eq(serviceRequestMessages.authorId, users.id))
@@ -449,6 +477,9 @@ async function loadChatEvents(
       ),
     );
   const attachments = await chatAttachmentsOf(rows.map((row) => row.id));
+  const attachedBy = await attachedByOperatorOf(
+    rows.filter((row) => row.origin === 'mail').map((row) => row.id),
+  );
   const targets = new Map<string, string[]>();
   for (const row of addressees) {
     const list = targets.get(row.messageId) ?? [];
@@ -464,17 +495,20 @@ async function loadChatEvents(
     kind: 'chatMessage' as RequestHistoryKind,
     at: row.at.toISOString(),
     actorId: row.actorId,
-    // Пусто у перенесённых из примечания: автора там не восстановить, и подставлять «кого-нибудь»
-    // хуже, чем промолчать.
-    actorName: row.actorName,
+    // Empty for a note moved from the executor's field: its author cannot be recovered, and naming
+    // somebody would be worse than silence. A reply by mail from the assigned company's shared
+    // mailbox has no account either, but its sender is known — the address of the letter (ADR 0258).
+    actorName: row.actorName ?? (row.origin === 'mail' ? row.mailFrom : null),
     fromStatus: null,
     toStatus: null,
     estimateRevision: null,
     // Строка события целиком: «сообщение сервисному центру: „ждём запчасть“». Кому и что — вместе,
     // потому что вместе они и читаются; `changes` тут нечем заполнить — у реплики нет «было».
-    comment: `сообщение ${(targets.get(row.id) ?? []).join(', ') || 'без адресата'}: «${short(
+    comment: `сообщение${row.origin === 'mail' ? ' по почте' : ''} ${(targets.get(row.id) ?? []).join(', ') || 'без адресата'}: «${short(
       row.body,
-    )}»${attachmentsNote(attachments.get(row.id) ?? [], reader)}`,
+    )}»${attachmentsNote(attachments.get(row.id) ?? [], reader)}${
+      attachedBy.has(row.id) ? ` · привязано вручную: ${attachedBy.get(row.id) || 'оператор'}` : ''
+    }`,
     changes: [],
   }));
 }

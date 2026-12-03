@@ -1252,6 +1252,55 @@ to him as to every executor (journal card «Доступ: сузить спра�
 deactivating his counterparty does not end his accounts' sessions — to cut a lessor off, deactivate
 his accounts (`docs/runbook.md`).
 
+### 9.6. The list of unmatched reply letters (ADR 0258, 02.12.2026)
+
+A reply by mail that the intake could not place in a discussion waits on a list for a person. The
+list is read, and its letters attached to a request or discarded, by **the administrator and the
+holder of «Ведение»** — one contracts predicate, `canHandleUnmatchedServiceMail`, which is
+`actsAsServiceOperator` (the code of the set `office_equipment_operator` or the `admin` role, never
+a contractor, even one who was handed the set by hand). The routes ask it in the handler and the
+portal asks it to decide whether the tab exists, so the two cannot disagree.
+
+| Door                                                  | What it does                                                                                                  |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/service-reply-mail/letters/summary`      | `{ count, intakeSeen }`: the badge, and whether the intake has ever left a trace (the tab is shown then)      |
+| `GET /api/v1/service-reply-mail/letters`              | the unmatched letters, newest first, paged; a preview of the text                                             |
+| `GET /api/v1/service-reply-mail/letters/:id`          | one letter whole: text, sender, attachment names, the request its subject named (if the reader sees it)       |
+| `POST /api/v1/service-reply-mail/letters/:id/attach`  | the letter becomes a `mail` message of the request whose number is given; the operator is recorded           |
+| `POST /api/v1/service-reply-mail/letters/:id/discard` | the letter becomes `ignored / discarded`; the operator and an optional note are recorded                      |
+
+**Two locks, the second is the real one.** The route guard is the module's read right
+(`serviceRequests.read`, the manifest rows in `access-manifest.ts`): it only says «this person works
+in the module». The handler then asks `canHandleUnmatchedServiceMail` FIRST, before any read, and
+answers a refused person 403 «Нераспознанные письма разбирает ведущий заявки». A permission could
+not be the door: `serviceRequests.status`, the closest, is the contractor's too, and a set's code is
+not a permission. What proves it: `access-conditions.test.ts` (the guard asks `serviceRequests.read`;
+a subject with the right and no code gets the handler's refusal, which the sweep names), and on a
+database `service-reply-mail-letters.db.test.ts` (the administrator and «Ведение» in; a requester, a
+contractor and a reader of another site get 403 on every route; nobody signed in gets 401); the
+contracts test pins the predicate. `route-authorization.test.ts` only checks that every route has a
+guard, and does not say who is admitted.
+
+**The area of the role still applies (ADR 0258, L1).** «Ведение» keeps its role's area, so a letter is
+visible to a reader when it names no request (`request_id IS NULL`: no number, two numbers, a number
+that names nothing — it has no area to check, and every holder of the right sees it) or when the
+request it names is visible to him by `serviceRequestVisibilityWhere`; the administrator's
+visibility is unrestricted. One SQL condition (`visibleLetterWhere`) serves the summary — **the badge
+counts only the letters the reader can see** — the list with its total, the one-letter view, the
+discard and the attach; outside the area the last three answer 404, as for a letter that does not
+exist. `intakeSeen` in the summary is global: it says nothing about any letter's content.
+
+**The request an attach names.** It must exist and not be archived (404), be visible to the operator
+by the module's own visibility (`serviceRequestVisibilityWhere`, 403 outside it) and be open
+(`chat_frozen`, 409, the send route's own code). The message has NO author, whoever the sender is —
+the operator vouches for where the letter belongs and nothing about who wrote it — and names the
+sender by address; its files are the service's (`audience = 'service'`), hidden from the requester
+and refused to a contractor on a consumables request, exactly as the intake writes them.
+
+**The raw letter is never handed out.** The portal shows the text the intake extracted and the
+attachments' names; the raw copy is read by the server alone, for the attach, and is deleted after
+`SERVICE_REPLY_MAIL_RAW_TTL_DAYS` by a delayed job. A letter whose raw is gone can only be discarded.
+
 ## 10. Портал: права приходят с сервера
 
 | Уровень                 | Файл                                                      | Механизм                                                                                                                                          |

@@ -37,6 +37,7 @@ import {
   queueServiceMailForIntent,
   readServiceSide,
   SERVICE_MAIL_ACCOUNT,
+  type ServiceMailPreparation,
 } from './service-request-mail';
 import { readServiceMailEventEnabled } from './service-request-mail-audience';
 import { queueRequesterMail, requesterCommentMailEnabled } from './service-request-requester-mail';
@@ -542,7 +543,8 @@ interface MessageRow {
   seq: number;
   authorId: string | null;
   authorName: string | null;
-  origin: 'chat' | 'import';
+  origin: ServiceChatOrigin;
+  mailFrom: string | null;
   body: string;
   createdAt: Date;
 }
@@ -599,6 +601,7 @@ function toMessageDto(
     // «перенесено из примечания исполнителя» — решает портал, а не сервер.
     authorName: row.authorName ?? '',
     origin: row.origin,
+    mailFrom: row.mailFrom,
     body: row.body,
     createdAt: row.createdAt.toISOString(),
     addressees: {
@@ -672,6 +675,7 @@ export async function readChatPage(
       authorId: serviceRequestMessages.authorId,
       authorName: authors.fullName,
       origin: serviceRequestMessages.origin,
+      mailFrom: serviceRequestMessages.mailFrom,
       body: serviceRequestMessages.body,
       createdAt: serviceRequestMessages.createdAt,
     })
@@ -784,12 +788,13 @@ export interface PostedChatMessage {
 export type ServiceChatTx = Tx;
 
 /**
- * The origins this function writes. Only `chat` today, and the narrowing is the point: the schema
- * ties the author to the origin (`origin <> 'chat' OR author_id IS NOT NULL`), so a new origin is
- * not a new string but a new row of the vocabulary, of that check and of the origin check, added in
- * ONE migration together with the value here and in `SERVICE_CHAT_ORIGINS`. `import` stays out for
- * good: those rows are written by the one-off transfer of the executor's note, with a hash this
- * function does not take.
+ * The origins this function writes: `chat` (the portal's send route) and `mail` (the reply intake,
+ * ADR 0258). The narrowing is the point: the schema ties the author to the origin (`origin <> 'chat'
+ * OR author_id IS NOT NULL`) and the sender address to `mail`, so a new origin is not a new string
+ * but a new row of the vocabulary, of those checks and of the origin check, added in ONE migration
+ * together with the value here and in `SERVICE_CHAT_ORIGINS`. `import` stays out for good: those
+ * rows are written by the one-off transfer of the executor's note, with a hash this function does
+ * not take.
  */
 export type ServiceChatInsertOrigin = Exclude<ServiceChatOrigin, 'import'>;
 
@@ -828,12 +833,20 @@ type ServiceChatFilesInput =
 export type InsertServiceChatMessageInput = {
   requestId: string;
   /**
-   * `author_id` of the message. `null` is lawful only for an origin whose schema check allows it
-   * (none today: `chat` demands an author, and the database refuses the pair).
+   * `author_id` of the message. `null` is lawful only for an origin whose schema check allows it:
+   * `mail`, whose sender is then named by `mailFrom` alone (the assigned company's shared mailbox
+   * has no account). `chat` demands an author, and the database refuses the pair.
    */
   authorId: string | null;
   /** Required, never defaulted: the caller states where the message comes from. */
   origin: ServiceChatInsertOrigin;
+  /**
+   * The address a mail-born message arrived from. Required for `origin = 'mail'` and forbidden for
+   * every other origin — the schema's `service_request_messages_mail_from_check` is the same pair,
+   * and the function repeats it so that the failure is a named programmer error rather than a
+   * constraint violation raised after the request is already locked.
+   */
+  mailFrom?: string;
   /**
    * The text. May be blank ONLY when `files` is not empty: the column keeps its not-empty check, so
    * the function then writes a neutral line with the NUMBER of files («Файлы: 2») — never names, the
@@ -884,8 +897,8 @@ export interface InsertedChatMessage {
  * with the runtime repeating the check. A message with no author needs an origin
  * the schema allows without one (`origin <> 'chat' OR author_id IS NOT NULL`): that origin and the
  * widening of both checks are the intake's migration, and the union `ServiceChatInsertOrigin` is
- * the only line here that changes with it. Until then an author-less `chat` message is refused by
- * the database, and the refusal surfaces from this function as an error, not as a quiet row.
+ * the only line here that changes with it. An author-less `chat` message is still refused by the
+ * database, and the refusal surfaces from this function as an error, not as a quiet row.
  *
  * WHAT THIS FUNCTION DOES ITSELF, under the request's row lock, which it takes (re-locking the same
  * row inside the caller's transaction is free, and relying on the caller's lock would make the
@@ -907,6 +920,12 @@ export async function insertServiceChatMessage(
   const fileAudience = input.fileAudience;
   if (fileIds.length > 0 && fileAudience === undefined) {
     throw new Error('insertServiceChatMessage: fileAudience is required when files are attached');
+  }
+  if (input.origin === 'mail' && !input.mailFrom?.trim()) {
+    throw new Error("insertServiceChatMessage: origin 'mail' requires mailFrom");
+  }
+  if (input.origin !== 'mail' && input.mailFrom !== undefined) {
+    throw new Error("insertServiceChatMessage: mailFrom is only for origin 'mail'");
   }
   const uploaderId = input.uploaderId === undefined ? input.authorId : input.uploaderId;
   if (fileIds.length > 0 && input.uploaderId === undefined && input.authorId === null) {
@@ -953,6 +972,7 @@ export async function insertServiceChatMessage(
       seq,
       authorId: input.authorId,
       origin: input.origin,
+      mailFrom: input.mailFrom?.trim() ?? null,
       importedHash: null,
       body,
       createdAt,
@@ -1000,6 +1020,79 @@ export async function insertServiceChatMessage(
     },
     files: attached,
   };
+}
+
+/**
+ * The letters of a message that has just been written: the service planner's (the service side and
+ * the office mailbox, ADR 0159) and the author's (ADR 0227). ONE function for the portal's send
+ * route and for the mail intake, so that «who is mailed about a message» is decided in one place:
+ * a reply that came by mail is mailed by exactly the rule of one written in the portal, with the
+ * sender excluded the same way (`prepared.intent.actor`).
+ *
+ * Queued by the SAME transaction as the message: a letter about a message that is not in the feed
+ * is an answer into the void, and a message without its letter is one the contractor never sees. A
+ * failure to BUILD the body is a soft outcome (`mail_failed` in the audit), a refusal of the
+ * database rolls everything back, message included.
+ *
+ * The author's letter follows the service one and reads its recipients (E3): it is the requester
+ * planner's business, with its own switch, and only a message addressed to «Заявителю» or «Всем
+ * участникам» reaches it.
+ */
+export async function queueChatMessageMails(
+  tx: Tx,
+  params: {
+    /** From `prepareServiceMail`, called BEFORE the transaction: it reads the process' mail config. */
+    prepared: ServiceMailPreparation;
+    row: typeof serviceRequests.$inferSelect;
+    posted: InsertedChatMessage;
+    /** Where the message came from: `chatMailTargets` mails every origin but the moved notes. */
+    origin: ServiceChatInsertOrigin;
+    /**
+     * Who wrote it, as the letter prints him. `id` is empty for a sender that is no account (the
+     * assigned company's shared mailbox): the author's letter then excludes nobody by id, which is
+     * right, since the author of the request is never that sender.
+     */
+    author: { id: string | null; name: string };
+  },
+): Promise<void> {
+  const { row, posted } = params;
+  const addressees = {
+    sides: posted.addressees.sides,
+    users: posted.addressees.users.map((u) => u.id),
+  };
+  const mailTargets = chatMailTargets(addressees, params.origin);
+  const extra = {
+    message: {
+      authorName: params.author.name,
+      addressees: [
+        ...addressees.sides.map((side) => serviceChatSideLabels[side]),
+        ...posted.addressees.users.map((u) => u.fullName),
+      ].join(', '),
+      body: posted.body,
+      // Names and audiences only: a letter never carries a file (ADR 0254), and each letter
+      // decides per recipient which names it may show (`chatLetterFileLines`).
+      files: posted.files.map((f) => ({ name: f.filename, audience: f.audience })),
+      contractorBlind: serviceConsumablesHiddenFromContractors(row),
+    },
+  };
+  const serviceMail = await queueServiceMailForIntent(tx, {
+    prepared: params.prepared,
+    side: await readServiceSide(tx, row.id),
+    requestId: row.id,
+    anchor: posted.id,
+    comment: { targets: mailTargets.targets, userIds: mailTargets.userIds },
+    extra,
+  });
+  if (mailTargets.targets.includes('requester')) {
+    await queueRequesterMail(tx, {
+      event: 'service_request_requester_comment',
+      requestId: row.id,
+      anchor: posted.id,
+      actorId: params.author.id,
+      serviceRecipients: serviceMail.recipients,
+      extra,
+    });
+  }
 }
 
 /**
@@ -1079,55 +1172,13 @@ export async function postChatMessage(
       files: input.fileIds,
       fileAudience: 'all',
     });
-    const addressees = {
-      sides: posted.addressees.sides,
-      users: posted.addressees.users.map((u) => u.id),
-    };
-
-    /**
-     * Письмо ставится ТОЙ ЖЕ транзакцией, что и реплика: письмо о сообщении, которого нет в ленте,
-     * — это ответ в пустоту, а сообщение без письма подрядчик просто не увидит. Ошибка сборки тела
-     * даёт мягкий исход, отказ базы откатывает всё вместе с репликой.
-     */
-    const mailTargets = chatMailTargets(addressees, 'chat');
-    const extra = {
-      message: {
-        authorName: p.fullName,
-        addressees: [
-          ...addressees.sides.map((side) => serviceChatSideLabels[side]),
-          ...posted.addressees.users.map((u) => u.fullName),
-        ].join(', '),
-        body: posted.body,
-        // Names and audiences only: a letter never carries a file (ADR 0254), and each letter
-        // decides per recipient which names it may show (`chatLetterFileLines`).
-        files: posted.files.map((f) => ({ name: f.filename, audience: f.audience })),
-        contractorBlind: serviceConsumablesHiddenFromContractors(row),
-      },
-    };
-    const serviceMail = await queueServiceMailForIntent(tx, {
+    await queueChatMessageMails(tx, {
       prepared: mailPlan,
-      side: await readServiceSide(tx, row.id),
-      requestId: row.id,
-      anchor: posted.id,
-      comment: { targets: mailTargets.targets, userIds: mailTargets.userIds },
-      extra,
+      row,
+      posted,
+      origin: 'chat',
+      author: { id: p.id, name: p.fullName },
     });
-    /**
-     * The author's letter (ADR 0227, D2 and E2): a message «Заявителю» or «Всем участникам», in the
-     * same transaction and after the service letter, whose recipients it reads (E3). Imported
-     * executor notes (`origin = 'import'`) never pass through here — a migration moved them in —
-     * and `chatMailTargets` gives that origin no target anyway.
-     */
-    if (mailTargets.targets.includes('requester')) {
-      await queueRequesterMail(tx, {
-        event: 'service_request_requester_comment',
-        requestId: row.id,
-        anchor: posted.id,
-        actorId: p.id,
-        serviceRecipients: serviceMail.recipients,
-        extra,
-      });
-    }
 
     const { visible, hidden } = splitChatAttachments(posted.files, reader);
     return {
@@ -1137,6 +1188,7 @@ export async function postChatMessage(
         authorId: p.id,
         authorName: p.fullName,
         origin: 'chat',
+        mailFrom: null,
         body: posted.body,
         createdAt: posted.createdAt.toISOString(),
         addressees: posted.addressees,
