@@ -48,6 +48,12 @@ export const serviceRequestKeys = createQueryKeys('service-requests', {
    * же заявкам и устаревает от тех же событий.
    */
   chatUnreadCount: () => ['chat-unread-count'],
+  /**
+   * Rows under the bell (ADR 0255): the same set the counter counts, so the same family inside
+   * requests and the same events that stale it. Its own key, not the counter's: one answer is a
+   * number, the other a list, and a shared key would hand one shape to the other.
+   */
+  chatUnreadList: () => ['chat-unread-list'],
 });
 
 /**

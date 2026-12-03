@@ -20,6 +20,21 @@ export const serviceChatUnreadCountQuery = () =>
   });
 
 /**
+ * Rows under the bell (ADR 0255). The LIVE profile on purpose, not SIGNAL: the list is read when
+ * the dropdown is opened by a person, never kept warm in the background — the number on the bell is
+ * what the 45-second poll keeps current, and ten seconds of staleness on a list that is opened by
+ * hand is below the poll's own granularity.
+ */
+export const serviceChatUnreadListQuery = () =>
+  queryOptions({
+    queryKey: serviceRequestKeys.chatUnreadList(),
+    queryFn: () => serviceRequestsApi.chatUnreadList(),
+    // The shell owns this read (the bell lives in the layout): switching a section tab must not
+    // refresh it, only the dropdown's own mount does.
+    meta: { sectionTabRefresh: false },
+  });
+
+/**
  * Кандидаты в поимённые исполнители ЭТОЙ заявки — своей ручкой модуля, а не отбором из списка
  * учёток.
  *

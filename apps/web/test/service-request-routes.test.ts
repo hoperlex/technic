@@ -306,6 +306,11 @@ const DOORS: Record<string, Door> = {
     entry: 'синий бейдж непрочитанного у пункта раздела (`AppLayout`)',
     exempt: 'read',
   },
+  'GET /api/v1/service-requests/unread-list': {
+    call: via('chatUnreadList', 'serviceChatUnreadListQuery'),
+    entry: 'выпадающий список колокольчика обсуждений (`ServiceChatBell`, ADR 0255)',
+    exempt: 'read',
+  },
   'POST /api/v1/service-requests/messages/read-all': {
     call: via('markAllChatRead'),
     entry: 'кнопка «Отметить все прочитанными» над списком заявок',

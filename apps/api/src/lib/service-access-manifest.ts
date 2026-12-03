@@ -247,6 +247,12 @@ export const SERVICE_ACCESS_MANIFEST = {
     side: 'any',
     state: null,
   },
+  // The rows behind the bell: the counter's scope and side, read as a list (ADR 0255).
+  'GET /api/v1/service-requests/unread-list': {
+    scope: 'visibility',
+    side: 'any',
+    state: null,
+  },
   // «Отметить все прочитанными» по текущему отбору: область приходит тем же `listWhere`, что и у
   // списка, — кнопка обязана гасить ровно то, что человек видит.
   'POST /api/v1/service-requests/messages/read-all': {

@@ -4,13 +4,15 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { sql, type SQL } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type {
-  ServiceChatPageDto,
-  ServiceChatSide,
-  ServiceRequestChatSummaryDto,
-  ServiceRequestDto,
-  ServiceRequestHistoryEntryDto,
-  ServiceRequestStatus,
+import {
+  SERVICE_CHAT_UNREAD_LIST_LIMIT,
+  type ServiceChatPageDto,
+  type ServiceChatSide,
+  type ServiceChatUnreadListDto,
+  type ServiceRequestChatSummaryDto,
+  type ServiceRequestDto,
+  type ServiceRequestHistoryEntryDto,
+  type ServiceRequestStatus,
 } from '@technic/contracts';
 import { applyMigrations } from '../src/db/migration-journal';
 // Только типы: значения этих модулей берутся через `await import` уже после того, как выставлено
@@ -357,7 +359,7 @@ function markRead(auth: Auth, id: string, throughSeq: number) {
  * у которых курсор действительно сдвинулся. Возвращается именно оно: портал показывает его человеку
  * («Отмечено прочитанными заявок: N»), и ноль в нём означает «непрочитанного не было».
  */
-async function readAll(auth: Auth, filter: Record<string, string> = {}): Promise<number> {
+async function readAll(auth: Auth, filter: Record<string, string | boolean> = {}): Promise<number> {
   const res = await inject('POST', '/api/v1/service-requests/messages/read-all', auth, filter);
   expect(res.statusCode, res.body).toBe(200);
   return (res.json() as { count: number }).count;
@@ -375,6 +377,13 @@ async function unreadCount(auth: Auth): Promise<number> {
   const res = await inject('GET', '/api/v1/service-requests/unread-count', auth);
   expect(res.statusCode, res.body).toBe(200);
   return (res.json() as { count: number }).count;
+}
+
+/** Rows behind the bell (ADR 0255): the same requests the badge counts, newest conversation first. */
+async function unreadList(auth: Auth): Promise<ServiceChatUnreadListDto> {
+  const res = await inject('GET', '/api/v1/service-requests/unread-list', auth);
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json() as ServiceChatUnreadListDto;
 }
 
 async function historyOf(auth: Auth, id: string): Promise<ServiceRequestHistoryEntryDto[]> {
@@ -1510,7 +1519,10 @@ describe.skipIf(!DB_URL)('обсуждение заявки на обслужи�
      * измеряли бы план запроса, которого в проде нет. Поэтому `db.execute` на время обращения к
      * ручке подменяется перехватчиком, а `EXPLAIN` идёт по перехваченному объекту.
      */
-    async function explainUnreadCount(auth: Auth): Promise<{
+    async function explainUnreadCount(
+      auth: Auth,
+      route = 'unread-count',
+    ): Promise<{
       plan: Record<string, unknown>;
       ms: number;
       sharedRead: number;
@@ -1524,9 +1536,9 @@ describe.skipIf(!DB_URL)('обсуждение заявки на обслужи�
         return original(query);
       };
       try {
-        expect(
-          (await inject('GET', '/api/v1/service-requests/unread-count', auth)).statusCode,
-        ).toBe(200);
+        expect((await inject('GET', `/api/v1/service-requests/${route}`, auth)).statusCode).toBe(
+          200,
+        );
       } finally {
         delete holder.execute;
       }
@@ -1641,8 +1653,19 @@ describe.skipIf(!DB_URL)('обсуждение заявки на обслужи�
       blocks1k: 30_000,
       blocks5k: 200_000,
       growth: 12,
+      // The bell's list (ADR 0255), measured on PostgreSQL 17 (container technic-orgtech-pg17),
+      // best of five: 1 000 requests 9,8 ms / 300 pages, 5 000 requests 65,2 ms / 1 413 pages —
+      // growth 6,6× in time and 4,7× in pages for 5× the data. It touches FEWER pages than the
+      // counter (8 433 and 56 333 on the same data) yet is not faster (47,4 ms for the counter at
+      // 5 000), so the pages are no measure of its time. Bounds are 6× the time and ~7× the pages
+      // measured, the same slack as above.
+      listMs1k: 60,
+      listMs5k: 400,
+      listBlocks1k: 2_000,
+      listBlocks5k: 10_000,
     };
     let first: { ms: number; blocks: number } | undefined;
+    let firstList: { ms: number; blocks: number } | undefined;
 
     it('1 000 заявок × 10 реплик: без повторных проходов и в пределах порога', async () => {
       await seed(`нагрузка ${RUN} п1`, 1000);
@@ -1654,6 +1677,17 @@ describe.skipIf(!DB_URL)('обсуждение заявки на обслужи�
       expect(measured.sharedRead, shot).toBeLessThan(LIMITS.sharedRead);
       expect(measured.blocks, shot).toBeLessThan(LIMITS.blocks1k);
       first = measured;
+
+      // The bell's list (ADR 0255) answers the counter's question by another plan: one pass over
+      // the messages and addressees with hash joins and no early exit, then a grouping and a sort.
+      // It is held to the same shape of bound, with limits of its own measured values.
+      const bell = await explainUnreadCount(ctx.itSupport.auth, 'unread-list');
+      const bellShot = `список: ${bell.ms} мс, ${bell.blocks} страниц, read ${bell.sharedRead}`;
+      expect(repeatedSeqScans(bell.plan), bellShot).toEqual([]);
+      expect(bell.ms, bellShot).toBeLessThan(LIMITS.listMs1k);
+      expect(bell.sharedRead, bellShot).toBeLessThan(LIMITS.sharedRead);
+      expect(bell.blocks, bellShot).toBeLessThan(LIMITS.listBlocks1k);
+      firstList = bell;
     }, 300_000);
 
     it('5 000 заявок: рост от 1 000 близок к линейному', async () => {
@@ -1673,6 +1707,22 @@ describe.skipIf(!DB_URL)('обсуждение заявки на обслужи�
       // линейному: он ловит потерянный индекс, а не разброс машины.
       expect(growth, shot).toBeLessThan(LIMITS.growth);
       expect(blocksGrowth, shot).toBeLessThan(LIMITS.growth);
+
+      const bell = await explainUnreadCount(ctx.itSupport.auth, 'unread-list');
+      const bellShot =
+        `список: ${bell.ms} мс, ${bell.blocks} страниц, read ${bell.sharedRead}; ` +
+        `рост ${(bell.ms / Math.max(firstList!.ms, 0.01)).toFixed(2)}× по времени и ` +
+        `${(bell.blocks / Math.max(firstList!.blocks, 1)).toFixed(2)}× по страницам`;
+      expect(repeatedSeqScans(bell.plan), bellShot).toEqual([]);
+      expect(bell.ms, bellShot).toBeLessThan(LIMITS.listMs5k);
+      expect(bell.sharedRead, bellShot).toBeLessThan(LIMITS.sharedRead);
+      expect(bell.blocks, bellShot).toBeLessThan(LIMITS.listBlocks5k);
+      expect(bell.ms / Math.max(firstList!.ms, 0.01), bellShot).toBeLessThan(LIMITS.growth);
+      expect(bell.blocks / Math.max(firstList!.blocks, 1), bellShot).toBeLessThan(LIMITS.growth);
+      // The list answers with the cap, however many requests carry unread messages.
+      expect((await unreadList(ctx.itSupport.auth)).items).toHaveLength(
+        SERVICE_CHAT_UNREAD_LIST_LIMIT,
+      );
 
       // Ответ при этом правильный: ИТ-служба видит все засеянные заявки непрочитанными.
       expect(await unreadCount(ctx.itSupport.auth)).toBeGreaterThanOrEqual(5000);
@@ -1897,6 +1947,270 @@ describe.skipIf(!DB_URL)('обсуждение заявки на обслужи�
 
       const id = await ask('бейдж после кнопки');
       await said(ctx.admin.auth, id, 'а это уже после', { sides: ['customer'] });
+      expect(await unreadCount(reader.auth)).toBe(1);
+    });
+  });
+
+  // ── section 19. The bell's list ──
+
+  /**
+   * `GET /unread-list` — the rows under the bell (ADR 0255). It is the badge's number read as rows,
+   * so what is held here is the AGREEMENT: the list never names a request the count does not, and
+   * the count never counts one the list cannot show. The rest follows from it: the addressee, the
+   * cursor, the scope, the order and the cap of twenty rows.
+   *
+   * Own person on own site, as in sections 17–18: the list is computed over the subject's whole
+   * scope.
+   */
+  describe('п. 19. список колокольчика согласован с числом бейджа', () => {
+    let reader: TestUser;
+    let objectId: string;
+
+    beforeAll(async () => {
+      objectId = await makeObject('BL');
+      reader = await makeNewcomer('bell', [objectId]);
+    });
+
+    const ask = (tag: string): Promise<string> =>
+      makeRequest({ tag, status: 'new', objectId, createdBy: reader.id });
+
+    /** Request ids of the rows: the membership is compared, not the order. */
+    const idsOf = (list: ServiceChatUnreadListDto): string[] =>
+      list.items.map((item) => item.requestId);
+
+    it('пусто, пока нечего читать: ни строк, ни числа', async () => {
+      expect((await unreadList(reader.auth)).items).toEqual([]);
+      expect(await unreadCount(reader.auth)).toBe(0);
+    });
+
+    it('строка несёт номер, название, число реплик мне и время последней из них', async () => {
+      const id = await ask('колокол строка');
+      await said(ctx.admin.auth, id, 'первое', { sides: ['customer'] });
+      await said(ctx.admin.auth, id, 'второе', { sides: ['customer'] });
+      // A message to another side is not addressed to the reader: it enters neither the count nor
+      // the row.
+      await said(ctx.admin.auth, id, 'это сервису', { sides: ['service'] });
+
+      const list = await unreadList(reader.auth);
+      expect(list.items).toHaveLength(1);
+      const [item] = list.items;
+      expect(item).toMatchObject({
+        requestId: id,
+        subject: `Чат-МФУ колокол строка ${RUN}`,
+        unread: 2,
+      });
+      const num = Number(
+        (
+          await ctx.db.execute<{ num: number }>(
+            sql`SELECT num FROM service_requests WHERE id = ${id}`,
+          )
+        ).rows[0]!.num,
+      );
+      expect(item!.displayNumber).toBe(`СО-${num}`);
+      // The time of the latest message addressed to the reader, not of the latest at all: the
+      // third was written later.
+      const mine = (
+        await ctx.db.execute<{ at: Date | string }>(sql`
+          SELECT max(m.created_at) AS at FROM service_request_messages m
+           WHERE m.request_id = ${id} AND m.body IN ('первое', 'второе')`)
+      ).rows[0]!.at;
+      expect(item!.lastMessageAt).toBe(new Date(String(mine)).toISOString());
+      expect(await unreadCount(reader.auth)).toBe(1);
+    });
+
+    it('реплика не мне: заявки нет ни в списке, ни в счёте', async () => {
+      const before = idsOf(await unreadList(reader.auth));
+      const countBefore = await unreadCount(reader.auth);
+      const id = await ask('колокол чужая реплика');
+      // The author takes part in the conversation, but what is addressed to «Ведение» lights
+      // nothing for him — only the faded dot.
+      await said(ctx.admin.auth, id, 'ведению', { sides: ['operator'] });
+      expect((await chatOf(reader.auth, id)).unreadOthers).toBe(true);
+
+      expect(idsOf(await unreadList(reader.auth))).toEqual(before);
+      expect(await unreadCount(reader.auth)).toBe(countBefore);
+    });
+
+    it('курсор: прочитанное уходит из строки, дочитанная заявка — из списка', async () => {
+      const id = await ask('колокол курсор');
+      await said(ctx.admin.auth, id, 'раз', { sides: ['customer'] });
+      const second = await said(ctx.admin.auth, id, 'два', { sides: ['customer'] });
+      const first = (await unreadList(reader.auth)).items.find((item) => item.requestId === id);
+      expect(first!.unread).toBe(2);
+
+      expect((await markRead(reader.auth, id, second - 1)).statusCode).toBe(200);
+      const half = (await unreadList(reader.auth)).items.find((item) => item.requestId === id);
+      expect(half!.unread).toBe(1);
+
+      expect((await markRead(reader.auth, id, second)).statusCode).toBe(200);
+      expect(idsOf(await unreadList(reader.auth))).not.toContain(id);
+    });
+
+    it('своё сообщение себя не подсвечивает, чужая площадка в список не попадает', async () => {
+      const own = await ask('колокол своё');
+      await said(reader.auth, own, 'записал для ведения', { sides: ['operator'] });
+      const alien = await makeFullRequest('колокол чужая площадка');
+      await said(ctx.admin.auth, alien, 'всем участникам', { sides: ['all'] });
+      expect((await chatOf(ctx.author.auth, alien)).unreadMine).toBe(1);
+
+      const ids = idsOf(await unreadList(reader.auth));
+      expect(ids).not.toContain(own);
+      expect(ids).not.toContain(alien);
+    });
+
+    it('новее разговор — выше строка; потолок двадцать, а число бейджа остаётся честным', async () => {
+      // Clear what the earlier cases left: below, only this case's volume is counted.
+      await readAll(reader.auth);
+      expect(await unreadCount(reader.auth)).toBe(0);
+
+      const ids: string[] = [];
+      for (let i = 0; i < SERVICE_CHAT_UNREAD_LIST_LIMIT + 1; i += 1) {
+        const id = await ask(`колокол поток ${i}`);
+        await said(ctx.admin.auth, id, `реплика ${i}`, { sides: ['customer'] });
+        ids.push(id);
+      }
+      // The oldest request gets a new message last, and rises to the first place.
+      await said(ctx.admin.auth, ids[0]!, 'а теперь снова здесь', { sides: ['customer'] });
+
+      const list = await unreadList(reader.auth);
+      expect(list.items).toHaveLength(SERVICE_CHAT_UNREAD_LIST_LIMIT);
+      expect(list.items[0]).toMatchObject({ requestId: ids[0], unread: 2 });
+      // The badge counts requests, not the list's rows: the twenty-first did not fit the list but
+      // is in the count.
+      expect(await unreadCount(reader.auth)).toBe(SERVICE_CHAT_UNREAD_LIST_LIMIT + 1);
+      // The oldest of the rest — the second request of the stream — has no room left.
+      expect(idsOf(list)).not.toContain(ids[1]);
+      const times = list.items.map((item) => Date.parse(item.lastMessageAt));
+      expect([...times].sort((a, b) => b - a)).toEqual(times);
+    });
+
+    it('согласие с бейджем у каждой стороны: строк ровно min(число, потолок)', async () => {
+      // Every subject, not a couple of examples: a list that disagrees with the count is a side nobody
+      // thought of (the first edition of the sides model broke the same way, ADR 0141 decision 3).
+      const subjects = [
+        ctx.admin,
+        ctx.author,
+        ctx.colleague,
+        ctx.operator,
+        ctx.itSupport,
+        ctx.service,
+        ctx.exec1,
+        ctx.exec2,
+        reader,
+      ];
+      for (const subject of subjects) {
+        const [count, list] = await Promise.all([
+          unreadCount(subject.auth),
+          unreadList(subject.auth),
+        ]);
+        expect(list.items.length, subject.email).toBe(
+          Math.min(count, SERVICE_CHAT_UNREAD_LIST_LIMIT),
+        );
+      }
+    });
+  });
+
+  // ── section 20. The bell's «Прочитать всё» ──
+
+  /**
+   * `POST /messages/read-all` with `addressedToMe` (ADR 0255): the bell clears what its number
+   * counts, not everything the person can see. Own person on own site, as in sections 17–19.
+   */
+  describe('п. 20. «Прочитать всё» колокольчика гасит то, что считает колокольчик', () => {
+    /** A person with a fresh site, so the visible scope is exactly the requests of the case. */
+    async function fresh(tag: string): Promise<{
+      reader: TestUser;
+      ask: (what: string) => Promise<string>;
+    }> {
+      const objectId = await makeObject(`BR${tag}`);
+      const reader = await makeNewcomer(`bellread-${tag}`, [objectId]);
+      return {
+        reader,
+        ask: (what) =>
+          makeRequest({ tag: `колокол ${what}`, status: 'new', objectId, createdBy: reader.id }),
+      };
+    }
+
+    it('заявка, где непрочитано только чужой стороне, курсор не получает', async () => {
+      const { reader, ask } = await fresh('a');
+      const counted = await ask('адресована мне');
+      const faded = await ask('адресована ведению');
+      const alien = await ask('адресована сервису');
+      await said(ctx.admin.auth, counted, 'вам', { sides: ['customer'] });
+      await said(ctx.admin.auth, faded, 'ведению', { sides: ['operator'] });
+      await said(ctx.admin.auth, alien, 'сервису', { sides: ['service'] });
+      const bellNumber = await unreadCount(reader.auth);
+      expect(bellNumber).toBe(1);
+
+      // The returned number is the one the bell showed before the call.
+      expect(await readAll(reader.auth, { addressedToMe: true })).toBe(bellNumber);
+
+      expect(await unreadCount(reader.auth)).toBe(0);
+      expect((await chatOf(reader.auth, counted)).unreadMine).toBe(0);
+      // The faded requests keep their dots and carry no cursor at all: the button did not look at
+      // them, so it must not have marked them as looked at.
+      for (const id of [faded, alien]) {
+        const summary = await chatOf(reader.auth, id);
+        expect(summary.readThroughSeq).toBe(0);
+        expect(summary.unreadOthers).toBe(true);
+      }
+    });
+
+    it('считанная колокольчиком заявка гаснет целиком, вместе с репликами другим сторонам', async () => {
+      const { reader, ask } = await fresh('b');
+      const one = await ask('первая');
+      const two = await ask('вторая');
+      await said(ctx.admin.auth, one, 'вам', { sides: ['customer'] });
+      await said(ctx.admin.auth, two, 'и вам', { sides: ['customer'] });
+      // Written after, to another side: the cursor is per request, so it goes under the cursor too.
+      const last = await said(ctx.admin.auth, two, 'а это ведению', { sides: ['operator'] });
+      const bellNumber = await unreadCount(reader.auth);
+      expect(bellNumber).toBe(2);
+
+      expect(await readAll(reader.auth, { addressedToMe: true })).toBe(bellNumber);
+
+      expect((await chatOf(reader.auth, two)).readThroughSeq).toBe(last);
+      expect((await chatOf(reader.auth, two)).unreadOthers).toBe(false);
+      expect((await unreadList(reader.auth)).items).toEqual([]);
+      // A second press changes nothing: the count is of moved cursors, as for the list's button.
+      expect(await readAll(reader.auth, { addressedToMe: true })).toBe(0);
+    });
+
+    it('без флага — как прежде: гасится весь видимый отбор, в том числе блёклые точки', async () => {
+      const { reader, ask } = await fresh('c');
+      const counted = await ask('моя');
+      const faded = await ask('блёклая');
+      await said(ctx.admin.auth, counted, 'вам', { sides: ['customer'] });
+      await said(ctx.admin.auth, faded, 'ведению', { sides: ['operator'] });
+
+      // `{}` is what the old bell and the list's button without a filter post; `false` is the flag
+      // spelled out, and it must read the same.
+      expect(await readAll(reader.auth, { addressedToMe: false })).toBe(2);
+      expect((await chatOf(reader.auth, faded)).unreadOthers).toBe(false);
+      expect(await readAll(reader.auth, {})).toBe(0);
+    });
+
+    it('флаг сужает отбор, а не заменяет его: заявка другой площадки остаётся горящей', async () => {
+      const first = await makeObject('BRe1');
+      const second = await makeObject('BRe2');
+      const reader = await makeNewcomer('bellread-e', [first, second]);
+      const ids: string[] = [];
+      for (const objectId of [first, second]) {
+        const id = await makeRequest({
+          tag: 'колокол две площадки',
+          status: 'new',
+          objectId,
+          createdBy: reader.id,
+        });
+        await said(ctx.admin.auth, id, 'вам', { sides: ['customer'] });
+        ids.push(id);
+      }
+      expect(await unreadCount(reader.auth)).toBe(2);
+
+      // A filter and the flag together: the flag adds a condition, it does not drop the filter's.
+      expect(await readAll(reader.auth, { objectId: first, addressedToMe: true })).toBe(1);
+      expect((await chatOf(reader.auth, ids[0]!)).unreadMine).toBe(0);
+      expect((await chatOf(reader.auth, ids[1]!)).unreadMine).toBe(1);
       expect(await unreadCount(reader.auth)).toBe(1);
     });
   });

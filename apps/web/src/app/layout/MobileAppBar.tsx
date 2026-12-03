@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Badge, Dropdown, type MenuProps, Typography } from 'antd';
 import { PortalLogo, UserAvatar } from '@shared/ui';
 
@@ -9,6 +10,11 @@ interface Props {
   menu: MenuProps;
   /** Непрочитанные обновления портала (ADR 0077) — точкой на аватаре, см. ниже. */
   hasNews?: boolean;
+  /**
+   * The bell of the discussions (ADR 0255), built by the layout from the same number as the menu
+   * badge; the bar only gives it a place — between the title and the account button.
+   */
+  bell?: ReactNode;
 }
 
 /**
@@ -16,13 +22,14 @@ interface Props {
  * и открывает меню учётной записи. Навигация по разделам сюда не попадает: она внизу, под
  * большим пальцем.
  */
-export function MobileAppBar({ title, userName, menu, hasNews }: Props) {
+export function MobileAppBar({ title, userName, menu, hasNews, bell }: Props) {
   return (
     <header className="mobile-appbar">
       <PortalLogo size={24} />
       <Typography.Text strong ellipsis className="mobile-appbar__title">
         {title}
       </Typography.Text>
+      {bell}
       <Dropdown menu={menu} trigger={['click']} placement="bottomRight">
         <button type="button" className="mobile-appbar__account" aria-label="Учётная запись">
           {/* Точка продублирована на аватаре: на телефоне служебные пункты лежат внутри меню

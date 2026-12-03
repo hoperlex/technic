@@ -16,6 +16,7 @@
     "src/entities/waste-ticket/api/queries.ts › ticketAuditOperationsQuery › refetchInterval",
     "src/entities/waste-ticket/api/queries.ts › ticketRecognitionHealthQuery › refetchInterval",
     "src/features/service-chat/model/useServiceChatFeed.ts › useServiceChatFeed › setInterval",
+    "src/features/service-chat/model/useServiceChatUnreadCount.ts › useServiceChatUnreadCount › refetchInterval",
     "src/pages/garage/useReceiptRecognitionBatch.ts › useReceiptRecognitionBatch › refetchInterval",
     "src/pages/service/ServiceBulkModal.tsx › ServiceBulkModal › ask › setTimeout",
     "src/shared/lib/useVersionCheck.ts › useVersionCheck › setInterval"

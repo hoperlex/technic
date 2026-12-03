@@ -27,10 +27,12 @@ import { useAuth } from '@entities/session';
 import { UtilityMenu, useUtilityMenu } from '@widgets/utility-menu';
 import { useServiceWaitingCount } from '@features/service-waiting-badge';
 import { useServiceChatUnreadCount } from '@features/service-chat';
+import { ServiceChatBell } from '@features/service-chat-bell';
 import { readSiderCollapsed, useIsMobile, writeSiderCollapsed } from '@shared/lib';
 import { MobileAppBar } from './MobileAppBar';
 import { MobileNav, type MobileNavItem } from './MobileNav';
-import { PortalLogo, UserAvatar } from '@shared/ui';
+import { SiderBrand } from './SiderBrand';
+import { UserAvatar } from '@shared/ui';
 
 const { Sider, Content } = Layout;
 const SIDER_WIDTH = 230;
@@ -87,6 +89,15 @@ export function AppLayout() {
 
   const waitingServiceCount = useServiceWaitingCount();
   const unreadChatCount = useServiceChatUnreadCount();
+  /*
+   * The bell shows the same number as the blue menu badge and is asked of the same people: the
+   * counter is not requested without `serviceRequests.read`, and a bell standing over a count that
+   * is never asked would be a dead control. It is built once and placed by the layout below —
+   * sider on the desktop, top bar on the phone.
+   */
+  const chatBell = can('serviceRequests.read') ? (
+    <ServiceChatBell count={unreadChatCount} placement={isMobile ? 'appbar' : 'sider'} />
+  ) : null;
   /*
    * The badge leads into the «Требуют решения» queue, not into the section at large. On the desktop
    * the link carries `waitingOnMe=true`, which `useServiceQueue` reads once on arrival: it switches
@@ -250,6 +261,7 @@ export function AppLayout() {
           userName={user ? formatShortName(user) : undefined}
           menu={userMenu}
           hasNews={utility.hasNews}
+          bell={chatBell}
         />
         <main className="mobile-content">
           <Outlet />
@@ -272,31 +284,7 @@ export function AppLayout() {
         style={{ borderInlineEnd: '1px solid rgba(0,0,0,0.06)' }}
       >
         <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-          <div
-            style={{
-              height: 56,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 10,
-              padding: collapsed ? 0 : '0 16px',
-              justifyContent: collapsed ? 'center' : 'flex-start',
-            }}
-          >
-            <PortalLogo size={28} />
-            {!collapsed && (
-              <span
-                style={{
-                  fontWeight: 600,
-                  fontSize: 18,
-                  letterSpacing: 1,
-                  lineHeight: 1.05,
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                АВТО
-              </span>
-            )}
-          </div>
+          <SiderBrand collapsed={collapsed} bell={chatBell} />
           <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
             {collapsed ? (
               <div className="sider-mini-nav">

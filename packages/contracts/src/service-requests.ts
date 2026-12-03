@@ -2800,6 +2800,21 @@ export const serviceRequestListQuerySchema = baseListQuery(SERVICE_REQUEST_SORT_
   });
 
 /**
+ * Body of `POST /service-requests/messages/read-all`: the list's filter set plus, for the bell
+ * only, `addressedToMe` (ADR 0255).
+ *
+ * The flag narrows the cleared requests to the ones the unread counter counts — those with an
+ * unread message addressed to the reader — instead of everything the filter shows. It is a field of
+ * this body and deliberately NOT of `serviceRequestListQuerySchema`: the list's filter set is what
+ * saved filters remember (ADR 0139), and a remembered «only what is addressed to me» would silently
+ * thin a list nobody asked to thin. An old body (`{}` or a plain filter set) parses exactly as
+ * before, so bundles of client contract 8 keep working.
+ */
+export const serviceRequestMarkAllReadSchema = serviceRequestListQuerySchema.safeExtend({
+  addressedToMe: z.boolean().optional(),
+});
+
+/**
  * Срочность: флаг и объяснение неразрывны (то же CHECK держит и БД). Чекбокс без причины через
  * месяц стоит у всех заявок — отбирать им становится нечего, а очередь, отсортированная по
  * признаку, который есть у каждого, ничем не отличается от несортированной.
@@ -6578,6 +6593,43 @@ export interface ServiceChatPageDto {
   hasMore: boolean;
   lastSeq: number;
   readThroughSeq: number;
+}
+
+/**
+ * How many rows the bell's dropdown shows at most. A cap, not a page: the bell answers «where did
+ * they write to me» at a glance, and a person with more than this many open conversations clears
+ * them through the list, where the full filter and the «Отметить все прочитанными» button live. The
+ * number on the bell (`GET /unread-count`) stays the true count of requests, so the dropdown can
+ * say that it shows only the latest ones.
+ */
+export const SERVICE_CHAT_UNREAD_LIST_LIMIT = 20;
+
+/**
+ * One request of the bell's dropdown: a request that carries unread messages addressed to ME (the
+ * same rule as the menu badge — the list and the number are two views of one SQL predicate on the
+ * server, never two rules).
+ */
+export interface ServiceChatUnreadItemDto {
+  requestId: string;
+  /** «СО-14» — the number the list, the card and the letters show. */
+  displayNumber: string;
+  /**
+   * The unit's name as the request holds it, or the start of the description when the request has
+   * no unit. Short on purpose: the row is one line of a dropdown; the card says the rest.
+   */
+  subject: string;
+  /** When the latest of the unread messages addressed to the reader was written. */
+  lastMessageAt: string;
+  /** How many messages addressed to the reader are unread in this request. */
+  unread: number;
+}
+
+/**
+ * Answer of `GET /service-requests/unread-list`: the latest requests with unread messages addressed
+ * to the reader, newest conversation first, at most `SERVICE_CHAT_UNREAD_LIST_LIMIT`.
+ */
+export interface ServiceChatUnreadListDto {
+  items: ServiceChatUnreadItemDto[];
 }
 
 /**

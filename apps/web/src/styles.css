@@ -371,6 +371,86 @@ body,
   background: transparent;
 }
 
+/* The bell of the discussions (ADR 0255): in the sider's logo row and in the phone's top bar. */
+.chat-bell {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.chat-bell:hover {
+  background: var(--fill-tertiary);
+}
+.chat-bell:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+/* A finger, not a pointer: the same 44 px target as the account button beside it. */
+.chat-bell--touch {
+  width: 44px;
+  height: 44px;
+}
+.chat-bell__icon {
+  font-size: 18px;
+}
+.chat-bell__panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-xs);
+  /* 340 px at most. On the phone the popup hangs from the bell, which stands left of the account
+     button, so its right edge is not the screen's: 108 px less than the screen (the popup's own
+     padding included) keeps the left edge on the screen at 360–430 px widths. */
+  width: min(340px, calc(100vw - 108px));
+}
+.chat-bell__rows {
+  display: flex;
+  flex-direction: column;
+  max-height: 50dvh;
+  overflow-y: auto;
+}
+.chat-bell__row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: var(--gap-xs);
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+.chat-bell__row:hover {
+  background: var(--fill-tertiary);
+}
+.chat-bell__row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-bell__row-meta {
+  font-size: 12px;
+}
+.chat-bell__state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-xs);
+  padding: var(--gap-sm) 0;
+}
+.chat-bell__more {
+  font-size: 12px;
+}
+
 /* Utility items (support, portal news) in their own strip above the account block. */
 .sider-utility {
   border-top: 1px solid var(--line-split);

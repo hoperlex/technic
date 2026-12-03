@@ -1172,6 +1172,10 @@ export const ACCESS_MANIFEST = {
     kind: 'permissions',
     allOf: ['serviceRequests.read'],
   },
+  'GET /api/v1/service-requests/unread-list': {
+    kind: 'permissions',
+    allOf: ['serviceRequests.read'],
+  },
   /*
    * Заморозка и возврат: право спрашивает **обработчик** предикатом контрактов `canHoldService`
    * («есть `hold` **или** есть `status`»), а не страж. Дизъюнкции в манифесте нет и заводить её

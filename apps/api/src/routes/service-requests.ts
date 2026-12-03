@@ -100,6 +100,7 @@ import {
   serviceRequestBulkKeyParams,
   serviceRequestBulkSchema,
   serviceRequestListQuerySchema,
+  serviceRequestMarkAllReadSchema,
   serviceConsumablesHiddenFrom,
   serviceConsumablesHiddenFromContractors,
   serviceRequestConsumablesAreOurs,
@@ -306,6 +307,7 @@ import {
   chatAttachmentReaderFor,
   chatSummaryByRequest,
   chatUnreadCount,
+  chatUnreadList,
   executorIdsOf,
   markAllChatRead,
   markChatRead,
@@ -4104,6 +4106,23 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
   });
 
   /**
+   * The rows behind the bell (ADR 0255): the latest requests that carry unread messages addressed
+   * to ME, at most twenty. The number on the bell is `/unread-count`; this is what the dropdown
+   * shows when it is opened, and it is asked only then.
+   *
+   * Same scope (`visibility`) and same predicate as the counter — the two answers are one rule
+   * read twice, and a second rule here would let the bell say «3» above a list of two. Its manifest
+   * row repeats the counter's: asking is open to anyone the module is open to, and the answer is
+   * the reader's own.
+   *
+   * The path is static and stands **before** `/:id`: the parameter would intercept it first.
+   */
+  r.get('/unread-list', auth, async (req) => {
+    const p = requirePrincipal(req);
+    return chatUnreadList(p, visibility(p));
+  });
+
+  /**
    * «Отметить все прочитанными» по заявкам ТЕКУЩЕГО ОТБОРА.
    *
    * Ручка заведена под редкий, но неустранимый случай (§3.4): человеку сегодня выдали набор
@@ -4114,15 +4133,24 @@ export default async function serviceRequestsRoutes(app: FastifyInstance): Promi
    * гасить ровно то, что человек видит. `POST`, а не `PATCH`: тело — это фильтр, а не изменяемая
    * запись, и адреса записи у этой ручки нет вовсе.
    *
+   * `addressedToMe` (ADR 0255) is read by this route alone and is not a list filter: the bell
+   * sends it to clear what its number counts — requests with an unread message addressed to the
+   * reader — and the saved filters of ADR 0139 never learn it. Old bodies, with or without a filter
+   * set, clear the whole filtered scope exactly as before.
+   *
    * Путь статический и стоит **до** `/:id` — иначе параметр прочитал бы `messages` как
    * идентификатор заявки.
    */
   r.post(
     '/messages/read-all',
-    { ...auth, schema: { body: serviceRequestListQuerySchema } },
+    { ...auth, schema: { body: serviceRequestMarkAllReadSchema } },
     async (req) => {
       const p = requirePrincipal(req);
-      return { count: await markAllChatRead(p, listWhere(p, req.body)) };
+      return {
+        count: await markAllChatRead(p, listWhere(p, req.body), {
+          addressedToMe: req.body.addressedToMe === true,
+        }),
+      };
     },
   );
 

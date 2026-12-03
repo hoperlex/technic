@@ -915,7 +915,9 @@ describe('бейджи раздела: «ждут меня» и «мне нап�
     renderMenu(OPERATOR);
 
     expect(await screen.findByText('3')).toBeDefined();
-    expect(await screen.findByText('2')).toBeDefined();
+    // The blue number is found by its title: the bell shows the same figure beside the logo
+    // (`service-chat-bell.test.tsx`), so the bare text «2» now stands twice on the screen.
+    expect(await screen.findByTitle('Непрочитанных обсуждений: 2')).toBeDefined();
     // Сумма не отвечает ни на один из двух вопросов — «где меня ждут» и «где мне написали», — и
     // вела бы в очередь, отобранную не тем фильтром.
     expect(screen.queryByText('5')).toBeNull();

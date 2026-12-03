@@ -11,7 +11,11 @@
 export { serviceRequestsApi } from './api/serviceRequestsApi';
 export { serviceExecutorKeys, serviceRequestKeys } from './api/keys';
 export { serviceExecutorCandidatesQuery } from './api/queries';
-export { serviceWaitingCountQuery, serviceChatUnreadCountQuery } from './api/queries';
+export {
+  serviceWaitingCountQuery,
+  serviceChatUnreadCountQuery,
+  serviceChatUnreadListQuery,
+} from './api/queries';
 export {
   serviceStatusLine,
   type ServiceStatusLine,

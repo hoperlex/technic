@@ -4,9 +4,11 @@ import {
   chatMailTargets,
   audienceMatches,
   canWriteChat,
+  formatServiceRequestNumber,
   participantSidesOf,
   SERVICE_CHAT_MAX_FILES,
   SERVICE_CHAT_SIDES,
+  SERVICE_CHAT_UNREAD_LIST_LIMIT,
   serviceChatSideLabels,
   serviceConsumablesHiddenFrom,
   serviceConsumablesHiddenFromContractors,
@@ -23,6 +25,7 @@ import {
   type ServiceChatPageDto,
   type ServiceChatPageQuery,
   type ServiceChatSide,
+  type ServiceChatUnreadListDto,
   type ServiceRequestChatSummaryDto,
   type ServiceRequestKind,
   type ServiceRequestStatus,
@@ -52,6 +55,7 @@ import { attachedFileView } from './file-view';
 import { assertFilesAttachable } from './request-files';
 import type { Principal } from '../auth/principal';
 import { err } from '../lib/errors';
+import { isoOf } from '../lib/raw-sql';
 import { inServiceRequestCustomerScope, serviceRequestCustomerScopeWhere } from '../lib/access';
 
 /**
@@ -252,6 +256,28 @@ function unreadSql(p: Principal): SQL {
     AND m.created_at >= (SELECT u.created_at FROM ${users} u WHERE u.id = ${p.id})`;
 }
 
+/**
+ * «This request carries an unread message addressed to me» as a condition on a request row — the
+ * bell's set (ADR 0255), the one `chatUnreadCount` counts, for statements that start from requests
+ * and filter them (the bell's «Прочитать всё»).
+ *
+ * Composed from `addressedToMeSql` and `unreadSql`, never re-spelled: those two are the only
+ * statement of «addressed to me» and «unread for me». The cursor join sits inside the `EXISTS` here
+ * because the caller has no `rd` of its own; the counter keeps its join outside, which is the same
+ * rule with another place for the join. A deleted request is out, as in the counter, whatever
+ * `archive` the caller's filter carries — there is nobody to answer on it.
+ */
+function hasUnreadAddressedToMeSql(p: Principal): SQL {
+  return sql`(${serviceRequests.deletedAt} IS NULL AND EXISTS (
+    SELECT 1 FROM ${serviceRequestMessages} m
+      LEFT JOIN ${serviceRequestMessageReads} rd
+        ON rd.request_id = m.request_id AND rd.user_id = ${p.id}
+     WHERE m.request_id = ${serviceRequests.id}
+       AND (${unreadSql(p)})
+       AND ${addressedToMeSql(p)}
+  ))`;
+}
+
 // ── Сводка для карточки и строки списка ──
 
 /** Заявка страницы вместе с её поимёнными исполнителями: из них считаются факты разговора. */
@@ -414,6 +440,70 @@ export async function chatUnreadCount(p: Principal, scope: SQL | undefined): Pro
        )
   `);
   return Number(rows.rows[0]?.c ?? 0);
+}
+
+interface UnreadListRow extends Record<string, unknown> {
+  request_id: string;
+  num: number;
+  subject: string;
+  last_at: unknown;
+  unread: number;
+}
+
+/**
+ * The requests behind the bell: the same set the number counts (`chatUnreadCount`), as rows — newest
+ * conversation first, at most `SERVICE_CHAT_UNREAD_LIST_LIMIT` (ADR 0255).
+ *
+ * THE PREDICATE IS NOT REWRITTEN, IT IS REUSED: `addressedToMeSql` and `unreadSql` are the only
+ * statement of «addressed to me» and «unread for me». A list that spelled its own condition would
+ * disagree with the badge on the first change of the sides model, and the person would click a
+ * bell showing «3» into a dropdown of two rows — or of none.
+ *
+ * The scope is the list's `visibility` for the same reason as in the counter: a row the list does not
+ * show leads into an empty card. Archived requests are out — there is nobody to answer on a deleted
+ * one.
+ *
+ * `count(*)` here counts MESSAGES per request (the figure on the row), while the counter above counts
+ * REQUESTS: «3 requests, 7 new messages» is two true answers to two questions, and each stays on its
+ * own screen. The `LIMIT` is applied after the grouping and the sort, so it saves no work: the
+ * measured plan is one pass over the messages and their addressees of every visible request, with
+ * hash joins and no early exit, then the grouping and the sort (ADR 0255 holds the numbers).
+ */
+export async function chatUnreadList(
+  p: Principal,
+  scope: SQL | undefined,
+): Promise<ServiceChatUnreadListDto> {
+  const mine = addressedToMeSql(p);
+  const unread = unreadSql(p);
+  const rows = await db.execute<UnreadListRow>(sql`
+    SELECT ${serviceRequests.id} AS request_id,
+           ${serviceRequests.num} AS num,
+           COALESCE(NULLIF(btrim(${serviceRequests.equipmentName}), ''),
+                    left(${serviceRequests.description}, 80)) AS subject,
+           max(m.created_at) AS last_at,
+           count(*)::int AS unread
+      FROM ${serviceRequests}
+      JOIN ${serviceRequestMessages} m ON m.request_id = ${serviceRequests.id}
+      LEFT JOIN ${serviceRequestMessageReads} rd
+        ON rd.request_id = ${serviceRequests.id} AND rd.user_id = ${p.id}
+     WHERE ${serviceRequests.deletedAt} IS NULL
+       ${scope ? sql`AND ${scope}` : sql``}
+       AND (${unread})
+       AND ${mine}
+     GROUP BY ${serviceRequests.id}
+     ORDER BY max(m.created_at) DESC, ${serviceRequests.num} DESC
+     LIMIT ${SERVICE_CHAT_UNREAD_LIST_LIMIT}
+  `);
+  return {
+    items: rows.rows.map((row) => ({
+      requestId: row.request_id,
+      displayNumber: formatServiceRequestNumber(Number(row.num)),
+      subject: row.subject,
+      // `db.execute` hands a timestamptz over as the driver gave it, a string; `isoOf` takes both.
+      lastMessageAt: isoOf(row.last_at) ?? new Date(0).toISOString(),
+      unread: Number(row.unread),
+    })),
+  };
 }
 
 // ── Лента ──
@@ -1102,6 +1192,13 @@ export async function markChatRead(
  *
  * Одним запросом: курсор ставится на `max(seq)` каждой заявки отбора.
  *
+ * `addressedToMe` is the bell's «Прочитать всё» (ADR 0255): the cleared set shrinks from the whole
+ * visible scope to the requests that carry an unread message addressed to the reader — what the
+ * bell's number counts. Without it a person under a bell that said «3» would also lose the faded
+ * dots and every untouched request of a module-wide account; the button must clear what the person
+ * sees (§3.4), and the bell shows only the counted ones. The cursor is per request, so a counted
+ * request is cleared whole, messages to other sides included.
+ *
  * ПРЕДИКАТ У `DO UPDATE` — ЭТО И ЕСТЬ ОТВЕТ РУЧКИ. Возвращается число ДВИНУВШИХСЯ курсоров, и портал
  * показывает его словами «Отмечено прочитанными заявок: N», отличая нулём «непрочитанного не было»
  * от «ручка не сработала». Но `ON CONFLICT … DO UPDATE` без предиката обновляет КАЖДУЮ совпавшую
@@ -1115,7 +1212,14 @@ export async function markChatRead(
  * одного правила было бы две записи — предикат решал бы, обновлять ли строку, а `GREATEST` решал бы
  * то же самое ещё раз при присваивании, — и правка одной из них разошлась бы с другой молча.
  */
-export async function markAllChatRead(p: Principal, scope: SQL | undefined): Promise<number> {
+export async function markAllChatRead(
+  p: Principal,
+  scope: SQL | undefined,
+  options: { addressedToMe?: boolean } = {},
+): Promise<number> {
+  // The bell's variant (ADR 0255): clear exactly the requests the unread counter counts, not the
+  // whole visible scope. Built from the counter's own helpers, so the two cannot drift apart.
+  const where = options.addressedToMe ? and(scope, hasUnreadAddressedToMeSql(p)) : scope;
   const result = await db.execute(sql`
     INSERT INTO ${serviceRequestMessageReads} (request_id, user_id, read_through_seq, read_at)
     SELECT m.request_id, ${p.id}::uuid, max(m.seq), now()
@@ -1132,7 +1236,7 @@ export async function markAllChatRead(p: Principal, scope: SQL | undefined): Pro
         -- почему кнопка её не берёт. Сегодня таких заявок нет, и отбор от замены не меняется.
         LEFT JOIN ${officeEquipment}
            ON ${officeEquipment.id} = ${serviceRequests.officeEquipmentId}
-        ${scope ? sql`WHERE ${scope}` : sql``}
+        ${where ? sql`WHERE ${where}` : sql``}
      )
      GROUP BY m.request_id
     ON CONFLICT (request_id, user_id) DO UPDATE

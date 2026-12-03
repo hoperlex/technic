@@ -15,6 +15,7 @@ import type {
   SendServiceChatMessageInput,
   ServiceChatMessageDto,
   ServiceChatPageDto,
+  ServiceChatUnreadListDto,
   ServiceStatusChangeInput,
   ServiceWarrantyRowDto,
   SetServiceConsumablesIssuedInput,
@@ -157,6 +158,11 @@ export const serviceRequestsApi = {
    * Отдельно от «ждут меня» (`waitingCount`): вопросы разные, и сумма не отвечает ни на один.
    */
   chatUnreadCount: () => apiFetch<{ count: number }>(`${PATH}/unread-count`),
+  /**
+   * Строки под колокольчиком (ADR 0255): заявки с непрочитанным, адресованным мне. Спрашивается
+   * только при открытии выпадающего списка — число на самом колокольчике приходит ручкой выше.
+   */
+  chatUnreadList: () => apiFetch<ServiceChatUnreadListDto>(`${PATH}/unread-list`),
 
   /**
    * Исполнители заявки одним действием (Н5, Н6): список своих сотрудников **и**
