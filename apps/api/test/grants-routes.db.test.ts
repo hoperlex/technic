@@ -697,15 +697,18 @@ describe.skipIf(!DB_URL)('каталог назначаемых полномоч
   });
 
   /**
-   * Пересчёт по итогу, барьер «модуль закрывается чтением». Состав `[vehicleRequests.status]`
-   * безупречен сам по себе — механику модуль заказа ТС матрицей осей не запрещён, — а вот у
-   * держателя после правки остаётся действие в модуле, которого он не видит: `vehicleRequests.read`
+   * Пересчёт по итогу, барьер «модуль закрывается чтением». Состав `[wasteRequests.ticketReview]`
+   * безупречен сам по себе — механику модуль вывоза матрицей осей не запрещён, — а вот у
+   * держателя после правки остаётся действие в модуле, которого он не видит: `wasteRequests.read`
    * ему не даёт ни роль, ни другой набор. Проверить это на составе набора нельзя вовсе.
+   *
+   * Пример не из заказов ТС: механик читает `vehicleRequests.read` ролью с книгой показаний
+   * (ADR 0241), и действие над заказами перестало быть «действием без чтения» для него.
    */
   it('правка, оставляющая держателя с действием без чтения, отклоняется по итогу', async () => {
     const holder = await newHolder();
     const grant = await createGrant({
-      permissions: ['vehicleRequests.read', 'vehicleRequests.status'],
+      permissions: ['wasteRequests.read', 'wasteRequests.ticketReview'],
       roles: ['mechanic'],
     });
     await assign(grant.id, holder.id);
@@ -713,7 +716,7 @@ describe.skipIf(!DB_URL)('каталог назначаемых полномоч
 
     const res = await applyGrantPatch(ctx.admin, grant.id, {
       expectedVersion: grant.version,
-      permissions: ['vehicleRequests.status'],
+      permissions: ['wasteRequests.ticketReview'],
     });
     expect(res.statusCode, res.body).toBe(400);
     // Барьеров набора здесь нет: виноват не состав, а итог у держателя — и отказ называет его.
@@ -722,15 +725,15 @@ describe.skipIf(!DB_URL)('каталог назначаемых полномоч
     expect(holders).toHaveLength(1);
     expect(holders[0]).toMatchObject({ userId: holder.id });
     expect(holders[0]!.violations.map((v) => v.code)).toEqual(['requirement_missing']);
-    expect(holders[0]!.violations[0]!.requires).toBe('vehicleRequests.read');
+    expect(holders[0]!.violations[0]!.requires).toBe('wasteRequests.read');
 
     // Правка откатилась целиком: версия, состав и токены держателя те же.
     expect(await grantRow(grant.id)).toMatchObject({ version: grant.version });
     expect(await authVersionOf(holder.id)).toBe(before);
     const card = await getGrant(ctx.admin, grant.id);
     expect(card.json<GrantCardDto>().permissions).toEqual([
-      'vehicleRequests.read',
-      'vehicleRequests.status',
+      'wasteRequests.read',
+      'wasteRequests.ticketReview',
     ]);
   });
 

@@ -199,8 +199,13 @@ async function newAccount(role: Role, suffix: string): Promise<Account> {
  *
  * Роль `mechanic` по умолчанию: своей оси области у неё нет, поэтому матрица «ось × модуль» не
  * запрещает ей ни одного модуля — барьеры итога проверяются без помех от барьеров набора. И она
- * держит `garage.read` своей ролью, а `vehicleReadings.*` — нет: на этой разнице проверяется, что
+ * держит `garage.read` своей ролью, а `wasteRequests.*` — нет: на этой разнице проверяется, что
  * дельта считается по итогу, а не по составу набора.
+ *
+ * Почему вывоз, а не показания и заказы ТС: механик получил `vehicleReadings.read` и
+ * `vehicleRequests.read` ролью вместе с книгой показаний (ADR 0241), и пример «право, которого у
+ * держателя нет» на них перестал быть примером. Вывоз механику роль не даёт, а набор с его правами
+ * выдаётся ему без помех матрицы осей.
  */
 function newHolder(role: Role = 'mechanic'): Promise<{ id: string; email: string }> {
   return newUser(role, 'holder');
@@ -487,7 +492,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
   /**
    * **Главное утверждение предпросмотра: дельта — это `effectiveDelta`, а не состав набора.**
    *
-   * Набор даёт `garage.read` и `vehicleReadings.read`, но `garage.read` механику и так приходит от
+   * Набор даёт `garage.read` и `wasteRequests.read`, но `garage.read` механику и так приходит от
    * роли. В предпросмотре обязано появиться одно право — то, которое **реально** появится. Разница
    * составов показала бы два, то есть соврала бы про последствия ровно в ту сторону, в которую
    * администратору важнее всего не ошибиться: «набор что-то добавляет» вместо «набор добавляет вот
@@ -499,7 +504,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
   it('предпросмотр считает дельту по итогу, а не по составу набора, и отдаёт отпечаток', async () => {
     const holder = await newHolder();
     const grant = await createGrant({
-      permissions: ['garage.read', 'vehicleReadings.read'],
+      permissions: ['garage.read', 'wasteRequests.read'],
       roles: ['mechanic'],
     });
 
@@ -523,7 +528,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
       removed: [],
     });
     // Одно право, а не два: `garage.read` механику даёт роль.
-    expect(before.users[0]!.added).toEqual(['vehicleReadings.read']);
+    expect(before.users[0]!.added).toEqual(['wasteRequests.read']);
 
     await assignOk(holder.id, grant.id);
 
@@ -531,7 +536,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
     expect(after.operation).toBe('revoke');
     expect(after.users[0]!.added).toEqual([]);
     // И обратно: `garage.read` остаётся при отзыве, потому что его даёт роль.
-    expect(after.users[0]!.removed).toEqual(['vehicleReadings.read']);
+    expect(after.users[0]!.removed).toEqual(['wasteRequests.read']);
     // Отпечаток другой: у учётки появилось назначение, да и вид операции входит в него слагаемым.
     expect(after.expectedImpactHash).not.toBe(before.expectedImpactHash);
   });
@@ -543,7 +548,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
   it('предпросмотр показывает нарушение в теле, а не отказом', async () => {
     const holder = await newHolder();
     const grant = await createGrant({
-      permissions: ['vehicleRequests.status'],
+      permissions: ['wasteRequests.ticketReview'],
       roles: ['mechanic'],
     });
 
@@ -560,7 +565,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
   it('выдача создаёт назначение с верным автором и происхождением, гасит токены и пишет журнал', async () => {
     const holder = await newHolder();
     const grant = await createGrant({
-      permissions: ['vehicleReadings.read', 'vehicleReadings.write'],
+      permissions: ['wasteRequests.read', 'wasteRequests.status'],
       roles: ['mechanic'],
     });
     const versionBefore = await authVersionOf(holder.id);
@@ -569,7 +574,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
     // не первого попавшегося администратора.
     const result = await assignOk(holder.id, grant.id, ctx.otherAdmin);
     expect(result).toMatchObject({ userId: holder.id, grantId: grant.id, changed: true });
-    expect(result.delta.added).toEqual(['vehicleReadings.read', 'vehicleReadings.write']);
+    expect(result.delta.added).toEqual(['wasteRequests.read', 'wasteRequests.status']);
     expect(result.delta.removed).toEqual([]);
 
     const rows = await assignmentsOf(holder.id);
@@ -611,7 +616,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
       assignmentId: result.assignmentId,
       origin: 'manual',
       role: 'mechanic',
-      permissionsAdded: ['vehicleReadings.read', 'vehicleReadings.write'],
+      permissionsAdded: ['wasteRequests.read', 'wasteRequests.status'],
       permissionsRemoved: [],
     });
   });
@@ -624,7 +629,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
    */
   it('повторная выдача не двоит назначение и ничего не меняет', async () => {
     const holder = await newHolder();
-    const grant = await createGrant({ permissions: ['vehicleReadings.read'], roles: ['mechanic'] });
+    const grant = await createGrant({ permissions: ['wasteRequests.read'], roles: ['mechanic'] });
 
     const first = await assignOk(holder.id, grant.id, ctx.admin);
     const versionAfterFirst = await authVersionOf(holder.id);
@@ -653,7 +658,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
 
   it('отзыв удаляет строку назначения, гасит токены и пишет журнал', async () => {
     const holder = await newHolder();
-    const grant = await createGrant({ permissions: ['vehicleReadings.read'], roles: ['mechanic'] });
+    const grant = await createGrant({ permissions: ['wasteRequests.read'], roles: ['mechanic'] });
     const assigned = await assignOk(holder.id, grant.id);
     const versionAfterAssign = await authVersionOf(holder.id);
 
@@ -666,7 +671,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
       grantId: grant.id,
       changed: true,
     });
-    expect(body.delta.removed).toEqual(['vehicleReadings.read']);
+    expect(body.delta.removed).toEqual(['wasteRequests.read']);
     expect(body.delta.added).toEqual([]);
 
     // Строка **удалена**, а не помечена снятой: только так откат перевода ролей отличает «моё
@@ -684,7 +689,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
       grantCode: grant.code,
       assignmentId: assigned.assignmentId,
       origin: 'manual',
-      permissionsRemoved: ['vehicleReadings.read'],
+      permissionsRemoved: ['wasteRequests.read'],
     });
 
     // Повторная выдача даёт **новый** идентификатор: прежний не переиспользуется никогда.
@@ -694,7 +699,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
 
   it('отзыв невыданного набора — 404, и он ничего не пишет', async () => {
     const holder = await newHolder();
-    const grant = await createGrant({ permissions: ['vehicleReadings.read'], roles: ['mechanic'] });
+    const grant = await createGrant({ permissions: ['wasteRequests.read'], roles: ['mechanic'] });
     const versionBefore = await authVersionOf(holder.id);
 
     const res = await revoke(holder.id, grant.id);
@@ -718,7 +723,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
    */
   it('сбой записи журнала откатывает выдачу целиком', async () => {
     const holder = await newHolder();
-    const grant = await createGrant({ permissions: ['vehicleReadings.read'], roles: ['mechanic'] });
+    const grant = await createGrant({ permissions: ['wasteRequests.read'], roles: ['mechanic'] });
     const versionBefore = await authVersionOf(holder.id);
 
     await withBrokenAudit(holder.id, async () => {
@@ -738,7 +743,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
   /** То же у отзыва: строка назначения удаляется насовсем, и потерять событие о ней нельзя. */
   it('сбой записи журнала откатывает отзыв', async () => {
     const holder = await newHolder();
-    const grant = await createGrant({ permissions: ['vehicleReadings.read'], roles: ['mechanic'] });
+    const grant = await createGrant({ permissions: ['wasteRequests.read'], roles: ['mechanic'] });
     const assigned = await assignOk(holder.id, grant.id);
     const versionAfterAssign = await authVersionOf(holder.id);
 
@@ -818,14 +823,17 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
 
   /**
    * Барьер 4 — «модуль закрывается чтением» (ADR 0021, §13.1). Состав из одного
-   * `vehicleRequests.status` безупречен сам по себе, и конструктор его сохраняет: держателей у нового
-   * набора нет, проверять итог не по кому. А выданный механику он открывает прямой вызов смены
-   * статуса в модуле, которого механик не видит вовсе.
+   * `wasteRequests.ticketReview` безупречен сам по себе, и конструктор его сохраняет: держателей у
+   * нового набора нет, проверять итог не по кому. А выданный механику он открывает разбор талонов в
+   * модуле, которого механик не видит вовсе.
+   *
+   * Пример не из заказов ТС: с книгой показаний (ADR 0241) механик читает `vehicleRequests.read`
+   * ролью, и действие над заказами перестало быть «действием без чтения» для него.
    */
   it('выдача, оставляющая учётку с действием без чтения, отклоняется по итогу', async () => {
     const holder = await newHolder();
     const grant = await createGrant({
-      permissions: ['vehicleRequests.status'],
+      permissions: ['wasteRequests.ticketReview'],
       roles: ['mechanic'],
     });
     const versionBefore = await authVersionOf(holder.id);
@@ -836,7 +844,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
     expect(holders).toHaveLength(1);
     expect(holders[0]).toMatchObject({ userId: holder.id });
     expect(holders[0]!.violations.map((v) => v.code)).toEqual(['requirement_missing']);
-    expect(holders[0]!.violations[0]!.requires).toBe('vehicleRequests.read');
+    expect(holders[0]!.violations[0]!.requires).toBe('wasteRequests.read');
     expect(await assignmentsOf(holder.id)).toEqual([]);
     expect(await authVersionOf(holder.id)).toBe(versionBefore);
   });
@@ -922,7 +930,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
       roles: ['mechanic'],
     });
     const other = await createGrant({
-      permissions: ['vehicleReadings.read'],
+      permissions: ['wasteRequests.read'],
       roles: ['mechanic'],
     });
 
@@ -964,7 +972,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
   it('смена роли держателя обесценивает показанный отпечаток', async () => {
     const holder = await newHolder();
     const grant = await createGrant({
-      permissions: ['vehicleReadings.read'],
+      permissions: ['wasteRequests.read'],
       roles: ['mechanic', 'dispatcher'],
     });
     const shown = await preview(holder.id, 'assign', grant.id);
@@ -988,7 +996,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
 
   it('отзыв с устаревшим отпечатком не удаляет строку', async () => {
     const holder = await newHolder();
-    const grant = await createGrant({ permissions: ['vehicleReadings.read'], roles: ['mechanic'] });
+    const grant = await createGrant({ permissions: ['wasteRequests.read'], roles: ['mechanic'] });
     const other = await createGrant({ permissions: ['garage.read'], roles: ['mechanic'] });
     const assigned = await assignOk(holder.id, grant.id);
 
@@ -1007,7 +1015,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
   /** Мусор в поле отпечатка — 400 от схемы, а не 409: «так отпечатки не выглядят», а не «устарело». */
   it('отпечаток негодного вида отвергается схемой, чужой — конфликтом', async () => {
     const holder = await newHolder();
-    const grant = await createGrant({ permissions: ['vehicleReadings.read'], roles: ['mechanic'] });
+    const grant = await createGrant({ permissions: ['wasteRequests.read'], roles: ['mechanic'] });
 
     const malformed = await postAssignment(ctx.admin, holder.id, {
       grantId: grant.id,
