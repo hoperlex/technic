@@ -101,6 +101,11 @@ describe('предусловие «Заморозки»: пол версии к�
   /**
    * One below the requirement, not far below it: with the requirement at 8 a floor of 2 would no
    * longer touch the boundary that matters ("not below", not "equal").
+   *
+   * It is the first case of the file, so it pays for the cold import of the whole application
+   * module graph: a few seconds when the host is quiet and over the 5 s default when it is loaded,
+   * which timed it out without any change in the rule it asserts. The explicit timeout is for that
+   * import only; the refusal itself is synchronous.
    */
   it('в production пол на единицу ниже требуемого валит старт и называет команду, а не условие', async () => {
     const error = await loadConfig({
@@ -115,7 +120,7 @@ describe('предусловие «Заморозки»: пол версии к�
     // The whole command with its number: "raise the floor" without it sends the person to read the plan.
     expect(error?.message).toMatch(new RegExp(`deploy-auto --client-floor=${REQUIRED_FLOOR}\\b`));
     expect(error?.message).toMatch(new RegExp(`MIN_CLIENT_CONTRACT >= ${REQUIRED_FLOOR}\\b`));
-  });
+  }, 30_000);
 
   /**
    * The default is the likeliest way to roll a release out too early: nobody touched the floor,
