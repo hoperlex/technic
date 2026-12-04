@@ -15,14 +15,14 @@ import {
   mechRequestsApi,
 } from '@entities/mech-request';
 import { useAuth } from '@entities/session';
-import { DataTable, PageTableLayout, SummaryBar, sortOptionsFrom } from '@shared/ui';
+import { DataTable, FilterBar, PageTableLayout, SummaryBar, sortOptionsFrom } from '@shared/ui';
 import { useListParams, useOpenedRecord } from '@shared/lib';
 import { listQueryOptions } from '@shared/api';
 import { TabsExtra, useActiveTabKey } from '@shared/ui';
+import { MechNumberSearch } from './MechNumberSearch';
 import { mechHistoryCard, mechHistoryColumns } from './mechHistoryGrid';
 import {
   MECH_HISTORY_FILTER_FIELDS,
-  MechFilterBar,
   mechHistoryFilterQuery,
   useMechRequestFilters,
   type MechListFilters,
@@ -186,9 +186,9 @@ export function HistoryTab() {
   return (
     <PageTableLayout
       filters={
-        <MechFilterBar
+        <FilterBar
           filters={filters}
-          num={{ text: numInput, onChange: applyNum }}
+          search={<MechNumberSearch text={numInput} onChange={applyNum} />}
           reset={{ active: filtersActive, onClick: resetFilters }}
           extra={
             <Button
