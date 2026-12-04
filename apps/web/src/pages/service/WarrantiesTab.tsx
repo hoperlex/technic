@@ -10,11 +10,16 @@ import {
 import { objectRecordsQuery } from '@entities/object';
 import { departmentOptionsQuery } from '@entities/department';
 import { useAuth } from '@entities/session';
-import { DataTable, PageTableLayout, sortOptionsFrom, type FilterDefinition } from '@shared/ui';
+import {
+  DataTable,
+  FilterBar,
+  PageTableLayout,
+  sortOptionsFrom,
+  type FilterDefinition,
+} from '@shared/ui';
 import { useListParams, usePruneMissingFilters } from '@shared/lib';
 import { listQueryOptions } from '@shared/api';
 import { OPEN_PARAM } from '@shared/lib';
-import { ServiceFilterBar } from './ServiceFilterBar';
 import { warrantyCard, warrantyColumns } from './warrantyGrid';
 import { ServiceRequestForm, type WarrantyClaimPreset } from './ServiceRequestForm';
 
@@ -81,7 +86,7 @@ export function WarrantiesTab() {
     }),
   );
 
-  // Sites by name, searchable by code (ADR 0253): `ServiceFilterBar` and the phone sheet search
+  // Sites by name, searchable by code (ADR 0253): the desktop `FilterBar` and the phone sheet search
   // `FILTER_OPTION_SEARCH_PROPS`, which is what makes the code still find the site.
   const { data: objectOptions = [], isSuccess: objectsReady } = useQuery({
     ...objectRecordsQuery(false),
@@ -205,10 +210,7 @@ export function WarrantiesTab() {
   return (
     <PageTableLayout
       filters={
-        <ServiceFilterBar
-          filters={filters}
-          reset={{ active: filtersActive, onClick: resetFilters }}
-        />
+        <FilterBar filters={filters} reset={{ active: filtersActive, onClick: resetFilters }} />
       }
       mobile={{
         search: {
