@@ -31,7 +31,8 @@ import type * as ReadingsNs from '../src/services/readings';
  *    смены — и её дата, иначе цифра читается как сегодняшняя.
  * 3. **Выборка пакетная.** `DISTINCT ON (vehicle_id)` — одна на страницу, а не запрос на строку.
  * 4. **Право.** Одометр принадлежит модулю показаний: без `vehicleReadings.read` поля в ответе
- *    нет вовсе (механику гараж виден, показания — нет).
+ *    нет вовсе (гараж виден, показания — нет). Механик с книгой показаний право имеет ролью
+ *    (ADR 0241), поэтому «читает гараж без показаний» здесь изображает наблюдатель с набором.
  *
  * Данные заводятся сервисом показаний (`openReport`/`submitReport`), а не вставками в таблицы:
  * колонка обязана показывать тот же снимок, который модуль записал, — вставками тест зеленел бы
@@ -53,6 +54,12 @@ const PASSWORD = 'db-test-password-123';
 const MARK_PREFIX = 'ТЕСТОВЫЕ ДАННЫЕ: одометр гаража';
 const RUN = randomUUID().slice(0, 8);
 const MARK = `${MARK_PREFIX} ${RUN}`;
+/**
+ * Учётка «гараж без показаний» заводится на прогон и уходит с ним: у неё есть набор, а набор в
+ * общей базе — запись каталога, которую чужой тест не должен находить после нас.
+ */
+const GARAGE_ONLY_EMAIL = `db-garage-odometer-garage-only-${RUN}@example.invalid`;
+const GARAGE_ONLY_GRANT = `db_garage_odometer_garage_only_${RUN}`;
 /** Гаражный номер — им же тест сужает страницу гаража до своих машин поиском. */
 const GARAGE_TAG = `ОДО-${RUN}`;
 /** Номера бланков из заведомо свободного диапазона: `next_number` серии тест не двигает. */
@@ -74,6 +81,8 @@ interface Ctx {
   closeDb: () => Promise<void>;
   auth: { authorization: string };
   mechanicAuth: { authorization: string };
+  /** Читает гараж, но не показания: ни одна роль так больше не устроена (ADR 0241). */
+  garageOnlyAuth: { authorization: string };
   adminId: string;
   objectId: string;
   typeId: string;
@@ -125,6 +134,50 @@ async function purge(db: typeof AppDb, mark: string): Promise<void> {
   await db.execute(sql`DELETE FROM vehicle_requests WHERE comment = ${mark}`);
   await db.execute(sql`DELETE FROM vehicles WHERE note = ${mark}`);
   await db.execute(sql`DELETE FROM persons WHERE comment = ${mark}`);
+}
+
+/**
+ * Наблюдатель с одним правом `garage.read` из набора. Роль наблюдателя гараж принимает (у неё нет
+ * оси области), а чтения показаний у неё нет, — это единственный способ получить «гараж без
+ * показаний» с тех пор, как оба механика получили `vehicleReadings.read` ролью (ADR 0241).
+ *
+ * Набор связывается с ролью строкой `grant_roles`: гейт совместимости стоит в самом чтении прав, и
+ * набор без неё не дал бы учётке ничего — молча.
+ */
+async function seedGarageOnlyAccount(db: typeof AppDb, schema: typeof SchemaNs): Promise<void> {
+  const { hashPassword } = await import('../src/auth/password');
+  const [created] = await db
+    .insert(schema.users)
+    .values({
+      email: GARAGE_ONLY_EMAIL,
+      lastName: 'Тестовый',
+      firstName: 'Наблюдатель',
+      middleName: 'Одометрович',
+      passwordHash: await hashPassword(PASSWORD),
+      role: 'observer',
+      isActive: true,
+    })
+    .returning({ id: schema.users.id });
+  const { rows } = await db.execute<{ id: string }>(sql`
+    INSERT INTO grants (code, name, description)
+    VALUES (${GARAGE_ONLY_GRANT}, 'Тестовый набор: гараж без показаний', '')
+    RETURNING id`);
+  const grantId = rows[0]!.id;
+  await db.execute(
+    sql`INSERT INTO grant_permissions (grant_id, permission) VALUES (${grantId}, 'garage.read')`,
+  );
+  await db.execute(sql`INSERT INTO grant_roles (grant_id, role) VALUES (${grantId}, 'observer')`);
+  await db.execute(
+    sql`INSERT INTO user_grants (user_id, grant_id) VALUES (${created!.id}, ${grantId})`,
+  );
+}
+
+/** Порядок обратный ссылкам: назначение держит набор (RESTRICT), учётка держит назначение. */
+async function purgeGarageOnlyAccount(db: typeof AppDb): Promise<void> {
+  await db.execute(sql`
+    DELETE FROM user_grants WHERE grant_id IN (SELECT id FROM grants WHERE code = ${GARAGE_ONLY_GRANT})`);
+  await db.execute(sql`DELETE FROM grants WHERE code = ${GARAGE_ONLY_GRANT}`);
+  await db.execute(sql`DELETE FROM users WHERE email = ${GARAGE_ONLY_EMAIL}`);
 }
 
 /**
@@ -361,10 +414,11 @@ describe.skipIf(!DB_URL)('гараж: последний одометр на д�
 
     const adminId = await seedUser(db, schema, ADMIN_EMAIL, 'admin');
     await seedUser(db, schema, MECHANIC_EMAIL, 'mechanic');
+    await seedGarageOnlyAccount(db, schema);
     const app = await buildApp();
 
     const tokens: Record<string, string> = {};
-    for (const email of [ADMIN_EMAIL, MECHANIC_EMAIL]) {
+    for (const email of [ADMIN_EMAIL, MECHANIC_EMAIL, GARAGE_ONLY_EMAIL]) {
       const login = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/login',
@@ -402,6 +456,7 @@ describe.skipIf(!DB_URL)('гараж: последний одометр на д�
       closeDb,
       auth: { authorization: `Bearer ${tokens[ADMIN_EMAIL]}` },
       mechanicAuth: { authorization: `Bearer ${tokens[MECHANIC_EMAIL]}` },
+      garageOnlyAuth: { authorization: `Bearer ${tokens[GARAGE_ONLY_EMAIL]}` },
       adminId,
       objectId: objects.rows[0].id,
       typeId: types.rows[0].id,
@@ -437,6 +492,7 @@ describe.skipIf(!DB_URL)('гараж: последний одометр на д�
     if (ctx) {
       await ctx.app.close();
       await purge(ctx.db, MARK);
+      await purgeGarageOnlyAccount(ctx.db);
       await ctx.closeDb();
     }
   });
@@ -493,12 +549,21 @@ describe.skipIf(!DB_URL)('гараж: последний одометр на д�
     expect(row?.lastOdometer).toBeNull();
   });
 
-  it('без права на показания поля нет вовсе: механику гараж виден, одометр — нет', async () => {
-    const row = await vehicleRow(ctx.ridden, day(2), ctx.mechanicAuth);
-    // Срез дня механику положен (`garage.read`) — строка на месте.
+  it('без права на показания поля нет вовсе: гараж виден, одометр — нет', async () => {
+    const row = await vehicleRow(ctx.ridden, day(2), ctx.garageOnlyAuth);
+    // Срез дня положен (`garage.read`) — строка на месте.
     expect(row).toBeDefined();
     // А одометра в ответе нет ни числом, ни `null`: «нет права» и «нет показаний» — разные ответы.
     expect(row && 'lastOdometer' in row).toBe(false);
+  });
+
+  /**
+   * Обратная сторона предыдущего: механик получил `vehicleReadings.read` ролью вместе с книгой
+   * показаний (ADR 0241) и видит вкладку «Показания», а с нею и одометр колонки гаража.
+   */
+  it('механику с книгой показаний одометр виден тем же числом, что администратору', async () => {
+    const row = await vehicleRow(ctx.ridden, day(2), ctx.mechanicAuth);
+    expect(row?.lastOdometer).toEqual({ km: 100_300, measuredOn: day(2) });
   });
 
   it('выборка пакетная: одна на страницу, а не запрос на строку', async () => {

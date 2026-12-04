@@ -41,6 +41,7 @@ const PASSWORD = 'drv-schedule-test-password-123';
 const ADMIN_EMAIL = 'drv-schedule-admin@example.invalid';
 const MECHANIC_EMAIL = 'drv-schedule-mechanic@example.invalid';
 const SHTAB_EMAIL = 'drv-schedule-shtab@example.invalid';
+const GARAGE_ONLY_EMAIL = 'drv-schedule-garage-only@example.invalid';
 const MARK = `ТЕСТОВЫЕ ДАННЫЕ: график водителя ${randomUUID().slice(0, 8)}`;
 
 const TODAY = moscowDateKeyOf(new Date());
@@ -58,7 +59,7 @@ interface Ctx {
   schedule: typeof ScheduleNs;
   closeDb: () => Promise<void>;
   adminId: string;
-  auth: { admin: Headers; mechanic: Headers; shtab: Headers };
+  auth: { admin: Headers; mechanic: Headers; shtab: Headers; garageOnly: Headers };
   objectId: string;
   freightTypeId: string;
   specialTypeId: string;
@@ -289,6 +290,7 @@ describe.skipIf(!DB_URL)('гараж: график водителя на жив�
             [ADMIN_EMAIL, 'admin'],
             [MECHANIC_EMAIL, 'mechanic'],
             [SHTAB_EMAIL, 'shtab'],
+            [GARAGE_ONLY_EMAIL, 'observer'],
           ] as const
         ).map(([email, role]) => ({
           email,
@@ -301,6 +303,28 @@ describe.skipIf(!DB_URL)('гараж: график водителя на жив�
         })),
       )
       .returning({ id: schema.users.id, email: schema.users.email });
+
+    /*
+     * «Reads the garage but not the readings» is held by no role since the mechanics took
+     * `vehicleReadings.read` with the readings report (ADR 0241). The observer has no area axis, so
+     * the garage accepts a set for it; the set is tied to the role by `grant_roles`, because the
+     * compatibility gate sits in the reading of rights and a set without it would give nothing.
+     */
+    const garageOnlyId = users.find((u) => u.email === GARAGE_ONLY_EMAIL)!.id;
+    const { rows: garageOnlyGrant } = await db.execute<{ id: string }>(sql`
+      INSERT INTO grants (code, name, description)
+      VALUES (${`drv_schedule_garage_only_${randomUUID().slice(0, 8)}`}, 'Test set: garage without readings', '')
+      RETURNING id`);
+    const garageOnlyGrantId = garageOnlyGrant[0]!.id;
+    await db.execute(
+      sql`INSERT INTO grant_permissions (grant_id, permission) VALUES (${garageOnlyGrantId}, 'garage.read')`,
+    );
+    await db.execute(
+      sql`INSERT INTO grant_roles (grant_id, role) VALUES (${garageOnlyGrantId}, 'observer')`,
+    );
+    await db.execute(
+      sql`INSERT INTO user_grants (user_id, grant_id) VALUES (${garageOnlyId}, ${garageOnlyGrantId})`,
+    );
 
     const [object] = await db
       .insert(schema.constructionObjects)
@@ -366,6 +390,7 @@ describe.skipIf(!DB_URL)('гараж: график водителя на жив�
       admin: await login(ADMIN_EMAIL),
       mechanic: await login(MECHANIC_EMAIL),
       shtab: await login(SHTAB_EMAIL),
+      garageOnly: await login(GARAGE_ONLY_EMAIL),
     };
   }, 180_000);
 
@@ -479,7 +504,9 @@ describe.skipIf(!DB_URL)('гараж: график водителя на жив�
     // The former driver keeps no row of the reassigned route: the route no longer names him.
     const former = await scheduleOf(other, monthOf(days.reassigned));
     expect(former.shifts.some((s) => s.routeId === routes.reassigned)).toBe(false);
-  });
+    // A long chain of statements through the readings service: 3.5 s on a host at load 30 against
+    // the 5 s default, which a busier moment crossed (5.0 s) with no defect in the schedule.
+  }, 30_000);
 
   it('итог месяца: ожидаемые, переданные и пропущенные', async () => {
     const driver = await newPerson('Итоговый');
@@ -639,18 +666,28 @@ describe.skipIf(!DB_URL)('гараж: график водителя на жив�
       expect(body.shifts[0]).toHaveProperty('noDataReason');
     });
 
-    it('механику — график без причин «нет данных»: показания ему не положены', async () => {
+    /**
+     * The reason «no data» is readings content: it comes only with `vehicleReadings.read`. The
+     * mechanics hold the right by role since ADR 0241 (the book of readings), so «no right» is a
+     * reader of the garage alone, and the mechanic gets the reasons like any holder.
+     */
+    it('без права на показания — график без причин «нет данных», механику с книгой они положены', async () => {
       const driver = await newPerson('Механический');
       await newRoute(await newVehicle(ctx.freightTypeId), ago(2), driver);
-      const res = await ctx.app.inject({
-        method: 'GET',
-        url: url(driver, `?month=${monthOf(ago(2))}`),
-        headers: ctx.auth.mechanic,
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      const [shift] = (res.json() as GarageDriverScheduleDto).shifts;
-      expect(shift).toBeDefined();
-      expect(shift).not.toHaveProperty('noDataReason');
+      const shiftOf = async (headers: Headers) => {
+        const res = await ctx.app.inject({
+          method: 'GET',
+          url: url(driver, `?month=${monthOf(ago(2))}`),
+          headers,
+        });
+        expect(res.statusCode, res.body).toBe(200);
+        const [shift] = (res.json() as GarageDriverScheduleDto).shifts;
+        expect(shift).toBeDefined();
+        return shift!;
+      };
+
+      expect(await shiftOf(ctx.auth.garageOnly)).not.toHaveProperty('noDataReason');
+      expect(await shiftOf(ctx.auth.mechanic)).toHaveProperty('noDataReason');
     });
 
     it('без права на гараж — 403', async () => {
