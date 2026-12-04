@@ -225,6 +225,13 @@ function inject(
 /** Ответ ручки: под именем он нужен помощникам, которые возвращают его, ничего не утверждая. */
 type Injected = LightMyRequestResponse;
 
+/**
+ * Text of a route guard that carries no hint of its own (the default of `err.forbidden`). The
+ * completion route's guard is such a guard, so a refusal worded exactly like this one came from the
+ * guard and from no later layer.
+ */
+const GUARD_REFUSAL = 'Доступ запрещён';
+
 /** Сообщение отказа: по нему и видно, ЧТО именно отбило запрос — страж, область или сторона. */
 function messageOf(res: Injected): string {
   try {
@@ -850,18 +857,19 @@ describe.skipIf(!DB_URL)('заявки на обслуживание: облас
       const completed = await completeWork(request.id, ctx.revokedExecutor.auth);
       expect(completed.statusCode, completed.body).toBe(403);
       /*
-       * Отбивает СТРАЖ МАРШРУТА, и проверяется именно рубеж, а не буква сообщения. У
-       * `PATCH /:id/complete` страж — «одно из прав» (`serviceRequests.estimate` либо
-       * `serviceRequests.execute`), и своей подсказкой он и отвечает: `serviceRequests.execute` у
-       * субъекта больше нет, а `serviceRequests.estimate` роль штаба не даёт и не давала.
+       * The ROUTE GUARD refuses, and the layer is what is asserted, not the wording. The guard of
+       * `PATCH /:id/complete` is «any of» `serviceRequests.estimate`, `.execute` and `.status` (the
+       * last one only opens the compatibility door of old tabs) and answers with the plain guard
+       * refusal: the subject lost `.execute`, and the staff role gives neither of the other two.
        *
-       * Двух других текстов быть не должно, и они здесь не для красоты: дойди запрос до следующих
-       * рубежей, отказ пришёл бы от стороны («не может перевести заявку») или от области
-       * («работает только со своими объектами») — то есть случай доказывал бы не отзыв права, а
-       * снятое назначение (§6.3) или чужую площадку (§6.1), и подмену эту по одному коду 403 не
-       * видно.
+       * The two texts below must not appear, and they are not decoration: had the request passed
+       * the guard, the refusal would come from the side («не может перевести заявку») or from the
+       * scope («работает только со своими объектами»), and the case would prove a removed
+       * assignment (§6.3) or a foreign site (§6.1) instead of the revoked right; the 403 code alone
+       * cannot tell them apart. The guard's text is compared exactly for the same reason: every
+       * later layer words its refusal itself.
        */
-      expect(messageOf(completed)).toContain('Объём работ ведёт исполнитель');
+      expect(messageOf(completed)).toBe(GUARD_REFUSAL);
       expect(messageOf(completed)).not.toContain('не может перевести заявку');
       expect(messageOf(completed)).not.toContain('работает только со своими объектами');
 
@@ -2449,11 +2457,12 @@ describe.skipIf(!DB_URL)('заявки на обслуживание: облас
       const request = await namedRequestReady(ctx.executor, 'Отказ правом журнала не трогает');
 
       /*
-       * Заказчику ручка закрытия работ закрыта САМИМ МАРШРУТОМ: `canEstimate` требует одно из двух
-       * прав, и ни одного из них у него нет. Отказ приходит из `preHandler`, где ещё неизвестно, к
-       * какой записи стучались, — и «нет права» не то же самое, что «чужая заявка»: правом отбивает
-       * и обычную свою. Проверяется текст, а не только код: дойди запрос до области или стороны,
-       * случай доказывал бы не тот рубеж.
+       * The customer is turned away by the ROUTE ITSELF: the guard of the completion route wants
+       * one of `estimate`, `execute` or `status`, and the customer holds none. The refusal comes
+       * from `preHandler`, where it is not yet known which record was addressed, and «no right» is
+       * not «another's request»: a right refuses one's own request as well. The text is asserted,
+       * not only the code: had the request reached the scope or the side, the case would prove
+       * another layer.
        */
       const denied = await inject(
         'PATCH',
@@ -2462,7 +2471,7 @@ describe.skipIf(!DB_URL)('заявки на обслуживание: облас
         { completedOn: TODAY, items: [], version: request.version },
       );
       expect(denied.statusCode, denied.body).toBe(403);
-      expect(messageOf(denied)).toContain('Объём работ ведёт исполнитель');
+      expect(messageOf(denied)).toBe(GUARD_REFUSAL);
 
       expect(await denials(request.id)).toEqual([]);
 
