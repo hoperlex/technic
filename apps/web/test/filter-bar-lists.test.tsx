@@ -72,31 +72,43 @@ describe('Оргтехника: заявки', () => {
     checked,
   });
 
-  it('полоса и параметры запроса', async () => {
+  /** The strip as an unfiltered list opens: the longest strip of all, so pinned once here. */
+  const INITIAL: StripControl[] = [
+    {
+      kind: 'multiSelect',
+      placeholder: 'Все статусы',
+      width: '260px',
+      searchable: true,
+    },
+    checkbox('Ждут меня'),
+    checkbox('Только срочные'),
+    select('Все объекты'),
+    select('Все отделы'),
+    select('Все исполнители'),
+    select('Все типы'),
+    checkbox('Мои заявки'),
+    checkbox('Только гарантийные'),
+    checkbox('Расхождение по объекту'),
+    select('Любой предмет'),
+    { kind: 'range', placeholder: ['Начальная дата', 'Конечная дата'] },
+  ];
+
+  /** The list under the service operator, ready once its first page is on screen. */
+  async function renderList(): Promise<HttpMock> {
     const http = mockHttp(routes);
     renderWithUser(<ServiceRequestsTab />, { user: serviceOperator() });
     await screen.findByText('СО-14');
+    return http;
+  }
 
-    const initial = stripShape();
-    expect(initial).toEqual([
-      {
-        kind: 'multiSelect',
-        placeholder: 'Все статусы',
-        width: '260px',
-        searchable: true,
-      },
-      checkbox('Ждут меня'),
-      checkbox('Только срочные'),
-      select('Все объекты'),
-      select('Все отделы'),
-      select('Все исполнители'),
-      select('Все типы'),
-      checkbox('Мои заявки'),
-      checkbox('Только гарантийные'),
-      checkbox('Расхождение по объекту'),
-      select('Любой предмет'),
-      { kind: 'range', placeholder: ['Начальная дата', 'Конечная дата'] },
-    ]);
+  // Two tests and not one: the whole scenario outgrew the 20 s budget on a loaded host.
+  it('полоса', async () => {
+    await renderList();
+    expect(stripShape()).toEqual(INITIAL);
+  });
+
+  it('параметры запроса и сброс', async () => {
+    const http = await renderList();
 
     await pickInStrip('Все статусы', serviceRequestStatusLabels.in_work);
     await waitFor(() => expect(lastQuery(http, ROUTE)?.get('status')).toBe('in_work'));
@@ -119,7 +131,7 @@ describe('Оргтехника: заявки', () => {
     // Back to the unfiltered key: the list answers from the cache, so the claim is the strip's
     // own state — every control empty again and the reset gone.
     fireEvent.click(screen.getByRole('button', { name: 'Сбросить' }));
-    await waitFor(() => expect(stripShape()).toEqual(initial));
+    await waitFor(() => expect(stripShape()).toEqual(INITIAL));
   });
 });
 
