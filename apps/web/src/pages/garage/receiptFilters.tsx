@@ -1,25 +1,21 @@
-import type { ReactNode } from 'react';
-import { Checkbox, DatePicker, Input, Select, Space } from 'antd';
-import dayjs from 'dayjs';
+import { Input } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { vehicleOptionLabel } from '@technic/contracts';
 import { ownVehicleOptionsQuery } from '@entities/vehicle';
-import { FilterReset, type FilterDefinition } from '@shared/ui';
+import type { FilterDefinition } from '@shared/ui';
 import { usePruneMissingFilters } from '@shared/lib';
 
 /**
- * Отбор ленты чеков — **одним описанием** на десктоп и телефон (план
+ * The receipt feed's filters — **one description** for the desktop and the phone (plan
  * `docs/auto-part-receipts-plan.md`, §8; ADR 0030).
  *
- * Обычно панель над таблицей собирается разметкой, а шит на телефоне — списком описаний, и две
- * копии расходятся при первой же правке. Здесь описание одно, а панель десктопа рисуется по нему
- * же (`ReceiptFilterBar`) — забыть половину нельзя.
+ * A strip assembled in markup next to a sheet built from descriptors drifts apart at the first edit.
+ * Here the description is one, and the shared desktop strip (`FilterBar` in shared/ui) draws from it
+ * too, so neither half can be forgotten.
  *
- * Отдельным модулем от самой вкладки: у той бюджет длины (`quality-budget.json`), а перечень машин
- * с его запросом и уборкой исчезнувших значений в него не помещался.
+ * A module apart from the tab: the tab has a length budget (`quality-budget.json`), and the vehicle
+ * list with its query and the pruning of vanished values did not fit into it.
  */
-
-const DATE = 'YYYY-MM-DD';
 
 /** Что вкладка спрашивает сверх базовых параметров списка (§6, `receiptFilterShape`). */
 export interface ReceiptFilters {
@@ -97,6 +93,8 @@ export function useReceiptFilters({
       kind: 'dateRange',
       key: 'period',
       label: 'Период',
+      placeholder: ['Чеки с', 'по'],
+      width: 260,
       from: params.from,
       to: params.to,
       onChange: (from, to) => apply({ from, to }),
@@ -105,6 +103,8 @@ export function useReceiptFilters({
       kind: 'select',
       key: 'vehicleId',
       label: 'Машина',
+      // Wider than the strip's default: a vehicle is named by its plate and model together.
+      width: 260,
       value: params.vehicleId,
       options: vehicleOptions,
       loading: vehiclesLoading,
@@ -126,93 +126,29 @@ export function useReceiptFilters({
   ];
 }
 
-/**
- * Один фильтр в панели десктопа. Обычная функция, а не компонент: она вызывается прямо из разметки
- * панели и своего состояния не имеет — объявленный внутри компонент пересоздавался бы на каждый
- * рендер и терял бы фокус поля при вводе.
- */
-function renderFilter(filter: FilterDefinition): ReactNode {
-  switch (filter.kind) {
-    case 'dateRange':
-      return (
-        <DatePicker.RangePicker
-          key={filter.key}
-          format="DD.MM.YYYY"
-          style={{ width: 260 }}
-          allowEmpty={[true, true]}
-          placeholder={['Чеки с', 'по']}
-          value={[filter.from ? dayjs(filter.from) : null, filter.to ? dayjs(filter.to) : null]}
-          onChange={(range) =>
-            filter.onChange(
-              range?.[0] ? range[0].format(DATE) : undefined,
-              range?.[1] ? range[1].format(DATE) : undefined,
-            )
-          }
-        />
-      );
-    case 'select':
-      return (
-        <Select
-          key={filter.key}
-          allowClear
-          showSearch
-          optionFilterProp="label"
-          style={{ width: 260 }}
-          placeholder={filter.placeholder ?? filter.label}
-          options={filter.options}
-          loading={filter.loading}
-          value={filter.value}
-          onChange={(v) => filter.onChange(v)}
-        />
-      );
-    case 'toggle':
-      // Флажком, а не переключателем: в панели десктопа он стоит в одном ряду с полями отбора, и
-      // подпись должна читаться слева направо вместе с ними.
-      return (
-        <Checkbox
-          key={filter.key}
-          checked={filter.value}
-          onChange={(e) => filter.onChange(e.target.checked)}
-        >
-          {filter.label}
-        </Checkbox>
-      );
-    default:
-      // Прочих видов у этого списка нет: описания собираются здесь же, и ветка-заглушка ловила бы
-      // только собственную опечатку — молча и на экране.
-      return null;
-  }
-}
-
-/** Строка поиска ленты: сервер ищет сразу по трём местам, где ищут одну и ту же покупку (§6). */
+/** The feed's search hint: the server looks in the three places one purchase is sought by (§6). */
 export const RECEIPT_SEARCH_PLACEHOLDER = 'Продавец, номер или наименование';
 
 /**
- * Панель фильтров десктопа из тех же описаний, что уходят в шит телефона, плюс поиск и «Сбросить».
+ * The feed's search, the `search` slot of the desktop strip.
  *
- * Поиск стоит в панели, а не лупой в заголовке столбца: он идёт по продавцу, номеру чека и
- * наименованию строки сразу, и лупа у одного столбца обещала бы поиск только по нему.
+ * In the strip, not as a magnifier in a column header: it searches the seller, the receipt number and
+ * the line name at once, and a magnifier on one column would promise a search of that column only.
  */
-export function ReceiptFilterBar({
-  filters,
-  search,
-  reset,
+export function ReceiptSearch({
+  value,
+  onSearch,
 }: {
-  filters: FilterDefinition[];
-  search: { value: string | undefined; onSearch: (value: string | undefined) => void };
-  reset: { active: boolean; onClick: () => void };
+  value: string | undefined;
+  onSearch: (value: string | undefined) => void;
 }) {
   return (
-    <Space wrap>
-      {filters.map(renderFilter)}
-      <Input.Search
-        allowClear
-        placeholder={RECEIPT_SEARCH_PLACEHOLDER}
-        style={{ width: 280 }}
-        defaultValue={search.value}
-        onSearch={(v) => search.onSearch(v.trim() || undefined)}
-      />
-      <FilterReset {...reset} />
-    </Space>
+    <Input.Search
+      allowClear
+      placeholder={RECEIPT_SEARCH_PLACEHOLDER}
+      style={{ width: 280 }}
+      defaultValue={value}
+      onSearch={(v) => onSearch(v.trim() || undefined)}
+    />
   );
 }

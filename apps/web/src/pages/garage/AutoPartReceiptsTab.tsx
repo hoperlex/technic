@@ -3,7 +3,7 @@ import { PlusOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import type { AutoPartReceiptListItemDto } from '@technic/contracts';
 import { autoPartReceiptApi, autoPartReceiptKeys } from '@entities/auto-part-receipt';
-import { DataTable, PageTableLayout, SummaryBar, sortOptionsFrom } from '@shared/ui';
+import { DataTable, FilterBar, PageTableLayout, SummaryBar, sortOptionsFrom } from '@shared/ui';
 import { formatMoney, useListParams } from '@shared/lib';
 import { listQueryOptions } from '@shared/api';
 import { useAuth } from '@entities/session';
@@ -14,7 +14,7 @@ import { receiptCard, receiptColumns } from './receiptColumns';
 import {
   RECEIPT_FILTER_FIELDS,
   RECEIPT_SEARCH_PLACEHOLDER,
-  ReceiptFilterBar,
+  ReceiptSearch,
   useReceiptFilters,
   type ReceiptFilters,
 } from './receiptFilters';
@@ -149,9 +149,9 @@ export function AutoPartReceiptsTab() {
   return (
     <PageTableLayout
       filters={
-        <ReceiptFilterBar
+        <FilterBar
           filters={filters}
-          search={{ value: params.search, onSearch: applySearch }}
+          search={<ReceiptSearch value={params.search} onSearch={applySearch} />}
           reset={{ active: filtersActive, onClick: resetFilters }}
         />
       }
