@@ -6,8 +6,14 @@ import { describe, expect, it } from 'vitest';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const script = readFileSync(join(repoRoot, 'deploy/deploy-auto.sh'), 'utf8');
-// The R1 revision keeps these cases stable when HEAD later raises the requirement for R2.
-const R1_REVISION = '1f6670b6';
+// A served revision must be a commit that exists in every clone, because the script reads the
+// requirement from that revision's source and not from HEAD. Release 0.1.113.0226 (tag
+// v0.1.113.0226) is the first release served with the client floor module: REQUIRED_CLIENT_FLOOR = 3
+// and CLIENT_CONTRACT = 7. A pinned old release keeps these cases stable while HEAD raises the
+// requirement (it is 8 now). The earlier pin, 1f6670b6, is not in the repository any more, so
+// the script took the revision for one older than the version gate and refused for that reason
+// instead of the one under test.
+const R1_REVISION = '6b073c99';
 
 /** Exercise the real floor operation through its refusal, before it can touch prod.env. */
 function floorOperation(): string {
