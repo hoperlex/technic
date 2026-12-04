@@ -515,483 +515,486 @@ describe.skipIf(!DB_URL)('коррекция задним числом: спис
   describeReadModes(readMode, 'списание задним числом', (mode) => {
     void mode;
 
-  it('без права прошедший день закрыт, а сегодняшний лист тот же человек списывает', async () => {
-    const past = await issueWaybill();
-    await movePast(past, 10);
+    it('без права прошедший день закрыт, а сегодняшний лист тот же человек списывает', async () => {
+      const past = await issueWaybill();
+      await movePast(past, 10);
 
-    const denied = await cancel(ctx.manager, past.id, { reason: 'Рейс не состоялся' });
-    // 403, а не 409: помочь может только другой человек — тот, у кого есть право на коррекцию.
-    expect(denied.statusCode, denied.body).toBe(403);
-    expect((await journalRow(past.id)).status).toBe('issued');
+      const denied = await cancel(ctx.manager, past.id, { reason: 'Рейс не состоялся' });
+      // 403, а не 409: помочь может только другой человек — тот, у кого есть право на коррекцию.
+      expect(denied.statusCode, denied.body).toBe(403);
+      expect((await journalRow(past.id)).status).toBe('issued');
 
-    // Граница не сдвинулась: сегодняшний испорченный бланк списывается как прежде, без права,
-    // причины операции и записи в журнале коррекций.
-    const today = await issueWaybill();
-    const ok = await cancel(ctx.manager, today.id, { reason: 'Испорчен при печати' });
-    expect(ok.statusCode, ok.body).toBe(200);
-    const row = await journalRow(today.id);
-    expect(row.status).toBe('cancelled');
-    expect(row.isCorrection, 'сегодняшнее списание коррекцией не является').toBe(false);
-  }, 120_000);
+      // Граница не сдвинулась: сегодняшний испорченный бланк списывается как прежде, без права,
+      // причины операции и записи в журнале коррекций.
+      const today = await issueWaybill();
+      const ok = await cancel(ctx.manager, today.id, { reason: 'Испорчен при печати' });
+      expect(ok.statusCode, ok.body).toBe(200);
+      const row = await journalRow(today.id);
+      expect(row.status).toBe('cancelled');
+      expect(row.isCorrection, 'сегодняшнее списание коррекцией не является').toBe(false);
+    }, 120_000);
 
-  it('с правом лист прошедшего дня списывается — с ключом операции, причиной и следом', async () => {
-    const sheet = await issueWaybill();
-    await movePast(sheet, 8);
-    const reason = 'На объект выехала другая машина';
+    it('с правом лист прошедшего дня списывается — с ключом операции, причиной и следом', async () => {
+      const sheet = await issueWaybill();
+      await movePast(sheet, 8);
+      const reason = 'На объект выехала другая машина';
 
-    // Ключ обязателен: без него повтор после обрыва связи списал бы номер второй раз.
-    const noKey = await cancel(ctx.admin, sheet.id, { reason });
-    expect(noKey.statusCode, noKey.body).toBe(422);
-    expect(noKey.json().fields?.operationId).toBeTruthy();
+      // Ключ обязателен: без него повтор после обрыва связи списал бы номер второй раз.
+      const noKey = await cancel(ctx.admin, sheet.id, { reason });
+      expect(noKey.statusCode, noKey.body).toBe(422);
+      expect(noKey.json().fields?.operationId).toBeTruthy();
 
-    const operationId = uuid();
-    const done = await cancel(ctx.admin, sheet.id, { reason, operationId });
-    expect(done.statusCode, done.body).toBe(200);
+      const operationId = uuid();
+      const done = await cancel(ctx.admin, sheet.id, { reason, operationId });
+      expect(done.statusCode, done.body).toBe(200);
 
-    const row = await journalRow(sheet.id);
-    expect(row.status).toBe('cancelled');
-    // Причина операции уходит в `cancel_reason` (Р35): у списанного бланка колонка причины уже
-    // есть, и второй такой же заводить незачем.
-    expect(row.cancelReason).toBe(reason);
-    expect(row.isCorrection, 'признак считается по ссылке на операцию').toBe(true);
-    // Замены у списания нет — и в фильтр оно попадает именно поэтому по операции, а не по ссылке.
-    expect(row.correctsNumber).toBeNull();
-    expect(row.correctedByNumber).toBeNull();
+      const row = await journalRow(sheet.id);
+      expect(row.status).toBe('cancelled');
+      // Причина операции уходит в `cancel_reason` (Р35): у списанного бланка колонка причины уже
+      // есть, и второй такой же заводить незачем.
+      expect(row.cancelReason).toBe(reason);
+      expect(row.isCorrection, 'признак считается по ссылке на операцию').toBe(true);
+      // Замены у списания нет — и в фильтр оно попадает именно поэтому по операции, а не по ссылке.
+      expect(row.correctsNumber).toBeNull();
+      expect(row.correctedByNumber).toBeNull();
 
-    const corrections = await correctionsOf(operationId);
-    expect(corrections.length).toBe(1);
-    expect(corrections[0]!.kind).toBe('cancel');
-    expect(corrections[0]!.reason).toBe(reason);
-    expect(corrections[0]!.actor_user_id).toBe(ctx.adminId);
-    // Снимок «было → стало»: через месяцы по нему объясняют, чем номер был на момент списания.
-    expect((corrections[0]!.payload as { waybill?: { number?: string } }).waybill?.number).toBe(
-      sheet.number,
-    );
+      const corrections = await correctionsOf(operationId);
+      expect(corrections.length).toBe(1);
+      expect(corrections[0]!.kind).toBe('cancel');
+      expect(corrections[0]!.reason).toBe(reason);
+      expect(corrections[0]!.actor_user_id).toBe(ctx.adminId);
+      // Снимок «было → стало»: через месяцы по нему объясняют, чем номер был на момент списания.
+      expect((corrections[0]!.payload as { waybill?: { number?: string } }).waybill?.number).toBe(
+        sheet.number,
+      );
 
-    expect(await journalHas(sheet.id, { correction: 'true' })).toBe(true);
-    expect(await journalHas(sheet.id, { correction: 'false' })).toBe(false);
-  }, 120_000);
+      expect(await journalHas(sheet.id, { correction: 'true' })).toBe(true);
+      expect(await journalHas(sheet.id, { correction: 'false' })).toBe(false);
+    }, 120_000);
 
-  it('повтор с тем же ключом ничего не выполняет, с другим телом и от другого лица — 409', async () => {
-    const sheet = await issueWaybill();
-    await movePast(sheet, 5);
-    const reason = 'Лист выписан на не ту неделю';
-    const operationId = uuid();
+    it('повтор с тем же ключом ничего не выполняет, с другим телом и от другого лица — 409', async () => {
+      const sheet = await issueWaybill();
+      await movePast(sheet, 5);
+      const reason = 'Лист выписан на не ту неделю';
+      const operationId = uuid();
 
-    const first = await cancel(ctx.admin, sheet.id, { reason, operationId });
-    expect(first.statusCode, first.body).toBe(200);
-    const cancelledAt = (first.json() as { cancelledAt: string }).cancelledAt;
+      const first = await cancel(ctx.admin, sheet.id, { reason, operationId });
+      expect(first.statusCode, first.body).toBe(200);
+      const cancelledAt = (first.json() as { cancelledAt: string }).cancelledAt;
 
-    // Ретрай после обрыва связи: тот же ключ, то же тело — прежний результат, собранный из
-    // текущего состояния листа, и ни одной новой строки операции.
-    const repeat = await cancel(ctx.admin, sheet.id, { reason, operationId });
-    expect(repeat.statusCode, repeat.body).toBe(200);
-    expect((repeat.json() as { cancelledAt: string }).cancelledAt).toBe(cancelledAt);
-    expect((await correctionsOf(operationId)).length).toBe(1);
+      // Ретрай после обрыва связи: тот же ключ, то же тело — прежний результат, собранный из
+      // текущего состояния листа, и ни одной новой строки операции.
+      const repeat = await cancel(ctx.admin, sheet.id, { reason, operationId });
+      expect(repeat.statusCode, repeat.body).toBe(200);
+      expect((repeat.json() as { cancelledAt: string }).cancelledAt).toBe(cancelledAt);
+      expect((await correctionsOf(operationId)).length).toBe(1);
 
-    // Тот же ключ с другой причиной — не повтор, а другая команда: молчаливая отдача чужого
-    // результата означала бы, что вторая команда «выполнилась», не выполнившись.
-    const other = await cancel(ctx.admin, sheet.id, { reason: 'Другая причина', operationId });
-    expect(other.statusCode, other.body).toBe(409);
+      // Тот же ключ с другой причиной — не повтор, а другая команда: молчаливая отдача чужого
+      // результата означала бы, что вторая команда «выполнилась», не выполнившись.
+      const other = await cancel(ctx.admin, sheet.id, { reason: 'Другая причина', operationId });
+      expect(other.statusCode, other.body).toBe(409);
 
-    // Чужим пользователем — тоже 409, даже с тем же телом: ключ принадлежит автору.
-    const foreign = await cancel(ctx.dispatcher, sheet.id, { reason, operationId });
-    expect(foreign.statusCode, foreign.body).toBe(409);
-  }, 120_000);
+      // Чужим пользователем — тоже 409, даже с тем же телом: ключ принадлежит автору.
+      const foreign = await cancel(ctx.dispatcher, sheet.id, { reason, operationId });
+      expect(foreign.statusCode, foreign.body).toBe(409);
+    }, 120_000);
 
-  it('глубже предела диспетчер не правит, а администратор правит', async () => {
-    const sheet = await issueWaybill();
-    await movePast(sheet, WAYBILL_CORRECTION_DAYS + 15);
-    const reason = 'Бланк списан по акту инвентаризации';
+    it('глубже предела диспетчер не правит, а администратор правит', async () => {
+      const sheet = await issueWaybill();
+      await movePast(sheet, WAYBILL_CORRECTION_DAYS + 15);
+      const reason = 'Бланк списан по акту инвентаризации';
 
-    // У диспетчера есть `waybills.correct`, но не `waybills.correctBeyondLimit`: 422, а не 403 —
-    // право у него есть, не хватает глубины, и поручение отсюда другое.
-    const tooDeep = await cancel(ctx.dispatcher, sheet.id, { reason, operationId: uuid() });
-    expect(tooDeep.statusCode, tooDeep.body).toBe(422);
-    expect(tooDeep.json().message).toContain(String(WAYBILL_CORRECTION_DAYS));
-    expect((await journalRow(sheet.id)).status).toBe('issued');
+      // У диспетчера есть `waybills.correct`, но не `waybills.correctBeyondLimit`: 422, а не 403 —
+      // право у него есть, не хватает глубины, и поручение отсюда другое.
+      const tooDeep = await cancel(ctx.dispatcher, sheet.id, { reason, operationId: uuid() });
+      expect(tooDeep.statusCode, tooDeep.body).toBe(422);
+      expect(tooDeep.json().message).toContain(String(WAYBILL_CORRECTION_DAYS));
+      expect((await journalRow(sheet.id)).status).toBe('issued');
 
-    const byAdmin = await cancel(ctx.admin, sheet.id, { reason, operationId: uuid() });
-    expect(byAdmin.statusCode, byAdmin.body).toBe(200);
-    expect((await journalRow(sheet.id)).status).toBe('cancelled');
-  }, 120_000);
+      const byAdmin = await cancel(ctx.admin, sheet.id, { reason, operationId: uuid() });
+      expect(byAdmin.statusCode, byAdmin.body).toBe(200);
+      expect((await journalRow(sheet.id)).status).toBe('cancelled');
+    }, 120_000);
 
-  it('лист, аннулированный во время сборки PDF, на бумагу не уходит', async () => {
-    const sheet = await issueWaybill();
+    it('лист, аннулированный во время сборки PDF, на бумагу не уходит', async () => {
+      const sheet = await issueWaybill();
 
-    // Печать без гонки: подменённый конвертер отдаёт бланк, и проверка после рендера ей не мешает.
-    const printed = await ctx.app.inject({
-      method: 'GET',
-      url: `/api/v1/waybills/${sheet.id}/print`,
-      headers: ctx.admin,
-    });
-    expect(printed.statusCode, printed.body).toBe(200);
-    expect(printed.headers['content-type']).toContain('application/pdf');
+      // Печать без гонки: подменённый конвертер отдаёт бланк, и проверка после рендера ей не мешает.
+      const printed = await ctx.app.inject({
+        method: 'GET',
+        url: `/api/v1/waybills/${sheet.id}/print`,
+        headers: ctx.admin,
+      });
+      expect(printed.statusCode, printed.body).toBe(200);
+      expect(printed.headers['content-type']).toContain('application/pdf');
 
-    const raced = await issueWaybill();
-    duringRender = async () => {
-      // Ровно то, что делает коррекция соседней вкладкой, пока LibreOffice собирает бумагу.
-      await ctx.db.execute(
-        sql`UPDATE waybills
+      const raced = await issueWaybill();
+      duringRender = async () => {
+        // Ровно то, что делает коррекция соседней вкладкой, пока LibreOffice собирает бумагу.
+        await ctx.db.execute(
+          sql`UPDATE waybills
             SET status = 'cancelled', cancelled_at = now(), cancelled_by = ${ctx.adminId},
                 cancel_reason = 'Коррекция во время печати'
             WHERE id = ${raced.id}`,
-      );
-    };
-    try {
-      const res = await ctx.app.inject({
+        );
+      };
+      try {
+        const res = await ctx.app.inject({
+          method: 'GET',
+          url: `/api/v1/waybills/${raced.id}/print`,
+          headers: ctx.admin,
+        });
+        expect(res.statusCode, res.body).toBe(409);
+        expect(res.json().message).toBe(WAYBILL_CANCELLED_PRINT_MESSAGE);
+      } finally {
+        duringRender = null;
+      }
+
+      // Отметки «печатали» у неотданной бумаги быть не должно: она никуда не уехала.
+      const row = await ctx.app.inject({
         method: 'GET',
-        url: `/api/v1/waybills/${raced.id}/print`,
+        url: `/api/v1/waybills/${raced.id}`,
         headers: ctx.admin,
       });
-      expect(res.statusCode, res.body).toBe(409);
-      expect(res.json().message).toBe(WAYBILL_CANCELLED_PRINT_MESSAGE);
-    } finally {
-      duringRender = null;
-    }
+      expect((row.json() as { printedAt: string | null }).printedAt).toBeNull();
+    }, 180_000);
 
-    // Отметки «печатали» у неотданной бумаги быть не должно: она никуда не уехала.
-    const row = await ctx.app.inject({
-      method: 'GET',
-      url: `/api/v1/waybills/${raced.id}`,
-      headers: ctx.admin,
-    });
-    expect((row.json() as { printedAt: string | null }).printedAt).toBeNull();
-  }, 180_000);
+    it('пачка сторожится по всем листам, а не по первому, и называет номер', async () => {
+      const first = await issueWaybill();
+      const second = await issueWaybill();
 
-  it('пачка сторожится по всем листам, а не по первому, и называет номер', async () => {
-    const first = await issueWaybill();
-    const second = await issueWaybill();
-
-    duringRender = async () => {
-      await ctx.db.execute(
-        sql`UPDATE waybills
+      duringRender = async () => {
+        await ctx.db.execute(
+          sql`UPDATE waybills
             SET status = 'cancelled', cancelled_at = now(), cancelled_by = ${ctx.adminId},
                 cancel_reason = 'Коррекция во время печати пачки'
             WHERE id = ${second.id}`,
+        );
+      };
+      try {
+        const res = await ctx.app.inject({
+          method: 'POST',
+          url: '/api/v1/waybills/print-batch',
+          headers: ctx.admin,
+          payload: { ids: [first.id, second.id] },
+        });
+        expect(res.statusCode, res.body).toBe(409);
+        // Номер в тексте — единственное, чем человек поймёт, какой лист убрать из выбора.
+        expect(res.json().message).toContain(second.number);
+      } finally {
+        duringRender = null;
+      }
+    }, 180_000);
+    /*
+     * Сокращение периода в журнале (Р12). Отдельной метки у него нет — решение заказчика по В3:
+     * бухгалтерии важно не то, каким механизмом бланк привели к нынешнему виду, а то, что он не
+     * такой, каким выдан. Значит, весь вес ложится на существующий признак и существующий фильтр, и
+     * оба обязаны знать про третий источник.
+     *
+     * Проверяется на живой схеме и настоящим HTTP-путём по той же причине, что и остальной файл:
+     * ломается здесь не предикат, а сборка выдачи и условие запроса. Ошибка не роняет ничего —
+     * ответ остаётся успешным, в нём просто тихо не хватает метки либо строки.
+     */
+    it('сокращённый лист — коррекция для журнала, и след правки приезжает в ответе', async () => {
+      const sheet = await issueWaybill();
+      const { periodTo, periodToOriginal } = await trimPeriod(
+        sheet,
+        'машина ушла с объекта раньше',
       );
-    };
-    try {
-      const res = await ctx.app.inject({
-        method: 'POST',
-        url: '/api/v1/waybills/print-batch',
-        headers: ctx.admin,
-        payload: { ids: [first.id, second.id] },
-      });
-      expect(res.statusCode, res.body).toBe(409);
-      // Номер в тексте — единственное, чем человек поймёт, какой лист убрать из выбора.
-      expect(res.json().message).toContain(second.number);
-    } finally {
-      duringRender = null;
-    }
-  }, 180_000);
-  /*
-   * Сокращение периода в журнале (Р12). Отдельной метки у него нет — решение заказчика по В3:
-   * бухгалтерии важно не то, каким механизмом бланк привели к нынешнему виду, а то, что он не
-   * такой, каким выдан. Значит, весь вес ложится на существующий признак и существующий фильтр, и
-   * оба обязаны знать про третий источник.
-   *
-   * Проверяется на живой схеме и настоящим HTTP-путём по той же причине, что и остальной файл:
-   * ломается здесь не предикат, а сборка выдачи и условие запроса. Ошибка не роняет ничего —
-   * ответ остаётся успешным, в нём просто тихо не хватает метки либо строки.
-   */
-  it('сокращённый лист — коррекция для журнала, и след правки приезжает в ответе', async () => {
-    const sheet = await issueWaybill();
-    const { periodTo, periodToOriginal } = await trimPeriod(sheet, 'машина ушла с объекта раньше');
 
-    const row = await journalRow(sheet.id);
-    // Третий источник метки: операции коррекции у листа нет вовсе — ни причины, ни замены, — а
-    // признак поднят. Проверять его вместе с пустыми полями операции обязательно: иначе тест
-    // прошёл бы и на портале, который метит коррекцией всё подряд.
-    expect(row.isCorrection, 'признак поднимает сам факт правки периода').toBe(true);
-    expect(row.correctionReason).toBe('');
-    expect(row.correctsNumber).toBeNull();
-    expect(row.correctedByNumber).toBeNull();
-    // Номер не сгорел и лист остался действующим: сокращение — правка на месте, а не пара
-    // «аннулировать плюс выписать».
-    expect(row.status).toBe('issued');
+      const row = await journalRow(sheet.id);
+      // Третий источник метки: операции коррекции у листа нет вовсе — ни причины, ни замены, — а
+      // признак поднят. Проверять его вместе с пустыми полями операции обязательно: иначе тест
+      // прошёл бы и на портале, который метит коррекцией всё подряд.
+      expect(row.isCorrection, 'признак поднимает сам факт правки периода').toBe(true);
+      expect(row.correctionReason).toBe('');
+      expect(row.correctsNumber).toBeNull();
+      expect(row.correctedByNumber).toBeNull();
+      // Номер не сгорел и лист остался действующим: сокращение — правка на месте, а не пара
+      // «аннулировать плюс выписать».
+      expect(row.status).toBe('issued');
 
-    // Обе даты сразу: одно только «сокращён» не отвечает на вопрос, ради которого поле и заведено,
-    // — насколько печатная графа шире действующего срока (Р13).
-    expect(row.periodTo).toBe(periodTo);
-    expect(row.periodToOriginal).toBe(periodToOriginal);
-    expect(row.trimReason).toBe('машина ушла с объекта раньше');
-    expect(row.trimmedAt, 'время правки — то, чем считается третий источник').not.toBeNull();
-  }, 180_000);
+      // Обе даты сразу: одно только «сокращён» не отвечает на вопрос, ради которого поле и заведено,
+      // — насколько печатная графа шире действующего срока (Р13).
+      expect(row.periodTo).toBe(periodTo);
+      expect(row.periodToOriginal).toBe(periodToOriginal);
+      expect(row.trimReason).toBe('машина ушла с объекта раньше');
+      expect(row.trimmedAt, 'время правки — то, чем считается третий источник').not.toBeNull();
+    }, 180_000);
 
-  it('обе ветви фильтра знают о сокращении: `true` показывает такой лист, `false` его прячет', async () => {
-    const trimmed = await issueWaybill();
-    await trimPeriod(trimmed, 'заказ закрыт фактической датой');
-    // Обычный лист рядом — контроль: без него проверка прошла бы и на фильтре, который вернул всё
-    // подряд, и на фильтре, который не вернул ничего.
-    const plain = await issueWaybill();
+    it('обе ветви фильтра знают о сокращении: `true` показывает такой лист, `false` его прячет', async () => {
+      const trimmed = await issueWaybill();
+      await trimPeriod(trimmed, 'заказ закрыт фактической датой');
+      // Обычный лист рядом — контроль: без него проверка прошла бы и на фильтре, который вернул всё
+      // подряд, и на фильтре, который не вернул ничего.
+      const plain = await issueWaybill();
 
-    expect(await journalHas(trimmed.id, { correction: 'true' })).toBe(true);
-    expect(await journalHas(plain.id, { correction: 'true' })).toBe(false);
+      expect(await journalHas(trimmed.id, { correction: 'true' })).toBe(true);
+      expect(await journalHas(plain.id, { correction: 'true' })).toBe(false);
+
+      /*
+       * Вторая ветвь — не «всё остальное», а собственный вопрос «что шло обычным порядком», и
+       * забытое в ней третье условие соврало бы молча: сокращённый лист стоял бы среди обычных, а
+       * ошибки не случилось бы ни в какой момент.
+       */
+      expect(await journalHas(trimmed.id, { correction: 'false' })).toBe(false);
+      expect(await journalHas(plain.id, { correction: 'false' })).toBe(true);
+
+      // Без отбора журнал показывает оба: фильтр сужает выдачу, а не прячет бумагу из учёта.
+      expect(await journalHas(trimmed.id, {})).toBe(true);
+      expect(await journalHas(plain.id, {})).toBe(true);
+    }, 180_000);
 
     /*
-     * Вторая ветвь — не «всё остальное», а собственный вопрос «что шло обычным порядком», и
-     * забытое в ней третье условие соврало бы молча: сокращённый лист стоял бы среди обычных, а
-     * ошибки не случилось бы ни в какой момент.
+     * ПОВТОРНОЕ СОКРАЩЕНИЕ ЛИСТА — по колонкам (Р12, таблица «При второй и следующей правке»).
+     *
+     * Два случая ниже отличаются от соседних предметом: те спрашивают, как журнал ПОКАЗЫВАЕТ уже
+     * правленый лист, и потому пишут след руками (`trimPeriod`); эти спрашивают, что настоящая
+     * правка делает со следом, который на листе УЖЕ стоит. Рукой такое не проверить по определению:
+     * предмет — само выражение `coalesce(period_to_original, period_to)` и условие
+     * `context.kind !== 'ordinary'`, то есть код, который правку и пишет.
+     *
+     * Поэтому обе правки идут настоящей недельной сверкой (`syncEsm2Waybills`) — тем самым входом,
+     * которым бумагу этой заявки ведут все её двери в режиме `legacy`. Неординарность выражается
+     * ровно так, как её выражает боевой путь: сверка, позванная с проверенной операцией коррекции,
+     * исполняет план видом `backdate`, без неё — видом `ordinary`. Дверь закрытия фактической датой
+     * приносит ту же пару своим исходом (`assignment_tail`/`crew` против `none`), и ставит она тот
+     * же самый `period_trim_correction_id` тем же исполнителем.
+     *
+     * Обе последовательности Р12 названы поимённо и обе стали случаями: неординарная → обычная
+     * (ссылка **снимается**) и обычная → неординарная (ссылка **появляется**). Общего у них три
+     * утверждения, и каждое — отдельный способ соврать в бланке строгой отчётности:
+     * `period_to_original` помнит выписку, а не прошлую правку; тройка «когда, кто, почему»
+     * описывает последнюю; версия растёт каждой правкой, иначе сторож печати (Р21) стоит вхолостую.
      */
-    expect(await journalHas(trimmed.id, { correction: 'false' })).toBe(false);
-    expect(await journalHas(plain.id, { correction: 'false' })).toBe(true);
 
-    // Без отбора журнал показывает оба: фильтр сужает выдачу, а не прячет бумагу из учёта.
-    expect(await journalHas(trimmed.id, {})).toBe(true);
-    expect(await journalHas(plain.id, {})).toBe(true);
-  }, 180_000);
+    /**
+     * Понедельник недели, целиком лежащей внутри одного месяца.
+     *
+     * Берётся следующая неделя, а не текущая: во-первых, лист будущей недели заведомо не отработан
+     * и правится обычным порядком — сцена не зависит от дня, в который её запустили; во-вторых,
+     * месячный разрез (ADR 0142) разбил бы неделю на два листа, и правился бы уже не тот лист,
+     * который выдан. Две недели подряд границу месяца пересечь не могут — в месяце больше семи дней,
+     * — поэтому запасной вариант ровно один.
+     */
+    function wholeMonthWeek(): string {
+      const next = shiftDateKey(weekStartKey(ctx.today), 7);
+      return next.slice(0, 7) === shiftDateKey(next, 6).slice(0, 7) ? next : shiftDateKey(next, 7);
+    }
 
-  /*
-   * ПОВТОРНОЕ СОКРАЩЕНИЕ ЛИСТА — по колонкам (Р12, таблица «При второй и следующей правке»).
-   *
-   * Два случая ниже отличаются от соседних предметом: те спрашивают, как журнал ПОКАЗЫВАЕТ уже
-   * правленый лист, и потому пишут след руками (`trimPeriod`); эти спрашивают, что настоящая
-   * правка делает со следом, который на листе УЖЕ стоит. Рукой такое не проверить по определению:
-   * предмет — само выражение `coalesce(period_to_original, period_to)` и условие
-   * `context.kind !== 'ordinary'`, то есть код, который правку и пишет.
-   *
-   * Поэтому обе правки идут настоящей недельной сверкой (`syncEsm2Waybills`) — тем самым входом,
-   * которым бумагу этой заявки ведут все её двери в режиме `legacy`. Неординарность выражается
-   * ровно так, как её выражает боевой путь: сверка, позванная с проверенной операцией коррекции,
-   * исполняет план видом `backdate`, без неё — видом `ordinary`. Дверь закрытия фактической датой
-   * приносит ту же пару своим исходом (`assignment_tail`/`crew` против `none`), и ставит она тот
-   * же самый `period_trim_correction_id` тем же исполнителем.
-   *
-   * Обе последовательности Р12 названы поимённо и обе стали случаями: неординарная → обычная
-   * (ссылка **снимается**) и обычная → неординарная (ссылка **появляется**). Общего у них три
-   * утверждения, и каждое — отдельный способ соврать в бланке строгой отчётности:
-   * `period_to_original` помнит выписку, а не прошлую правку; тройка «когда, кто, почему»
-   * описывает последнюю; версия растёт каждой правкой, иначе сторож печати (Р21) стоит вхолостую.
-   */
+    /** Учётка по адресу: вторая правка обязана быть чужой — иначе «кто» ничего не доказывает. */
+    async function userIdOf(email: string): Promise<string> {
+      const rows = await ctx.db.execute<{ id: string }>(
+        sql`SELECT id FROM users WHERE email = ${email}`,
+      );
+      return rows.rows[0]!.id;
+    }
 
-  /**
-   * Понедельник недели, целиком лежащей внутри одного месяца.
-   *
-   * Берётся следующая неделя, а не текущая: во-первых, лист будущей недели заведомо не отработан
-   * и правится обычным порядком — сцена не зависит от дня, в который её запустили; во-вторых,
-   * месячный разрез (ADR 0142) разбил бы неделю на два листа, и правился бы уже не тот лист,
-   * который выдан. Две недели подряд границу месяца пересечь не могут — в месяце больше семи дней,
-   * — поэтому запасной вариант ровно один.
-   */
-  function wholeMonthWeek(): string {
-    const next = shiftDateKey(weekStartKey(ctx.today), 7);
-    return next.slice(0, 7) === shiftDateKey(next, 6).slice(0, 7) ? next : shiftDateKey(next, 7);
-  }
-
-  /** Учётка по адресу: вторая правка обязана быть чужой — иначе «кто» ничего не доказывает. */
-  async function userIdOf(email: string): Promise<string> {
-    const rows = await ctx.db.execute<{ id: string }>(
-      sql`SELECT id FROM users WHERE email = ${email}`,
-    );
-    return rows.rows[0]!.id;
-  }
-
-  /**
-   * Строка операции журнала. Заводится прямой записью: предмет случая — след правки на листе, а не
-   * дверь, эту операцию порождающая; проходить дверь ради ссылки значило бы проверять чужой модуль.
-   * Вид `esm2` — тот самый, под которым бумагу заявки правят задним числом.
-   */
-  async function correctionRow(actorUserId: string, reason: string): Promise<string> {
-    const rows = await ctx.db.execute<{ id: string }>(sql`
+    /**
+     * Строка операции журнала. Заводится прямой записью: предмет случая — след правки на листе, а не
+     * дверь, эту операцию порождающая; проходить дверь ради ссылки значило бы проверять чужой модуль.
+     * Вид `esm2` — тот самый, под которым бумагу заявки правят задним числом.
+     */
+    async function correctionRow(actorUserId: string, reason: string): Promise<string> {
+      const rows = await ctx.db.execute<{ id: string }>(sql`
       INSERT INTO waybill_corrections (operation_id, fingerprint, kind, reason, actor_user_id)
       VALUES (${uuid()}, ${'тест: отпечаток не проверяется'}, 'esm2', ${reason}, ${actorUserId})
       RETURNING id`);
-    return rows.rows[0]!.id;
-  }
+      return rows.rows[0]!.id;
+    }
 
-  /** Настоящая недельная сверка: с проверенной операцией — неординарная, без неё — обычная. */
-  async function syncPaper(
-    requestId: string,
-    reason: string,
-    options: { actorId?: string; correctionId?: string } = {},
-  ): Promise<void> {
-    const { syncEsm2Waybills } = await import('../src/services/waybill-esm2');
-    await ctx.db.transaction(async (tx) => {
-      await syncEsm2Waybills(tx, {
-        requestId,
-        actor: { id: options.actorId ?? ctx.adminId },
-        reason,
-        ...(options.correctionId
-          ? { correction: { id: options.correctionId, unlockWaybillIds: [] } }
-          : {}),
+    /** Настоящая недельная сверка: с проверенной операцией — неординарная, без неё — обычная. */
+    async function syncPaper(
+      requestId: string,
+      reason: string,
+      options: { actorId?: string; correctionId?: string } = {},
+    ): Promise<void> {
+      const { syncEsm2Waybills } = await import('../src/services/waybill-esm2');
+      await ctx.db.transaction(async (tx) => {
+        await syncEsm2Waybills(tx, {
+          requestId,
+          actor: { id: options.actorId ?? ctx.adminId },
+          reason,
+          ...(options.correctionId
+            ? { correction: { id: options.correctionId, unlockWaybillIds: [] } }
+            : {}),
+        });
       });
-    });
-  }
+    }
 
-  /** Срок заказа: его и двигают все входы сокращения — правка листа идёт следом за ним. */
-  async function setTermTo(requestId: string, dateTo: string): Promise<void> {
-    await ctx.db.execute(sql`
+    /** Срок заказа: его и двигают все входы сокращения — правка листа идёт следом за ним. */
+    async function setTermTo(requestId: string, dateTo: string): Promise<void> {
+      await ctx.db.execute(sql`
       UPDATE special_equipment_request_details SET date_to = ${dateTo}
        WHERE request_id = ${requestId}`);
-  }
+    }
 
-  /** Действующие листы заказа: правка не расходует номера, и их число обязано остаться прежним. */
-  async function activeSheetIds(requestId: string): Promise<string[]> {
-    const rows = await ctx.db.execute<{ id: string }>(sql`
+    /** Действующие листы заказа: правка не расходует номера, и их число обязано остаться прежним. */
+    async function activeSheetIds(requestId: string): Promise<string[]> {
+      const rows = await ctx.db.execute<{ id: string }>(sql`
       SELECT id FROM waybills
        WHERE source_request_id = ${requestId} AND status <> 'cancelled'
        ORDER BY period_from`);
-    return rows.rows.map((row) => row.id);
-  }
+      return rows.rows.map((row) => row.id);
+    }
 
-  /** След правки прямо из строки листа: журнал показывает его же, но держит именно она. */
-  async function trimTrail(sheetId: string): Promise<{
-    periodTo: string;
-    periodToOriginal: string | null;
-    reason: string;
-    trimmedBy: string | null;
-    trimmedAt: string | null;
-    correctionId: string | null;
-    version: number;
-  }> {
-    const rows = await ctx.db.execute<{
-      period_to: string;
-      period_to_original: string | null;
-      period_trim_reason: string;
-      period_trimmed_by: string | null;
-      period_trimmed_at: string | null;
-      period_trim_correction_id: string | null;
+    /** След правки прямо из строки листа: журнал показывает его же, но держит именно она. */
+    async function trimTrail(sheetId: string): Promise<{
+      periodTo: string;
+      periodToOriginal: string | null;
+      reason: string;
+      trimmedBy: string | null;
+      trimmedAt: string | null;
+      correctionId: string | null;
       version: number;
-    }>(sql`
+    }> {
+      const rows = await ctx.db.execute<{
+        period_to: string;
+        period_to_original: string | null;
+        period_trim_reason: string;
+        period_trimmed_by: string | null;
+        period_trimmed_at: string | null;
+        period_trim_correction_id: string | null;
+        version: number;
+      }>(sql`
       SELECT period_to, period_to_original, period_trim_reason, period_trimmed_by,
              period_trimmed_at::text AS period_trimmed_at, period_trim_correction_id, version
         FROM waybills WHERE id = ${sheetId}`);
-    const row = rows.rows[0]!;
-    return {
-      periodTo: row.period_to,
-      periodToOriginal: row.period_to_original,
-      reason: row.period_trim_reason,
-      trimmedBy: row.period_trimmed_by,
-      trimmedAt: row.period_trimmed_at,
-      correctionId: row.period_trim_correction_id,
-      version: Number(row.version),
-    };
-  }
+      const row = rows.rows[0]!;
+      return {
+        periodTo: row.period_to,
+        periodToOriginal: row.period_to_original,
+        reason: row.period_trim_reason,
+        trimmedBy: row.period_trimmed_by,
+        trimmedAt: row.period_trimmed_at,
+        correctionId: row.period_trim_correction_id,
+        version: Number(row.version),
+      };
+    }
 
-  /**
-   * Заказ, у которого выдан один лист на всю неделю, — сцена обеих последовательностей.
-   *
-   * Срок переставляется прямой записью, а лист выписывается настоящей сверкой по нему: заводить
-   * заказ будущей неделей через дверь нельзя (`issueWaybill` берёт заявку в работу сегодняшним
-   * днём), а выписывать бланк руками — значит проверять правку на бумаге, которой портал не
-   * выписывал.
-   */
-  async function weekSheet(): Promise<{
-    requestId: string;
-    sheetId: string;
-    from: string;
-    to: string;
-  }> {
-    const issued = await issueWaybill();
-    const owner = await ctx.db.execute<{ request_id: string }>(
-      sql`SELECT source_request_id AS request_id FROM waybills WHERE id = ${issued.id}`,
-    );
-    const requestId = owner.rows[0]!.request_id;
-    const from = wholeMonthWeek();
-    const to = shiftDateKey(from, 6);
-    await ctx.db.execute(sql`
+    /**
+     * Заказ, у которого выдан один лист на всю неделю, — сцена обеих последовательностей.
+     *
+     * Срок переставляется прямой записью, а лист выписывается настоящей сверкой по нему: заводить
+     * заказ будущей неделей через дверь нельзя (`issueWaybill` берёт заявку в работу сегодняшним
+     * днём), а выписывать бланк руками — значит проверять правку на бумаге, которой портал не
+     * выписывал.
+     */
+    async function weekSheet(): Promise<{
+      requestId: string;
+      sheetId: string;
+      from: string;
+      to: string;
+    }> {
+      const issued = await issueWaybill();
+      const owner = await ctx.db.execute<{ request_id: string }>(
+        sql`SELECT source_request_id AS request_id FROM waybills WHERE id = ${issued.id}`,
+      );
+      const requestId = owner.rows[0]!.request_id;
+      const from = wholeMonthWeek();
+      const to = shiftDateKey(from, 6);
+      await ctx.db.execute(sql`
       UPDATE special_equipment_request_details SET date_from = ${from}, date_to = ${to}
        WHERE request_id = ${requestId}`);
-    await syncPaper(requestId, 'сцена теста: бумага на всю неделю');
+      await syncPaper(requestId, 'сцена теста: бумага на всю неделю');
 
-    const active = await ctx.db.execute<{
-      id: string;
-      period_from: string;
-      period_to: string;
-    }>(sql`
+      const active = await ctx.db.execute<{
+        id: string;
+        period_from: string;
+        period_to: string;
+      }>(sql`
       SELECT id, period_from, period_to FROM waybills
        WHERE source_request_id = ${requestId} AND status <> 'cancelled'`);
-    expect(active.rows.length, 'у заказа ровно один действующий недельный лист').toBe(1);
-    const sheet = active.rows[0]!;
-    expect(sheet.period_from).toBe(from);
-    expect(sheet.period_to).toBe(to);
-    const trail = await trimTrail(sheet.id);
-    expect(trail.periodToOriginal, 'выданный лист следа правки не носит').toBeNull();
-    return { requestId, sheetId: sheet.id, from, to };
-  }
+      expect(active.rows.length, 'у заказа ровно один действующий недельный лист').toBe(1);
+      const sheet = active.rows[0]!;
+      expect(sheet.period_from).toBe(from);
+      expect(sheet.period_to).toBe(to);
+      const trail = await trimTrail(sheet.id);
+      expect(trail.periodToOriginal, 'выданный лист следа правки не носит').toBeNull();
+      return { requestId, sheetId: sheet.id, from, to };
+    }
 
-  it('неординарная правка, а следом обычная: ссылка на операцию снимается, «каким выдан» помнит выписку', async () => {
-    const { requestId, sheetId, from, to } = await weekSheet();
-    const issuedVersion = (await trimTrail(sheetId)).version;
-    const dispatcherId = await userIdOf(DISPATCHER_EMAIL);
-    const correctionId = await correctionRow(dispatcherId, 'операция: неделя переоформлена');
+    it('неординарная правка, а следом обычная: ссылка на операцию снимается, «каким выдан» помнит выписку', async () => {
+      const { requestId, sheetId, from, to } = await weekSheet();
+      const issuedVersion = (await trimTrail(sheetId)).version;
+      const dispatcherId = await userIdOf(DISPATCHER_EMAIL);
+      const correctionId = await correctionRow(dispatcherId, 'операция: неделя переоформлена');
 
-    // Первая правка — неординарная: сверка идёт под проверенной операцией, и лист обязан на неё
-    // сослаться (Р12: `assignment_tail` — такая же операция журнала, как `crew`).
-    await setTermTo(requestId, shiftDateKey(from, 4));
-    await syncPaper(requestId, 'ТЕСТ: сокращение под операцией журнала', {
-      actorId: dispatcherId,
-      correctionId,
-    });
-    const first = await trimTrail(sheetId);
-    expect(first.periodTo).toBe(shiftDateKey(from, 4));
-    expect(first.periodToOriginal, 'первая правка и запоминает, каким лист выдан').toBe(to);
-    expect(first.correctionId).toBe(correctionId);
-    expect(first.trimmedBy).toBe(dispatcherId);
-    expect(first.reason).toBe('ТЕСТ: сокращение под операцией журнала');
-    expect(first.version).toBe(issuedVersion + 1);
+      // Первая правка — неординарная: сверка идёт под проверенной операцией, и лист обязан на неё
+      // сослаться (Р12: `assignment_tail` — такая же операция журнала, как `crew`).
+      await setTermTo(requestId, shiftDateKey(from, 4));
+      await syncPaper(requestId, 'ТЕСТ: сокращение под операцией журнала', {
+        actorId: dispatcherId,
+        correctionId,
+      });
+      const first = await trimTrail(sheetId);
+      expect(first.periodTo).toBe(shiftDateKey(from, 4));
+      expect(first.periodToOriginal, 'первая правка и запоминает, каким лист выдан').toBe(to);
+      expect(first.correctionId).toBe(correctionId);
+      expect(first.trimmedBy).toBe(dispatcherId);
+      expect(first.reason).toBe('ТЕСТ: сокращение под операцией журнала');
+      expect(first.version).toBe(issuedVersion + 1);
 
-    // Вторая — обычная, другим человеком и с другой причиной.
-    await setTermTo(requestId, shiftDateKey(from, 2));
-    await syncPaper(requestId, 'ТЕСТ: заказ закрыт фактической датой', { actorId: ctx.adminId });
-    const second = await trimTrail(sheetId);
-    expect(second.periodTo).toBe(shiftDateKey(from, 2));
-    /*
-     * Главное утверждение последовательности: ссылка снята. Оставь её обычная правка — журнал
-     * объяснял бы нынешний вид листа чужим действием, которое к нему уже не относится, а отбор
-     * «что делали задним числом» показывал бы бланк, задним числом не правленый.
-     */
-    expect(second.correctionId, 'обычная правка ссылку на операцию снимает').toBeNull();
-    // «Каким выдан» переписать нельзя: печатная графа на площадке по-прежнему говорит про воскресенье.
-    expect(second.periodToOriginal, 'колонка помнит выписку, а не прошлую правку').toBe(to);
-    // Тройка «когда, кто, почему» описывает последнюю правку целиком, а не по частям.
-    expect(second.trimmedBy).toBe(ctx.adminId);
-    expect(second.reason).toBe('ТЕСТ: заказ закрыт фактической датой');
-    expect(second.trimmedAt! >= first.trimmedAt!).toBe(true);
-    // Версия растёт каждой правкой: на ней стоит сторож печати (Р21).
-    expect(second.version).toBe(issuedVersion + 2);
-    // Номер не сгорел и лист остался тем же: правка — на месте, а не пара «аннулировать плюс выписать».
-    expect(await activeSheetIds(requestId)).toEqual([sheetId]);
-  }, 180_000);
+      // Вторая — обычная, другим человеком и с другой причиной.
+      await setTermTo(requestId, shiftDateKey(from, 2));
+      await syncPaper(requestId, 'ТЕСТ: заказ закрыт фактической датой', { actorId: ctx.adminId });
+      const second = await trimTrail(sheetId);
+      expect(second.periodTo).toBe(shiftDateKey(from, 2));
+      /*
+       * Главное утверждение последовательности: ссылка снята. Оставь её обычная правка — журнал
+       * объяснял бы нынешний вид листа чужим действием, которое к нему уже не относится, а отбор
+       * «что делали задним числом» показывал бы бланк, задним числом не правленый.
+       */
+      expect(second.correctionId, 'обычная правка ссылку на операцию снимает').toBeNull();
+      // «Каким выдан» переписать нельзя: печатная графа на площадке по-прежнему говорит про воскресенье.
+      expect(second.periodToOriginal, 'колонка помнит выписку, а не прошлую правку').toBe(to);
+      // Тройка «когда, кто, почему» описывает последнюю правку целиком, а не по частям.
+      expect(second.trimmedBy).toBe(ctx.adminId);
+      expect(second.reason).toBe('ТЕСТ: заказ закрыт фактической датой');
+      expect(second.trimmedAt! >= first.trimmedAt!).toBe(true);
+      // Версия растёт каждой правкой: на ней стоит сторож печати (Р21).
+      expect(second.version).toBe(issuedVersion + 2);
+      // Номер не сгорел и лист остался тем же: правка — на месте, а не пара «аннулировать плюс выписать».
+      expect(await activeSheetIds(requestId)).toEqual([sheetId]);
+    }, 180_000);
 
-  it('обычная правка, а следом неординарная: ссылка на операцию появляется, а «каким выдан» не двигается', async () => {
-    const { requestId, sheetId, from, to } = await weekSheet();
-    const issuedVersion = (await trimTrail(sheetId)).version;
-    const dispatcherId = await userIdOf(DISPATCHER_EMAIL);
+    it('обычная правка, а следом неординарная: ссылка на операцию появляется, а «каким выдан» не двигается', async () => {
+      const { requestId, sheetId, from, to } = await weekSheet();
+      const issuedVersion = (await trimTrail(sheetId)).version;
+      const dispatcherId = await userIdOf(DISPATCHER_EMAIL);
 
-    await setTermTo(requestId, shiftDateKey(from, 4));
-    await syncPaper(requestId, 'ТЕСТ: обычное сокращение срока', { actorId: ctx.adminId });
-    const first = await trimTrail(sheetId);
-    expect(first.periodTo).toBe(shiftDateKey(from, 4));
-    expect(first.periodToOriginal).toBe(to);
-    expect(first.correctionId, 'обычной правке ссылаться не на что').toBeNull();
-    expect(first.trimmedBy).toBe(ctx.adminId);
-    expect(first.version).toBe(issuedVersion + 1);
+      await setTermTo(requestId, shiftDateKey(from, 4));
+      await syncPaper(requestId, 'ТЕСТ: обычное сокращение срока', { actorId: ctx.adminId });
+      const first = await trimTrail(sheetId);
+      expect(first.periodTo).toBe(shiftDateKey(from, 4));
+      expect(first.periodToOriginal).toBe(to);
+      expect(first.correctionId, 'обычной правке ссылаться не на что').toBeNull();
+      expect(first.trimmedBy).toBe(ctx.adminId);
+      expect(first.version).toBe(issuedVersion + 1);
 
-    const correctionId = await correctionRow(dispatcherId, 'операция: неделя переоформлена');
-    await setTermTo(requestId, shiftDateKey(from, 2));
-    await syncPaper(requestId, 'ТЕСТ: сокращение под операцией журнала', {
-      actorId: dispatcherId,
-      correctionId,
-    });
-    const second = await trimTrail(sheetId);
-    expect(second.periodTo).toBe(shiftDateKey(from, 2));
-    // Обратная сторона того же правила: ссылка появляется у листа, который её не имел.
-    expect(second.correctionId, 'неординарная правка ссылку ставит').toBe(correctionId);
-    expect(second.periodToOriginal, 'колонка помнит выписку, а не прошлую правку').toBe(to);
-    expect(second.trimmedBy).toBe(dispatcherId);
-    expect(second.reason).toBe('ТЕСТ: сокращение под операцией журнала');
-    expect(second.trimmedAt! >= first.trimmedAt!).toBe(true);
-    expect(second.version).toBe(issuedVersion + 2);
-    expect(await activeSheetIds(requestId)).toEqual([sheetId]);
+      const correctionId = await correctionRow(dispatcherId, 'операция: неделя переоформлена');
+      await setTermTo(requestId, shiftDateKey(from, 2));
+      await syncPaper(requestId, 'ТЕСТ: сокращение под операцией журнала', {
+        actorId: dispatcherId,
+        correctionId,
+      });
+      const second = await trimTrail(sheetId);
+      expect(second.periodTo).toBe(shiftDateKey(from, 2));
+      // Обратная сторона того же правила: ссылка появляется у листа, который её не имел.
+      expect(second.correctionId, 'неординарная правка ссылку ставит').toBe(correctionId);
+      expect(second.periodToOriginal, 'колонка помнит выписку, а не прошлую правку').toBe(to);
+      expect(second.trimmedBy).toBe(dispatcherId);
+      expect(second.reason).toBe('ТЕСТ: сокращение под операцией журнала');
+      expect(second.trimmedAt! >= first.trimmedAt!).toBe(true);
+      expect(second.version).toBe(issuedVersion + 2);
+      expect(await activeSheetIds(requestId)).toEqual([sheetId]);
 
-    // И журнал видит правленый лист правленым обеими правками подряд: метку поднимает сам факт
-    // правки периода, а не ссылка на операцию (Э11).
-    const row = await journalRow(sheetId);
-    expect(row.isCorrection).toBe(true);
-    expect(row.periodToOriginal).toBe(to);
-    expect(row.trimReason).toBe('ТЕСТ: сокращение под операцией журнала');
-  }, 180_000);
+      // И журнал видит правленый лист правленым обеими правками подряд: метку поднимает сам факт
+      // правки периода, а не ссылка на операцию (Э11).
+      const row = await journalRow(sheetId);
+      expect(row.isCorrection).toBe(true);
+      expect(row.periodToOriginal).toBe(to);
+      expect(row.trimReason).toBe('ТЕСТ: сокращение под операцией журнала');
+    }, 180_000);
   });
 });
