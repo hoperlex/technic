@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen } from '@testing-library/react';
 import { useLocation } from 'react-router';
-import type {
-  GarageVehicleDto,
-  GarageVehicleListDto,
-  GarageVehiclesSummaryDto,
-  Role,
-  VehicleRouteRequestDto,
-  WaybillDto,
+import {
+  permissionsFor,
+  type GarageVehicleDto,
+  type GarageVehicleListDto,
+  type GarageVehiclesSummaryDto,
+  type Role,
+  type VehicleRouteRequestDto,
+  type WaybillDto,
 } from '@technic/contracts';
 import { json, mockHttp, type RouteMap } from './http';
 import { renderWithUser } from './render';
@@ -35,12 +36,15 @@ import { GarageVehiclesTab } from '../src/pages/garage/GarageVehiclesTab';
  *   удобство, а дыра: показали бы то, чего роли не положено, и без адреса, по которому это
  *   заметно.
  *
- * Последнее проверяется на живых экранах механика (§3.5): у него есть и журнал листов, и гараж
- * (`waybills.read`, `garage.read`), а прав на заявки и на ход заявок нет вовсе
- * (`packages/contracts/src/permissions.ts` — `mechanic`). Статус-независимый адрес окна
- * (`?request=…`) снёс бы этот барьер, не будь обёрток `vehicleRequestViewLink` и
- * `vehicleRouteLink`: талоны журнала и заявки занятости стали бы для механика ссылками,
- * кончающимися сообщением «Заявка не найдена или недоступна».
+ * The last point is checked on live mechanic screens (§3.5): the role holds both the waybill journal
+ * and the garage (`waybills.read`, `garage.read`). Since ADR 0241 it also reads requests
+ * (`vehicleRequests.read`) but still does not move them (`vehicleRequests.status`;
+ * `packages/contracts/src/permissions.ts`, `mechanic`), so the two numbers part ways: a request
+ * number opens the window, a route number stays text. The status-independent window address
+ * (`?request=…`) would knock the barrier down were it not for the wrappers
+ * `vehicleRequestViewLink` and `vehicleRouteLink`: for an account without the right, journal
+ * vouchers and occupancy requests would turn into links ending in the message «Заявка не найдена
+ * или недоступна».
  */
 
 /** Адрес страницы под ссылкой: ушли по нему или остались там, где стояли. */
@@ -294,34 +298,112 @@ const GARAGE_ROUTES: RouteMap = {
 };
 
 /**
- * Обе роли службы главного механика: набор прав у них разный (главный ещё списывает бланки и
- * ведёт водителей), а граница здесь одна и та же — заявок нет ни у того, ни у другого.
+ * Both roles of the chief mechanic's service: their sets differ (the chief also cancels blanks and
+ * runs drivers), but the boundary here is the same — both read requests since ADR 0241 and neither
+ * moves them, so neither may open a route.
  */
 const MECHANICS: Role[] = ['mechanic', 'chief_mechanic'];
 
-describe('барьер механика: номера заявок и рейса', () => {
-  it('в журнале путевых листов остаются текстом, и клик по ним ничего не открывает', async () => {
+/**
+ * A mechanic whose session refresh took `vehicleRequests.read` away. No live role holds the journal
+ * or the garage without that read since ADR 0241 gave it to the mechanics, so the barrier of
+ * `vehicleRequestViewLink` on these two screens is kept by a constructed set: losing the right on
+ * the fly must turn the number back into text, not leave a link that ends in "not found".
+ */
+const withoutRequestRead = (role: Role) =>
+  authUser({
+    role,
+    permissions: permissionsFor({
+      role,
+      counterpartyType: null,
+      addons: [],
+      grantPermissions: [],
+    }).filter((permission) => permission !== 'vehicleRequests.read'),
+  });
+
+/** The journal screen with its filter-bar directories; the mechanic reads drivers, vehicles and sites alike. */
+function renderJournal(user: ReturnType<typeof authUser>) {
+  mockHttp({
+    'GET /waybills': () => json(list([WAYBILL])),
+    'GET /vehicles': () => json(emptyList()),
+    'GET /drivers': () => json(emptyList()),
+    'GET /objects': () => json(emptyList()),
+  });
+  return renderWithUser(<WaybillsPage />, { user });
+}
+
+function renderGarageSlice(user: ReturnType<typeof authUser>) {
+  mockHttp(GARAGE_ROUTES);
+  return renderWithUser(<GarageVehiclesTab date={ON_DATE} dayControls={null} />, { user });
+}
+
+describe('барьер механика: рейс текстом, заявка окном', () => {
+  it('в журнале путевых листов номер рейса — текст, а номер заявки открывает окно заявки', async () => {
     for (const role of MECHANICS) {
-      mockHttp({
-        'GET /waybills': () => json(list([WAYBILL])),
-        // Filter-bar directories: the mechanic reads drivers, vehicles and sites alike.
-        'GET /vehicles': () => json(emptyList()),
-        'GET /drivers': () => json(emptyList()),
-        'GET /objects': () => json(emptyList()),
-      });
-      const { routeModal, unmount } = renderWithUser(<WaybillsPage />, {
-        user: authUser({ role }),
-      });
+      const { routeModal, unmount } = renderJournal(authUser({ role }));
 
       // Журнал механику положен целиком — вопрос только в номерах чужих записей в нём.
       expect(await screen.findByText('260604-646-00000004897'), role).toBeDefined();
 
-      // Рейс: `vehicleRouteLink` вернул `null` — `vehicleRequests.status` у роли нет.
+      // Route: `vehicleRouteLink` returned `null` — the role has no `vehicleRequests.status`.
       expect(linkFor('Р-12'), role).toBeNull();
       expect(screen.getByText('Р-12'), role).toBeDefined();
-      // Талон заказчика: `vehicleRequestViewLink` вернул `null` — нет `vehicleRequests.read`.
-      // Номер стоит в строке «1. ТС-501 — Объект А», поэтому опознаётся вхождением.
+      // Request: `vehicleRequestViewLink` follows `vehicleRequests.read`, which the mechanics hold
+      // since ADR 0241. The number sits in the line «1. ТС-501 — Объект А», so it is found by
+      // inclusion.
+      expect(linkFor('ТС-501'), role).not.toBeNull();
+
+      fireEvent.click(screen.getByText('Р-12'));
+      expect(routeModal.openRoute, role).not.toHaveBeenCalled();
+      expect(routeModal.openRequest, role).not.toHaveBeenCalled();
+
+      fireEvent.click(linkFor('ТС-501')!);
+      expect(routeModal.openRequest, role).toHaveBeenCalledExactlyOnceWith('req-1');
+      expect(routeModal.openRoute, role).not.toHaveBeenCalled();
+
+      unmount();
+    }
+  });
+
+  it('в срезе гаража — то же, а номер бланка ссылкой остаётся', async () => {
+    for (const role of MECHANICS) {
+      const { routeModal, unmount } = renderGarageSlice(authUser({ role }));
+
+      expect(await screen.findByText('Е646СК799'), role).toBeDefined();
+
+      expect(linkFor('Р-12'), role).toBeNull();
+      expect(screen.getByText('Р-12'), role).toBeDefined();
+      expect(linkFor('ТС-501'), role).not.toBeNull();
+      /*
+       * Контроль на месте: журнал листов механику положен, и номер бланка в той же строке
+       * остался настоящей ссылкой. Без него тест проходил бы и на срезе, не отрисовавшем ссылок
+       * вовсе, — то есть проверял бы поломку вместо права.
+       */
+      expect(linkFor('260604-646-00000004897'), role).not.toBeNull();
+
+      fireEvent.click(screen.getByText('Р-12'));
+      expect(routeModal.openRoute, role).not.toHaveBeenCalled();
+      expect(routeModal.openRequest, role).not.toHaveBeenCalled();
+
+      fireEvent.click(linkFor('ТС-501')!);
+      expect(routeModal.openRequest, role).toHaveBeenCalledExactlyOnceWith('req-1');
+      expect(routeModal.openRoute, role).not.toHaveBeenCalled();
+
+      unmount();
+    }
+  });
+});
+
+describe('без чтения заявок: номер заявки тоже текст', () => {
+  it('в журнале путевых листов', async () => {
+    for (const role of MECHANICS) {
+      const { routeModal, unmount } = renderJournal(withoutRequestRead(role));
+
+      expect(await screen.findByText('260604-646-00000004897'), role).toBeDefined();
+
+      expect(linkFor('Р-12'), role).toBeNull();
       expect(linkFor('ТС-501'), role).toBeNull();
+      expect(screen.getByText(/ТС-501/u), role).toBeDefined();
 
       fireEvent.click(screen.getByText('Р-12'));
       fireEvent.click(screen.getByText(/ТС-501/u));
@@ -332,24 +414,16 @@ describe('барьер механика: номера заявок и рейса
     }
   });
 
-  it('в срезе гаража — тоже текст, а номер бланка ссылкой остаётся', async () => {
+  it('в срезе гаража, при этом номер бланка ссылкой остаётся', async () => {
     for (const role of MECHANICS) {
-      mockHttp(GARAGE_ROUTES);
-      const { routeModal, unmount } = renderWithUser(
-        <GarageVehiclesTab date={ON_DATE} dayControls={null} />,
-        { user: authUser({ role }) },
-      );
+      const { routeModal, unmount } = renderGarageSlice(withoutRequestRead(role));
 
       expect(await screen.findByText('Е646СК799'), role).toBeDefined();
 
       expect(linkFor('Р-12'), role).toBeNull();
-      expect(screen.getByText('Р-12'), role).toBeDefined();
       expect(linkFor('ТС-501'), role).toBeNull();
-      /*
-       * Контроль на месте: журнал листов механику положен, и номер бланка в той же строке
-       * остался настоящей ссылкой. Без него тест проходил бы и на срезе, не отрисовавшем ссылок
-       * вовсе, — то есть проверял бы поломку вместо права.
-       */
+      expect(screen.getByText(/ТС-501/u), role).toBeDefined();
+      // The same on-the-spot control as above: the screen does render links for what the role may open.
       expect(linkFor('260604-646-00000004897'), role).not.toBeNull();
 
       fireEvent.click(screen.getByText('Р-12'));

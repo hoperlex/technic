@@ -230,11 +230,19 @@ describe('адрес окон: запись, которой нет', () => {
 
 describe('адрес окон: право на окно', () => {
   /**
-   * Механик — не «роль поменьше», а точная граница правила: журнал листов и гараж у него есть
-   * (`waybills.read`, `garage.read`), а `vehicleRequests.status` и `vehicleRequests.read` нет
-   * вовсе. Ровно он и приходит по чужой ссылке на рейс — из письма или пересланной строки адреса.
+   * The mechanic is the exact boundary of the route window, not just "a smaller role": the waybill
+   * journal and the garage are theirs (`waybills.read`, `garage.read`), but `vehicleRequests.status`
+   * is not, and `canOpenRoute` asks for it. That is exactly who arrives by someone else's link to a
+   * route, from a letter or a forwarded address line.
    */
   const mechanic = () => authUser({ role: 'mechanic' });
+
+  /**
+   * The request window is closed by `vehicleRequests.read`, which the mechanics hold since ADR 0241,
+   * so they are no longer the boundary of this rule. The commandant is a live role with no
+   * `vehicleRequests.read` at all (`docs/access-model.md`, request modules).
+   */
+  const withoutRequestRead = () => authUser({ role: 'commandant' });
 
   it('без права на рейс ?route= снимается с сообщением и без запроса на сервер', async () => {
     const http = mockHttp({
@@ -263,7 +271,7 @@ describe('адрес окон: право на окно', () => {
     const http = mockHttp({
       'GET /vehicle-requests/:id': () => json(REQUEST),
     });
-    renderScene('/vehicle-requests?request=vr-1', mechanic());
+    renderScene('/vehicle-requests?request=vr-1', withoutRequestRead());
 
     await expectMessage('Заявки на технику вам недоступны');
     await waitFor(() => expect(address()).toBe('/vehicle-requests'));
