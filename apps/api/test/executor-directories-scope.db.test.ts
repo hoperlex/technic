@@ -9,33 +9,33 @@ import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 
 /**
- * WHAT AN EXTERNAL EXECUTOR READS FROM THE DIRECTORIES (owner decision O16 of 03.11.2026,
- * `docs/mechanization-lessor-receipt-plan.md`; journal card «сузить справочники для всех
- * исполнителей»).
+ * WHAT AN EXTERNAL EXECUTOR READS FROM THE DIRECTORIES (owner decision O16 of 03.11.2026, its scope
+ * answered by the owner on 04.12.2026).
  *
- * The executor role's base set is `directories.read` alone (`packages/contracts/src/permissions.ts`,
- * `ROLE_PERMISSIONS.operator`), and that one right opens every directory read to every executor
- * account: waste operator, vehicle lessor, mechanization lessor, service company. O16 decided to
- * narrow it, but did NOT say to what — which counterparties, which fields, which other
- * directories. That scope is the owner's to decide, so this file holds only two kinds of case:
+ * An executor account (waste operator, vehicle lessor, mechanization lessor, service company) no
+ * longer holds the company-wide `directories.read`. What it reads instead:
  *
- * 1. CHARACTERIZATION (green on the base): the directory reads each executor kind's own portal
- *    screens make today. Any narrowing must keep them or change the screen in the same release —
- *    an old tab still makes these calls, and a 403 there is an error on the executor's work page.
- *    The web call site is named next to every case.
+ * - counterparties: id and name of counterparties of ITS OWN TYPE only — no INN, e-mail, internal
+ *   comment, synonyms or site links, and no other type at all (Q1);
+ * - sites: all of them, but without the waste operators serving each site (Q2);
+ * - departments: all, as before (Q3);
+ * - the vehicle lessor's fleet filter: only its own vehicles (Q4);
+ * - waste prices: no price list; the price lookup only for the caller's own operator (Q5);
+ * - the mechanization lessor: the same general rule as the others, not a separate closure (Q6).
  *
- * 2. EXPOSURES NO EXECUTOR WORK PATH USES (red on the base, by design): data the code proves no
- *    executor screen reads. They are written mechanism-neutral — the assertion is "the foreign
- *    value is not in the answer", which a 403, a row filter or a stripped field all satisfy — so
- *    they do not pick the design for the owner. They turn green when the narrowing lands.
+ * Two kinds of case live here, and the difference matters when one of them goes red:
  *
- * Every "cannot read X" case that WOULD encode an undecided rule (another site, another department,
- * another lessor's vehicle) is deliberately absent: it lives as a proposed test per option in the
- * stream's design note, not here.
+ * 1. SCREEN READS — the directory reads each executor kind's portal screens make (the web call
+ *    site is named next to each). They were green before the narrowing and must stay green after
+ *    it: an open tab of the previous bundle keeps making exactly these calls, and a 403 here is an
+ *    error on the executor's work page, not a closed leak.
  *
- * OWN DATABASE, NOT THE SHARED ONE: the exposure cases list whole directories and search the body
- * for foreign values, so rows of a parallel run in a shared base would only add noise; a fresh base
- * makes "the seeded foreign row" the only foreign row that matters.
+ * 2. THE RULE — what the executor must no longer receive. Written as "the foreign value is not in
+ *    the answer", so a 403, a filtered row and an emptied field all satisfy it: the cases state the
+ *    owner's rule, the route conditions state the mechanism (`access-manifest.ts`).
+ *
+ * OWN DATABASE, NOT THE SHARED ONE: the rule cases list whole directories and search the body for
+ * foreign values, so rows of a parallel run in a shared base would only add noise.
  *
  *   TEST_DATABASE_URL=postgres://technic:technic@localhost:5433/postgres \
  *     pnpm --filter @technic/api exec vitest run executor-directories-scope
@@ -78,15 +78,17 @@ interface Ctx {
   executors: Record<ExecutorKind, { auth: Auth; own: SeededCounterparty }>;
   /** A second counterparty of every executor type: nobody's own, the "foreign" side. */
   foreign: Record<ExecutorKind, SeededCounterparty>;
+  /** A site served by both waste operators: its operator links are what Q2 strips. */
   objectId: string;
-  objectName: string;
   departmentId: string;
-  departmentName: string;
   wasteTypeId: string;
   /** The price row of the executor's own waste operator: the one its completion window resolves. */
   ownTariffId: string;
-  /** The price row of the foreign waste operator: read by the price-list registry only. */
+  /** The price row of the foreign waste operator. */
   foreignTariffId: string;
+  /** A rental vehicle of the executor vehicle lessor, and one of the foreign lessor (Q4). */
+  ownVehicleId: string;
+  foreignVehicleId: string;
 }
 
 let ctx: Ctx;
@@ -134,6 +136,8 @@ function uniqueInn(): string {
 function privateValues(c: SeededCounterparty): string[] {
   return [c.inn, c.email, c.comment];
 }
+
+const ids = (res: { json: () => { items: { id: string }[] } }) => res.json().items.map((r) => r.id);
 
 describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
   beforeAll(async () => {
@@ -213,14 +217,18 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
       executors[kind].auth = await login(await makeExecutor(own));
     }
 
-    const objectName = `Площадка исполнителей ${RUN}`;
     const objectRow = await db.execute<{ id: string }>(sql`
       INSERT INTO construction_objects (code, name, address)
-      VALUES (${`EXD-${RUN}`}, ${objectName}, 'г Москва, ул Тестовая, д 7')
+      VALUES (${`EXD-${RUN}`}, ${`Площадка исполнителей ${RUN}`}, 'г Москва, ул Тестовая, д 7')
       RETURNING id`);
-    const departmentName = `Отдел исполнителей ${RUN}`;
+    const objectId = objectRow.rows[0]!.id;
+    for (const operatorId of [executors.operator.own.id, foreign.operator.id]) {
+      await db.execute(sql`
+        INSERT INTO construction_object_operators (construction_object_id, counterparty_id)
+        VALUES (${objectId}, ${operatorId})`);
+    }
     const departmentRow = await db.execute<{ id: string }>(sql`
-      INSERT INTO departments (code, name) VALUES (${`EXD-${RUN}`}, ${departmentName})
+      INSERT INTO departments (code, name) VALUES (${`EXD-${RUN}`}, ${`Отдел исполнителей ${RUN}`})
       RETURNING id`);
     const wasteTypeRow = await db.execute<{ id: string }>(sql`
       INSERT INTO waste_types (code, name) VALUES (${`exd_${RUN}`}, ${`Отходы исполнителей ${RUN}`})
@@ -235,19 +243,34 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
       return row.rows[0]!.id;
     };
 
+    const typeRow = await db.execute<{ id: string }>(sql`SELECT id FROM vehicle_types LIMIT 1`);
+    const vehicleTypeId = typeRow.rows[0]?.id;
+    if (!vehicleTypeId) throw new Error('no vehicle type in a migrated base: the seed changed');
+    // A rental offer carries no plate (`vehicles_rental_fields_check`), so a vehicle is told apart
+    // by its id in the answer.
+    const rental = async (lessorId: string): Promise<string> => {
+      const row = await db.execute<{ id: string }>(sql`
+        INSERT INTO vehicles (vehicle_type_id, ownership, lessor_id, lessor_type, lessor_is_active,
+                              description, price_per_hour, status)
+        VALUES (${vehicleTypeId}, 'rental', ${lessorId}, 'vehicle_lessor', true,
+                ${`Аренда исполнителей ${RUN}`}, 1500, 'active')
+        RETURNING id`);
+      return row.rows[0]!.id;
+    };
+
     ctx = {
       app,
       db,
       closeDb,
       executors,
       foreign,
-      objectId: objectRow.rows[0]!.id,
-      objectName,
+      objectId,
       departmentId: departmentRow.rows[0]!.id,
-      departmentName,
       wasteTypeId,
       ownTariffId: await tariff(executors.operator.own.id, '1100.00'),
       foreignTariffId: await tariff(foreign.operator.id, '900.00'),
+      ownVehicleId: await rental(executors.vehicle_lessor.own.id),
+      foreignVehicleId: await rental(foreign.vehicle_lessor.id),
     };
   }, 300_000);
 
@@ -264,22 +287,56 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
     }
   });
 
-  // ── 1. Characterization: what each executor's own screens read today (green on the base) ──
+  // ── 1. Screen reads: what each executor's screens call, before and after the narrowing ──
 
-  describe('characterization: the reads of the executor work screens', () => {
+  describe('screen reads', () => {
     /*
-     * Waste operator. The active feed and the history filter by site
-     * (`widgets/waste-request-feed/model/useWasteRequestFeedState.ts:61`,
-     * `pages/waste/WasteHistoryTab.tsx:130`), the feed filters by container type (same file :70),
-     * and the completion window resolves the price of the request's own operator when the request
-     * has no price snapshot (`features/waste-request-completion/ui/WasteRequestCompletionModal.tsx:139`).
+     * Every executor kind filters its list by site and department or reports equipment at a site:
+     * waste (`widgets/waste-request-feed/model/useWasteRequestFeedState.ts:61`,
+     * `pages/waste/WasteHistoryTab.tsx:130`), vehicle lessor
+     * (`features/request-customer/model/useRequestCustomerOptions.ts:196-208`), service
+     * (`pages/service/useServiceFilterOptions.ts:40,45`, `pages/service/WarrantiesTab.tsx:87-91`).
+     * The mechanization lessor's page reads neither today, and the owner kept the general rule for
+     * it all the same (Q6): it is not closed separately.
      */
-    it('waste operator: sites, container types and its own price resolve', async () => {
-      const { auth, own } = ctx.executors.operator;
+    it.each(EXECUTOR_KINDS)('%s reads all sites and all departments', async (kind) => {
+      const { auth } = ctx.executors[kind];
       const objects = await get(`${API}/objects?page=1&pageSize=500`, auth);
       expect(objects.statusCode, objects.body).toBe(200);
-      expect(objects.json().items.map((o: { id: string }) => o.id)).toContain(ctx.objectId);
+      expect(ids(objects)).toContain(ctx.objectId);
 
+      const departments = await get(`${API}/departments?page=1&pageSize=500`, auth);
+      expect(departments.statusCode, departments.body).toBe(200);
+      expect(ids(departments)).toContain(ctx.departmentId);
+    });
+
+    /*
+     * The names of the executor's own type: the service company's «Сервис» filter
+     * (`pages/service/serviceRequestFilters.tsx:279`) and the lessor journal's lessor list
+     * (`features/vehicle-request-filters/model/useLessorOptions.ts`) ask exactly this, with the
+     * parameters below. Q1 keeps id and name of the own type for every kind.
+     */
+    it.each(EXECUTOR_KINDS)('%s reads the names of counterparties of its own type', async (kind) => {
+      const { auth } = ctx.executors[kind];
+      const res = await get(
+        `${API}/counterparties?page=1&pageSize=500&type=${kind}&isActive=true` +
+          `&sortBy=name&sortOrder=asc`,
+        auth,
+      );
+      expect(res.statusCode, res.body).toBe(200);
+      const names = res.json().items.map((c: { name: string }) => c.name);
+      expect(names).toContain(ctx.foreign[kind].name);
+      expect(names).toContain(ctx.executors[kind].own.name);
+    });
+
+    /*
+     * Waste operator: the feed's container-type filter
+     * (`widgets/waste-request-feed/model/useWasteRequestFeedState.ts:70`) and the completion
+     * window's price lookup for the request's own operator
+     * (`features/waste-request-completion/ui/WasteRequestCompletionModal.tsx:136-143`).
+     */
+    it('waste operator: container types and its own price lookup', async () => {
+      const { auth, own } = ctx.executors.operator;
       const types = await get(`${API}/container-types?page=1&pageSize=500`, auth);
       expect(types.statusCode, types.body).toBe(200);
 
@@ -293,75 +350,26 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
     });
 
     /*
-     * Vehicle lessor. The feed and the history filter by the ordered classification
-     * (`entities/vehicle-type/model/useVehicleClassifications.ts:114`), by the assigned vehicle over
-     * the whole fleet (`features/vehicle-request-filters/model/useVehicleFilter.tsx:32`) and by
-     * customer — sites and departments both, since a lessor has no axis of its own
-     * (`features/request-customer/model/useRequestCustomerOptions.ts:196-208`,
-     * `widgets/vehicle-request-history/ui/VehicleRequestHistory.tsx:114-117`).
+     * Vehicle lessor: the ordered-classification filter
+     * (`entities/vehicle-type/model/useVehicleClassifications.ts:114`) and the vehicle filter with
+     * the parameters of `allVehicleOptionsQuery` (`features/vehicle-request-filters/model/
+     * useVehicleFilter.tsx:32`), its own rental among the answers.
      */
-    it('vehicle lessor: classifications, the fleet, sites and departments', async () => {
+    it('vehicle lessor: classifications and its own vehicles', async () => {
       const { auth } = ctx.executors.vehicle_lessor;
       const classifications = await get(`${API}/vehicle-classifications`, auth);
       expect(classifications.statusCode, classifications.body).toBe(200);
 
       const fleet = await get(`${API}/vehicles?page=1&pageSize=500&sortBy=createdAt`, auth);
       expect(fleet.statusCode, fleet.body).toBe(200);
-
-      const objects = await get(`${API}/objects?page=1&pageSize=500`, auth);
-      expect(objects.statusCode, objects.body).toBe(200);
-      expect(objects.json().items.map((o: { id: string }) => o.id)).toContain(ctx.objectId);
-
-      const departments = await get(`${API}/departments?page=1&pageSize=500`, auth);
-      expect(departments.statusCode, departments.body).toBe(200);
-      expect(departments.json().items.map((d: { id: string }) => d.id)).toContain(ctx.departmentId);
+      expect(ids(fleet)).toContain(ctx.ownVehicleId);
     });
-
-    /*
-     * Service company. The request list filters by site, department and «Сервис»
-     * (`pages/service/useServiceFilterOptions.ts:40,45,52`); the «Сервис» filter is offered to the
-     * service company too (`pages/service/serviceRequestFilters.tsx:279`) and lists the NAMES of all
-     * active service companies (`entities/counterparty/api/queries.ts`, `serviceCompanyOptionsQuery`
-     * selects `id` and `name` only).
-     */
-    it('service company: sites, departments and the names of service companies', async () => {
-      const { auth } = ctx.executors.service;
-      const objects = await get(`${API}/objects?page=1&pageSize=500`, auth);
-      expect(objects.statusCode, objects.body).toBe(200);
-
-      const departments = await get(`${API}/departments?page=1&pageSize=500`, auth);
-      expect(departments.statusCode, departments.body).toBe(200);
-
-      const services = await get(
-        `${API}/counterparties?page=1&pageSize=500&type=service&isActive=true` +
-          `&sortBy=name&sortOrder=asc`,
-        auth,
-      );
-      expect(services.statusCode, services.body).toBe(200);
-      expect(services.json().items.map((c: { name: string }) => c.name)).toContain(
-        ctx.foreign.service.name,
-      );
-    });
-
-    // The mechanization lessor has no case here on purpose: its section renders only its rentals
-    // page (`pages/mech/MechRequestsPage.tsx:40-45`), which reads the lessor doors of the module
-    // and no directory at all (`pages/mech/lessor/MechLessorRentalsPage.tsx:78`,
-    // `pages/mech/lessor/MechLessorRentalCard.tsx:186`).
   });
 
-  // ── 2. Exposures no executor work path uses (red on the base until the narrowing lands) ──
+  // ── 2. The rule: what an executor no longer receives ──
 
-  describe('exposure: data no executor screen reads', () => {
-    /*
-     * Another counterparty's INN, e-mail and internal comment. No executor screen reads them:
-     * every counterparty list an executor screen can load maps rows to `id` and `name` only
-     * (`serviceCompanyOptionsQuery`; `useLessorOptions` in
-     * `features/vehicle-request-filters/model/useLessorOptions.ts:14-17`, which the lessor's own
-     * history loads but never shows — `VehicleRequestHistory.tsx:110,128`), the waste operator's
-     * operator lists are disabled for it (`WasteHistoryTab.tsx:140`, `useWasteRequestFeedState.ts:76`
-     * under `wasteRequests.assignOperator`, absent from the operator set), and
-     * `GET /counterparties/:id` and `/counterparties/resolve` have no portal caller at all.
-     */
+  describe('the rule', () => {
+    // Q1: no INN, e-mail or internal comment of another counterparty, by any counterparty door.
     it.each(EXECUTOR_KINDS)(
       '%s does not receive another counterparty’s INN, e-mail or internal comment',
       async (kind) => {
@@ -374,6 +382,8 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
           ...others.map(
             (other) => `${API}/counterparties/resolve?name=${encodeURIComponent(other.name)}`,
           ),
+          // A search by INN would answer "whose INN is this" without printing it.
+          ...others.map((other) => `${API}/counterparties?page=1&pageSize=500&search=${other.inn}`),
         ];
         const leaks: string[] = [];
         for (const url of urls) {
@@ -382,49 +392,78 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
             for (const value of privateValues(other)) {
               if (res.body.includes(value)) leaks.push(`${url} → ${value}`);
             }
+            if (url.includes(`search=${other.inn}`) && res.body.includes(other.id)) {
+              leaks.push(`${url} → found by INN`);
+            }
           }
         }
         expect(leaks).toEqual([]);
       },
     );
 
-    /*
-     * The waste price list of another operator. The list `GET /waste-tariffs` is read only by the
-     * price-list registry of the directories section (`widgets/waste-tariff-registry`,
-     * `pages/directories/WasteTariffsTab.tsx:30`), a section no executor reaches (its door is
-     * `directories.write` and the office-equipment rights, `portal-sections.ts`). The resolve door
-     * is read by the waste operator's completion window for the request's own operator only
-     * (`WasteRequestCompletionModal.tsx:136-143`): a waste operator never sees another operator's
-     * request.
-     */
-    it.each(EXECUTOR_KINDS)('%s does not receive another operator’s price row', async (kind) => {
+    // Q1: counterparties of another type are not listed at all, names included.
+    it.each(EXECUTOR_KINDS)('%s does not receive counterparties of another type', async (kind) => {
+      const { auth } = ctx.executors[kind];
+      const strangers = EXECUTOR_KINDS.filter((type) => type !== kind).map((t) => ctx.foreign[t]);
+      const urls = [
+        `${API}/counterparties?page=1&pageSize=500`,
+        ...EXECUTOR_KINDS.map((type) => `${API}/counterparties?page=1&pageSize=500&type=${type}`),
+      ];
+      const leaks: string[] = [];
+      for (const url of urls) {
+        const res = await get(url, auth);
+        for (const stranger of strangers) {
+          if (res.body.includes(stranger.name) || res.body.includes(stranger.id)) {
+            leaks.push(`${url} → ${stranger.type}`);
+          }
+        }
+      }
+      expect(leaks).toEqual([]);
+    });
+
+    // Q2: sites come without the waste operators serving them — the foreign one and the own one.
+    it.each(EXECUTOR_KINDS)('%s receives sites without their waste operators', async (kind) => {
+      const { auth } = ctx.executors[kind];
+      const res = await get(`${API}/objects?page=1&pageSize=500`, auth);
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.body).not.toContain(ctx.foreign.operator.id);
+      expect(res.body).not.toContain(ctx.executors.operator.own.id);
+    });
+
+    // Q4: the vehicle lessor's fleet is its own vehicles only.
+    it('vehicle lessor does not receive another lessor’s vehicle', async () => {
+      const { auth } = ctx.executors.vehicle_lessor;
+      const urls = [
+        `${API}/vehicles?page=1&pageSize=500&sortBy=createdAt`,
+        `${API}/vehicles?page=1&pageSize=500&lessorId=${ctx.foreign.vehicle_lessor.id}`,
+      ];
+      const leaks: string[] = [];
+      for (const url of urls) {
+        const res = await get(url, auth);
+        if (res.body.includes(ctx.foreignVehicleId)) leaks.push(url);
+      }
+      expect(leaks).toEqual([]);
+    });
+
+    // Q5: no price list for any executor; the lookup only for the caller's own operator.
+    it.each(EXECUTOR_KINDS)('%s receives no price list and no foreign price', async (kind) => {
       const { auth } = ctx.executors[kind];
       const urls = [
         `${API}/waste-tariffs?page=1&pageSize=500`,
         `${API}/waste-tariffs?page=1&pageSize=500&operatorCounterpartyId=${ctx.foreign.operator.id}`,
         `${API}/waste-tariffs/resolve?wasteTypeId=${ctx.wasteTypeId}&containerKind=truck` +
           `&operatorCounterpartyId=${ctx.foreign.operator.id}`,
+        // Without an operator the lookup answers "the cheapest among all operators" — someone's.
+        `${API}/waste-tariffs/resolve?wasteTypeId=${ctx.wasteTypeId}&containerKind=truck`,
       ];
       const leaks: string[] = [];
       for (const url of urls) {
         const res = await get(url, auth);
-        if (res.body.includes(ctx.foreignTariffId)) leaks.push(url);
+        if (res.body.includes(ctx.foreignTariffId)) leaks.push(`${url} → foreign`);
+        if (url.includes('/waste-tariffs?') && res.body.includes(ctx.ownTariffId)) {
+          leaks.push(`${url} → own row in the list`);
+        }
       }
-      expect(leaks).toEqual([]);
-    });
-
-    /*
-     * The mechanization lessor reads no directory (see the note closing the characterization
-     * block), so sites and departments are an exposure for it whatever the rule for the other
-     * three kinds turns out to be.
-     */
-    it('mechanization lessor does not receive sites or departments', async () => {
-      const { auth } = ctx.executors.mech_lessor;
-      const leaks: string[] = [];
-      const objects = await get(`${API}/objects?page=1&pageSize=500`, auth);
-      if (objects.body.includes(ctx.objectName)) leaks.push('objects');
-      const departments = await get(`${API}/departments?page=1&pageSize=500`, auth);
-      if (departments.body.includes(ctx.departmentName)) leaks.push('departments');
       expect(leaks).toEqual([]);
     });
   });
