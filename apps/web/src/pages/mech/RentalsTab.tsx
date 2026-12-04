@@ -9,6 +9,7 @@ import { mechRequestKeys, mechRequestsApi } from '@entities/mech-request';
 import { useAuth } from '@entities/session';
 import {
   DataTable,
+  FilterBar,
   PageTableLayout,
   SummaryBar,
   sortOptionsFrom,
@@ -17,10 +18,10 @@ import {
 import { useListParams, useOpenedRecord } from '@shared/lib';
 import { listQueryOptions } from '@shared/api';
 import { TabsExtra, useActiveTabKey } from '@shared/ui';
+import { MechNumberSearch } from './MechNumberSearch';
 import { mechRentalCard, mechRentalColumns } from './mechRentalGrid';
 import {
   MECH_FILTER_FIELDS,
-  MechFilterBar,
   useMechRequestFilters,
   type MechListFilters,
 } from './mechRequestFilters';
@@ -164,9 +165,9 @@ export function RentalsTab() {
   return (
     <PageTableLayout
       filters={
-        <MechFilterBar
+        <FilterBar
           filters={filters}
-          num={{ text: numInput, onChange: applyNum }}
+          search={<MechNumberSearch text={numInput} onChange={applyNum} />}
           reset={{ active: filtersActive, onClick: resetFilters }}
         />
       }
