@@ -15,11 +15,11 @@ import type { FilterDefinition } from '@shared/ui';
 import { flattenOptions, usePruneMissingFilters } from '@shared/lib';
 
 /**
- * Отбор списка аренд — **одним описанием** на десктоп и телефон (ADR 0030).
+ * The rental list's filters — **one description** for the desktop and the phone (ADR 0030).
  *
- * Обычно панель над таблицей собирается разметкой, а шит на телефоне — списком описаний, и две
- * копии расходятся при первой же правке. Здесь описание одно, а панель десктопа рисуется по нему
- * же (`MechFilterBar`) — забыть половину нельзя.
+ * A strip assembled in markup next to a sheet built from descriptors drifts apart at the first
+ * edit. Here the description is one, and the shared desktop strip (`FilterBar` in shared/ui) draws
+ * from it too, so neither half can be forgotten.
  *
  * Главное здесь — **два независимых фильтра вместо привычного одного** (Р20). У соседних модулей
  * заказчик один, и его пара колонок взаимоисключающа; у механизации площадка заполнена **всегда**
@@ -364,10 +364,3 @@ export function useMechRequestFilters({
       : []),
   ];
 }
-
-/*
- * Панель десктопа переехала в соседний файл (`MechFilterBar.tsx`) — вопрос там другой: не «какие
- * фильтры у списка», а «как они выглядят в ряд». Реэкспорт оставлен, чтобы вкладки продолжали
- * брать описания и панель одним импортом: их дело — список аренд, а не раскладка модулей.
- */
-export { MechFilterBar } from './MechFilterBar';

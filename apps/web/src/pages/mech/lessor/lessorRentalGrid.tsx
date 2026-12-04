@@ -196,6 +196,8 @@ export function lessorRentalFilters(
       kind: 'dateRange',
       key: 'period',
       label: 'Период аренды',
+      placeholder: ['Аренда с', 'по'],
+      width: 250,
       from: params.periodFrom,
       to: params.periodTo,
       onChange: (periodFrom, periodTo) => apply({ periodFrom, periodTo }),

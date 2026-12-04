@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { Space } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { moscowDateKeyOf, type MechLessorRentalDto } from '@technic/contracts';
 import { mechRequestKeys, mechRequestsApi } from '@entities/mech-request';
@@ -9,11 +8,10 @@ import { usePruneMissingFilters, useListParams } from '@shared/lib';
 import {
   DataTable,
   DeferredSearchInput,
-  FilterReset,
+  FilterBar,
   PageTableLayout,
   sortOptionsFrom,
 } from '@shared/ui';
-import { renderMechFilter } from '../MechFilterBar';
 import {
   LESSOR_RECEIPT_OPTIONS,
   LESSOR_RENTAL_FILTER_FIELDS,
@@ -87,17 +85,19 @@ export function MechLessorRentalsPage() {
     <div style={{ height: '100%' }}>
       <PageTableLayout
         filters={
-          <Space wrap>
-            {filters.map(renderMechFilter)}
-            <DeferredSearchInput
-              style={{ width: 240 }}
-              allowClear
-              placeholder={SEARCH_PLACEHOLDER}
-              value={params.search}
-              onChange={search}
-            />
-            <FilterReset active={filtersActive} onClick={resetFilters} />
-          </Space>
+          <FilterBar
+            filters={filters}
+            search={
+              <DeferredSearchInput
+                style={{ width: 240 }}
+                allowClear
+                placeholder={SEARCH_PLACEHOLDER}
+                value={params.search}
+                onChange={search}
+              />
+            }
+            reset={{ active: filtersActive, onClick: resetFilters }}
+          />
         }
         mobile={{
           search: { value: params.search, placeholder: SEARCH_PLACEHOLDER, onChange: search },
