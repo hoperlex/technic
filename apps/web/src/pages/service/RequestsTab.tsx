@@ -11,7 +11,7 @@ import {
 import { serviceRequestKeys, serviceRequestsApi } from '@entities/service-request';
 import { officeEquipmentKeys } from '@entities/office-equipment';
 import { useAuth } from '@entities/session';
-import { DataTable, PageTableLayout, sortOptionsFrom } from '@shared/ui';
+import { DataTable, FilterBar, PageTableLayout, sortOptionsFrom } from '@shared/ui';
 import { useIsMobile, useListParams, useOpenedRecord } from '@shared/lib';
 import { listQueryOptions } from '@shared/api';
 import { useActiveTabKey } from '@shared/ui';
@@ -27,7 +27,6 @@ import { serviceRequestListSettings } from './serviceRequestListSettings';
 import { useServiceCardWindows } from './useServiceCardWindows';
 import { useServiceQueue } from './serviceRequestQueues';
 import { repeatRowClass, serviceRepeatQuery, useServiceRepeatMode } from './serviceRequestRepeat';
-import { ServiceFilterBar } from './ServiceFilterBar';
 import { ServiceRequestsToolbar } from './ServiceRequestsToolbar';
 import { useServiceRequestActions } from './serviceRequestActions';
 import { useServiceBulk } from './ServiceBulkBar';
@@ -279,7 +278,7 @@ export function RequestsTab() {
   return (
     <PageTableLayout
       filters={
-        <ServiceFilterBar
+        <FilterBar
           filters={repeat.active ? [] : filters}
           reset={{ active: filtersActive, onClick: resetFilters }}
         />

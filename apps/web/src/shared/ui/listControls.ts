@@ -38,6 +38,11 @@ export interface FilterBase {
   disabled?: boolean;
   /** A phone sheet opens all of its visible directory selectors together. */
   onOpen?: () => void;
+  /**
+   * Width in the desktop strip (`FilterBar`), in pixels; absent — the kind's own width there. The
+   * phone sheet ignores it: every field takes the sheet's width.
+   */
+  width?: number;
 }
 
 export type FilterDefinition =
@@ -79,6 +84,11 @@ export type FilterDefinition =
       to: string | undefined;
       /** Mandatory periods survive Reset and cannot be cleared in the sheet. */
       required?: boolean;
+      /**
+       * Hints inside the two boundaries of the desktop strip, where the period has no caption and
+       * the hint names what is dated («Чеки с … по»). The sheet captions the field with `label`.
+       */
+      placeholder?: [string, string];
       onChange: (from: string | undefined, to: string | undefined) => void;
     })
   | (FilterBase & {

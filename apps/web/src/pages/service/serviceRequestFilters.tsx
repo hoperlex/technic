@@ -15,17 +15,14 @@ import { useServiceFilterOptions } from './useServiceFilterOptions';
 export { withoutPhoneHiddenParams } from './serviceFilterPhone';
 
 /**
- * Фильтры списка заявок на обслуживание — **одним описанием** на десктоп и телефон (§9.2).
+ * The service request list's filters — **one description** for the desktop and the phone (§9.2).
  *
- * Обычно панель над таблицей собирается разметкой, а шит на телефоне — списком описаний, и две
- * копии расходятся при первой же правке: фильтр появляется на десктопе и не появляется в шите.
- * Здесь описание одно, а панель десктопа рисуется по нему же (`ServiceFilterBar`, соседний файл) —
- * забыть половину нельзя.
+ * A strip assembled in markup next to a sheet built from descriptors drifts apart at the first edit:
+ * a filter appears on the desktop and not in the sheet. Here the description is one, and the shared
+ * desktop strip (`FilterBar` in shared/ui) draws from it too, so neither half can be forgotten.
  *
- * Само рисование панели живёт отдельно (`ServiceFilterBar.tsx`): здесь принимаются РЕШЕНИЯ — какие
- * отборы у списка бывают, кому какой положен и что уходит в запрос, — а там их только показывают,
- * ничего не зная ни про права, ни про заявки. Разделение появилось, когда файл перерос порог длины,
- * и граница выбрана по этому шву, а не по числу строк.
+ * This file takes the DECISIONS — which filters the list has, who is entitled to which and what goes
+ * into the request; the strip only shows them and knows nothing of permissions or requests.
  */
 
 export interface ServiceListFilters {

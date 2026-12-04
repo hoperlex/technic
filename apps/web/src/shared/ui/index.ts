@@ -18,6 +18,7 @@ export * from './EntityLink';
 export * from './ExpandableCell';
 export * from './Fab';
 export * from './FieldAddons';
+export * from './FilterBar';
 export * from './FilterReset';
 export * from './FilterSheet';
 export * from './formBlockers';
