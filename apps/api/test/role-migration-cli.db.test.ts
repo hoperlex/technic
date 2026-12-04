@@ -15,6 +15,10 @@ const SCRATCH_DB = 'technic_role_migration_cli_test';
 const API_DIR = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const TSX = resolve(fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url)));
 const PROBE_EMAIL = 'role-migration-cli-probe@example.invalid';
+// Every `runCli()` is a cold `tsx` start with its own 30 s guard; the 5 s default of a test is
+// shorter than one such start on a loaded host, and the middle test starts it twice. A timeout
+// here is a load artefact, not a refusal of the CLI, so the limit covers two guarded spawns.
+const CLI_TEST_TIMEOUT_MS = 70_000;
 const TEST_PUBLIC_KEY = generateKeyPairSync('ed25519').publicKey.export({
   type: 'spki',
   format: 'pem',
@@ -90,29 +94,41 @@ describe.skipIf(!DB_URL)('role migration CLI on the schema after 0363/0364', () 
     }
   });
 
-  it('refuses an account without a snapshot and names both seed sources', () => {
-    const result = runCli();
-    expect(result.status).toBe(1);
-    expect(result.output).toContain('снимка нет');
-    expect(result.output).toContain('раздела 6 миграции 0290');
-  });
+  it(
+    'refuses an account without a snapshot and names both seed sources',
+    () => {
+      const result = runCli();
+      expect(result.status).toBe(1);
+      expect(result.output).toContain('снимка нет');
+      expect(result.output).toContain('раздела 6 миграции 0290');
+    },
+    CLI_TEST_TIMEOUT_MS,
+  );
 
-  it('still refuses after 0155 alone, then passes after the later 0290 seed', async () => {
-    await client.query(readMigration('0155_site_role_prepare.sql'));
-    const incomplete = runCli();
-    expect(incomplete.status).toBe(1);
-    expect(incomplete.output).toContain('не выдано: mech_ordering');
+  it(
+    'still refuses after 0155 alone, then passes after the later 0290 seed',
+    async () => {
+      await client.query(readMigration('0155_site_role_prepare.sql'));
+      const incomplete = runCli();
+      expect(incomplete.status).toBe(1);
+      expect(incomplete.output).toContain('не выдано: mech_ordering');
 
-    await client.query(mechOrderingSeed());
-    const ready = runCli();
-    expect(ready.status).toBe(0);
-    expect(ready.output).toContain('перевод эквивалентен для проверенных учёток');
-  });
+      await client.query(mechOrderingSeed());
+      const ready = runCli();
+      expect(ready.status).toBe(0);
+      expect(ready.output).toContain('перевод эквивалентен для проверенных учёток');
+    },
+    CLI_TEST_TIMEOUT_MS,
+  );
 
-  it('does not describe zero remaining old roles as proof about transferred accounts', async () => {
-    await client.query(`UPDATE users SET role = 'site' WHERE email = $1`, [PROBE_EMAIL]);
-    const result = runCli();
-    expect(result.status).toBe(0);
-    expect(result.output).toContain('не подтверждает права уже переведённых учёток');
-  });
+  it(
+    'does not describe zero remaining old roles as proof about transferred accounts',
+    async () => {
+      await client.query(`UPDATE users SET role = 'site' WHERE email = $1`, [PROBE_EMAIL]);
+      const result = runCli();
+      expect(result.status).toBe(0);
+      expect(result.output).toContain('не подтверждает права уже переведённых учёток');
+    },
+    CLI_TEST_TIMEOUT_MS,
+  );
 });
