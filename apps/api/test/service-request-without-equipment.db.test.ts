@@ -395,14 +395,17 @@ describe.skipIf(!DB_URL)('заявка без аппарата: право, ос
       expect(departmentRow.equipment_department_id).toBeNull();
     });
 
-    it('замок «одна открытая заявка» без аппарата не запирает ничего', async () => {
-      // Две открытые заявки без аппарата подряд — законны: запирается ЕДИНИЦА, а её здесь нет.
+    it('открытые заявки без аппарата не запираются, и на аппарате замка больше нет', async () => {
+      // Two open requests without a unit in a row are legal: there is no unit to lock.
       await create(ctx.dept.auth, { customerDepartmentId: ctx.departmentId });
       await create(ctx.dept.auth, { customerDepartmentId: ctx.departmentId });
 
-      // А на аппарате замок стоит там же, где стоял: отрицательный контроль к строке выше.
+      // The per-unit lock «одна открытая заявка» was removed by ADR 0236
+      // (docs/adr/0236-office-equipment-several-open-requests.md), so another open request on a
+      // unit that already carries one (an earlier case of this file opened it) is accepted too. The
+      // control stays so that a returning lock is caught here, next to the no-unit path.
       const again = await post(ctx.site.auth, { officeEquipmentId: ctx.equipmentId });
-      expect(again.statusCode, again.body).toBe(409);
+      expect(again.statusCode, again.body).toBe(201);
     });
   });
 
