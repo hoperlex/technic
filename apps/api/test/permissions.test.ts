@@ -209,18 +209,19 @@ describe('права ролей', () => {
   });
 
   /**
-   * Правило перестало быть всеобщим с появлением кабинета водителя (ADR 0102): у роли `driver`
-   * права на справочники нет, и это не упущение, а условие, на котором держится второй контур —
-   * кабинету не отдают ни типы ТС, ни контрагентов, ни объекты, и все подписи ему приходят
-   * готовыми с сервера. Роль перечислена исключением поимённо: молчаливое «кроме тех, у кого
-   * нет» пропустило бы следующую роль, забывшую про справочники по недосмотру.
+   * The rule has two named exceptions. The driver (ADR 0102): no directory right at all — the
+   * second contour holds on it, every label reaches the cabinet ready-made. The external executor
+   * (owner decision O16, 04.12.2026): its role grants nothing, and its type grants only the narrow
+   * `directories.readLimited`. Both are listed by name: a silent "except those who lack it" would
+   * let through the next role that forgot the directories by oversight.
    */
-  it('справочники читают все роли, работающие с заявками', () => {
+  it('справочники целиком читают все внутренние роли, кроме водителя', () => {
     for (const role of ROLES) {
-      if (role === 'driver') continue;
+      if (role === 'driver' || role === 'operator') continue;
       expect(can(of(role), 'directories.read'), role).toBe(true);
     }
     expect(can(of('driver'), 'directories.read')).toBe(false);
+    expect(can(of('operator'), 'directories.read')).toBe(false);
   });
 
   it('справочники правят только те, кто их ведёт', () => {
@@ -940,9 +941,18 @@ describe('служба главного механика: механик смо�
  * без контрагента модульных прав не даёт, а два типа не пересекаются ни одним модулем.
  */
 describe('права внешнего исполнителя зависят от типа контрагента (ADR 0038)', () => {
-  it('роль исполнителя сама по себе даёт только чтение справочников', () => {
-    expect([...permissionsFor(of('operator'))]).toEqual(['directories.read']);
+  // Since O16 (04.12.2026) even the directory read comes from the type, as the narrow one.
+  it('роль исполнителя сама по себе не даёт ничего', () => {
+    expect([...permissionsFor(of('operator'))]).toEqual([]);
     expect(isCounterpartyScopedRole('operator')).toBe(true);
+  });
+
+  it('каждый тип с учётками читает справочники узко, а не целиком', () => {
+    for (const type of COUNTERPARTY_TYPES_WITH_ACCOUNTS) {
+      const subject: AccessSubject = { role: 'operator', counterpartyType: type };
+      expect(can(subject, 'directories.readLimited'), type).toBe(true);
+      expect(can(subject, 'directories.read'), type).toBe(false);
+    }
   });
 
   it('оператор вывоза: свои заявки вывоза читает и закрывает, заказ ТС ему закрыт', () => {
@@ -992,7 +1002,7 @@ describe('права внешнего исполнителя зависят от
   it('исполнитель без контрагента не работает ни в одном модуле', () => {
     for (const permission of PERMISSIONS.filter((p) => p.endsWith('.read'))) {
       const allowed = can({ role: 'operator', counterpartyType: null }, permission);
-      expect(allowed, permission).toBe(permission === 'directories.read');
+      expect(allowed, permission).toBe(false);
     }
   });
 

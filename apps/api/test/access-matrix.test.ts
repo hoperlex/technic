@@ -631,11 +631,14 @@ const CASES: Case[] = [
     url: '/api/v1/garage/drivers/summary',
     allowed: ['admin', 'manager', 'dispatcher', ...MECHANICS],
   },
-  // ── Справочники: чтение нужно всем (форма заявки), ведение — трём ролям ──
-  // «Всем» — это и сервисная компания (ADR 0085): `directories.read` она получает ролью внешнего
-  // исполнителя, как оператор вывоза и арендодатель ТС, и без справочников у неё не отрисуется ни
-  // фильтр, ни название в списке. Свой справочник — оргтехники — ей при этом закрыт (Р7), и
-  // проверяется это ниже, в разделе оргтехники.
+  // ── Справочники: every internal role reads them (request forms), three roles run them ──
+  // External executors read only what their screens need (owner decision O16, 04.12.2026): sites,
+  // departments and counterparties by the narrow `directories.readLimited` of every type; container
+  // types and the price lookup by the waste module's read; the classification and the fleet by the
+  // vehicle module's read. Every other directory door refuses them — the cases below list them
+  // explicitly, and the shaping of the answers is checked on a live schema
+  // (`executor-directories-scope.db.test.ts`). The office-equipment directory is closed to the
+  // service company as before (Р7), checked below in its own section.
   //
   // Служба главного механика читает справочники, но не ведёт их — ни одна из двух ролей: ведение
   // одним правом открывает весь раздел, вместе с объектами, контрагентами и прайсом вывоза. Поэтому
@@ -654,10 +657,8 @@ const CASES: Case[] = [
       'site',
       'department',
       'department_head',
-      'operator/operator',
+      // The lessor's vehicle filter and vehicle-change window: its own vehicles only (O16, Q4).
       'operator/vehicle_lessor',
-      'operator/service',
-      'operator/mech_lessor',
       'observer',
       ...MECHANICS,
     ],
@@ -676,20 +677,36 @@ const CASES: Case[] = [
       'site',
       'department',
       'department_head',
-      'operator/operator',
-      'operator/vehicle_lessor',
-      'operator/service',
-      'operator/mech_lessor',
       'observer',
       ...MECHANICS,
     ],
   },
   {
-    // Классификатор (ADR 0028) — тот же справочник, что типы и категории, только одним списком:
-    // им заполняется форма заявки, поэтому читать его должны все роли.
+    // The classification (ADR 0028) fills the request form, so every internal role reads it; of
+    // the executors, the vehicle lessor, whose feed filters by it (by the module's read, O16).
     title: 'классификатор ТС — чтение',
     method: 'GET',
     url: '/api/v1/vehicle-classifications',
+    allowed: [
+      'admin',
+      'manager',
+      'dispatcher',
+      'shtab',
+      'rukstroy',
+      'commandant',
+      'site',
+      'department',
+      'department_head',
+      'operator/vehicle_lessor',
+      'observer',
+      ...MECHANICS,
+    ],
+  },
+  // The three lists every executor kind reads by the narrow right (O16): shaped in the handler.
+  ...['/api/v1/objects', '/api/v1/departments', '/api/v1/counterparties'].map((url): Case => ({
+    title: `${url} — список: вся компания и узкое чтение исполнителей`,
+    method: 'GET',
+    url,
     allowed: [
       'admin',
       'manager',
@@ -707,7 +724,58 @@ const CASES: Case[] = [
       'observer',
       ...MECHANICS,
     ],
-  },
+  })),
+  // The waste module's two directory doors: the operator's feed filter and its completion window.
+  ...[
+    '/api/v1/container-types',
+    `/api/v1/waste-tariffs/resolve?wasteTypeId=${RECORD_ID}&containerKind=truck&operatorCounterpartyId=${COUNTERPARTY_ID}`,
+  ].map((url): Case => ({
+    title: `${url} — чтение: вся компания и оператор вывоза`,
+    method: 'GET',
+    url,
+    allowed: [
+      'admin',
+      'manager',
+      'dispatcher',
+      'shtab',
+      'rukstroy',
+      'commandant',
+      'site',
+      'department',
+      'department_head',
+      'operator/operator',
+      'observer',
+      ...MECHANICS,
+    ],
+  })),
+  // Directory doors no executor screen calls: closed to every executor (O16).
+  ...[
+    '/api/v1/waste-tariffs',
+    `/api/v1/counterparties/${RECORD_ID}`,
+    '/api/v1/counterparties/resolve?name=xx',
+    '/api/v1/waste-types',
+    '/api/v1/vehicle-kinds',
+    '/api/v1/vehicle-models',
+    '/api/v1/vehicle-trailers',
+    '/api/v1/mech-models',
+  ].map((url): Case => ({
+    title: `${url} — чтение: только вся компания, исполнителю закрыто`,
+    method: 'GET',
+    url,
+    allowed: [
+      'admin',
+      'manager',
+      'dispatcher',
+      'shtab',
+      'rukstroy',
+      'commandant',
+      'site',
+      'department',
+      'department_head',
+      'observer',
+      ...MECHANICS,
+    ],
+  })),
   {
     title: 'объекты — создание',
     method: 'POST',
@@ -788,10 +856,6 @@ const CASES: Case[] = [
       'site',
       'department',
       'department_head',
-      'operator/operator',
-      'operator/vehicle_lessor',
-      'operator/service',
-      'operator/mech_lessor',
       'observer',
       ...MECHANICS,
     ],

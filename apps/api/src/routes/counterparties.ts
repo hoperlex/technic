@@ -1,6 +1,18 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
-import { and, count, eq, exists, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import {
+  and,
+  count,
+  eq,
+  exists,
+  inArray,
+  isNull,
+  ne,
+  or,
+  sql,
+  type AnyColumn,
+  type SQL,
+} from 'drizzle-orm';
 import {
   can,
   type CounterpartyDto,
@@ -28,7 +40,11 @@ import {
 import { err } from '../lib/errors';
 import { writeAudit } from '../lib/audit';
 import { requirePrincipal } from '../auth/plugin';
-import { assertArchiveVisible } from '../lib/access';
+import {
+  assertArchiveVisible,
+  ownCounterpartyOrNone,
+  readsDirectoriesNarrowly,
+} from '../lib/access';
 import { orderByFrom, pageParams, searchCondition } from '../lib/pagination';
 import { registerPurgeRoute } from '../services/directory-purge';
 import {
@@ -92,6 +108,17 @@ async function getDto(id: string): Promise<CounterpartyDto | null> {
     objectsByCounterpartyIds([id]),
   ]);
   return toDto(row, synonyms.get(id) ?? [], objects.get(id) ?? []);
+}
+
+/**
+ * The executor's row of a counterparty (owner decision O16, Q1): id and name, nothing the company
+ * keeps about the organization. INN, e-mail and the internal comment are what the decision took
+ * away; synonyms and site links go with them — the first are the company's matching notes, the
+ * second tell a waste operator which competitor serves which site. The DTO keeps its shape, with
+ * the fields emptied, so a bundle that reads `CounterpartyDto` keeps working.
+ */
+function toNarrowDto(dto: CounterpartyDto): CounterpartyDto {
+  return { ...dto, inn: '', email: '', comment: '', synonyms: [], objects: [] };
 }
 
 /** ИНН — ключ идентичности: занят живой записью → 409, а не «второй контрагент с тем же ИНН». */
@@ -312,50 +339,80 @@ export default async function counterpartiesRoutes(app: FastifyInstance): Promis
   const canRead = app.requirePermission('directories.read');
   const canWrite = app.requirePermission('directories.write');
   const canRestore = app.requirePermission('archive.restore');
+  // The list is the one counterparty door an executor keeps (O16, Q1): its filters ask the names
+  // of its own type. By-id and name resolution stay behind the full right — no portal screen of an
+  // executor calls them.
+  const canList = app.requireAnyPermission(['directories.read', 'directories.readLimited']);
 
-  // Чтение — всем аутентифицированным: контрагент выбирается в заявке (оператор вывоза).
   r.get(
     '/',
     {
-      preHandler: [app.authenticate, canRead],
+      preHandler: [app.authenticate, canList],
       schema: { querystring: counterpartyListQuerySchema },
     },
     async (req) => {
       const p = requirePrincipal(req);
       const q = req.query;
+      const narrow = readsDirectoriesNarrowly(p);
       const showDeleted = q.includeDeleted && can(p, 'archive.read');
-      // Поиск идёт и по синонимам: пользователь ищет по тому наименованию, которое видит в документе.
-      const search = q.search
-        ? or(
-            searchCondition(q.search, [counterparties.name, counterparties.inn]),
-            exists(
-              db
-                .select({ one: sql`1` })
-                .from(counterpartySynonyms)
-                .where(
-                  and(
-                    eq(counterpartySynonyms.counterpartyId, counterparties.id),
-                    sql`${counterpartySynonyms.name} ILIKE ${`%${q.search}%`}`,
-                  ),
+      /*
+       * The full search covers synonyms too: people search by the name they see in a document.
+       * The narrow reader searches by name only — a search by INN or by a synonym would answer
+       * "whose INN is this" without printing the INN, the very field the decision took away.
+       */
+      let search: SQL | undefined;
+      if (q.search && narrow) {
+        search = searchCondition(q.search, [counterparties.name]);
+      } else if (q.search) {
+        search = or(
+          searchCondition(q.search, [counterparties.name, counterparties.inn]),
+          exists(
+            db
+              .select({ one: sql`1` })
+              .from(counterpartySynonyms)
+              .where(
+                and(
+                  eq(counterpartySynonyms.counterpartyId, counterparties.id),
+                  sql`${counterpartySynonyms.name} ILIKE ${`%${q.search}%`}`,
                 ),
-            ),
-          )
+              ),
+          ),
+        );
+      }
+      /*
+       * The narrow reader's own type is a filter of its own, not a replacement of `q.type`: asking
+       * for another type answers an empty list, as any filter that matches nothing does. A reader
+       * without a counterparty type matches no row — nothing, not everything.
+       */
+      const ownType = narrow
+        ? p.counterpartyType
+          ? eq(counterparties.type, p.counterpartyType)
+          : eq(counterparties.id, ownCounterpartyOrNone(p))
         : undefined;
       const where = and(
         showDeleted ? undefined : isNull(counterparties.deletedAt),
+        ownType,
         q.type ? eq(counterparties.type, q.type) : undefined,
         q.isActive === undefined ? undefined : eq(counterparties.isActive, q.isActive),
         search,
       );
-      const sortCols = {
-        name: counterparties.name,
-        inn: counterparties.inn,
-        email: counterparties.email,
-        type: counterparties.type,
-        comment: counterparties.comment,
-        isActive: counterparties.isActive,
-        createdAt: counterparties.createdAt,
-      };
+      // Sorting by a hidden field would leak its order, so the narrow reader sorts by what it sees.
+      const sortCols: Record<string, AnyColumn> = narrow
+        ? {
+            name: counterparties.name,
+            type: counterparties.type,
+            isActive: counterparties.isActive,
+            createdAt: counterparties.createdAt,
+          }
+        : {
+            name: counterparties.name,
+            inn: counterparties.inn,
+            email: counterparties.email,
+            type: counterparties.type,
+            comment: counterparties.comment,
+            isActive: counterparties.isActive,
+            createdAt: counterparties.createdAt,
+          };
       const pg = pageParams(q);
       const [rows, totalRows] = await Promise.all([
         db
@@ -372,8 +429,11 @@ export default async function counterpartiesRoutes(app: FastifyInstance): Promis
         synonymsByCounterpartyIds(ids),
         objectsByCounterpartyIds(ids),
       ]);
+      const items = rows.map((row) =>
+        toDto(row, synonyms.get(row.id) ?? [], objects.get(row.id) ?? []),
+      );
       return {
-        items: rows.map((row) => toDto(row, synonyms.get(row.id) ?? [], objects.get(row.id) ?? [])),
+        items: narrow ? items.map(toNarrowDto) : items,
         total: Number(totalRows[0]!.c),
         page: pg.page,
         pageSize: pg.pageSize,

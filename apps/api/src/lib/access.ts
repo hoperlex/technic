@@ -144,6 +144,28 @@ function assertCounterpartyScope(
 }
 
 /**
+ * Whether a directory door answers this account with the executor's narrow view instead of the
+ * company's whole list (owner decision O16, 04.12.2026).
+ *
+ * The test is the ABSENCE of `directories.read`, not the role. A narrowed door admits a reader by
+ * `directories.readLimited` or by a module right (`access-manifest.ts`, the `anyOf` conditions),
+ * and whoever got in without the full right must get the shaped answer. Keyed on the role, a
+ * narrow reader of any other kind would silently receive the whole list.
+ */
+export function readsDirectoriesNarrowly(p: Principal): boolean {
+  return !can(p, 'directories.read');
+}
+
+/**
+ * The executor's own counterparty as a filter value for a narrowed directory door: its id, or a
+ * value matching no row. A narrow reader without a counterparty sees nothing rather than everything,
+ * whichever check upstream let it in.
+ */
+export function ownCounterpartyOrNone(p: Principal): string {
+  return p.counterpartyId ?? NEVER_MATCH;
+}
+
+/**
  * Ограничение видимости по **площадке записи**: объектная роль («Штаб», «Комендант», ADR 0025)
  * видит записи своих объектов, роль отдела — записи площадок своего отдела (ADR 0062, набором —
  * ADR 0144), остальные — все.

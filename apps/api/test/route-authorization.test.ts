@@ -367,11 +367,27 @@ describe('авторизация маршрутов', () => {
       // places «Завершена» without the ordinary status right. Every other waste route keeps one.
       '/api/v1/waste-requests/:id/status',
     ];
+    /*
+     * Directory doors the executors keep (owner decision O16, 04.12.2026): the whole company reads
+     * them by `directories.read`, the executor by its narrow read or its module's read — two sides
+     * again. Exact addresses, not prefixes: the card, edit and purge doors under the same path
+     * keep one right, and a prefix would let a disjunction slip onto them unseen.
+     */
+    const EXACT_DISJUNCTIVE = [
+      '/api/v1/objects',
+      '/api/v1/departments',
+      '/api/v1/counterparties',
+      '/api/v1/container-types',
+      '/api/v1/waste-tariffs/resolve',
+      '/api/v1/vehicle-classifications',
+      '/api/v1/vehicles',
+    ];
     const disjunctive = routes.filter((r) => r.authz.some((a) => a.startsWith(ANY_OF)));
     expect(disjunctive.length).toBeGreaterThan(0);
     for (const route of disjunctive) {
       expect(
-        ALLOWED_DISJUNCTIVE.some((prefix) => route.url.startsWith(prefix)),
+        ALLOWED_DISJUNCTIVE.some((prefix) => route.url.startsWith(prefix)) ||
+          EXACT_DISJUNCTIVE.includes(route.url),
         route.key,
       ).toBe(true);
       // Один страж на маршрут: два «одного из прав» подряд — это уже конъюнкция дизъюнкций,

@@ -17,6 +17,7 @@ import {
 import { err } from '../lib/errors';
 import { writeAudit } from '../lib/audit';
 import { requirePrincipal } from '../auth/plugin';
+import { readsDirectoriesNarrowly } from '../lib/access';
 import { orderByFrom, pageParams, searchCondition } from '../lib/pagination';
 import { registerPurgeRoute } from '../services/directory-purge';
 import { purgeWeeklyRequestsOfObject } from '../services/weekly-request-cleanup';
@@ -60,15 +61,16 @@ const idParams = z.object({ id: z.string().uuid() });
 
 export default async function objectsRoutes(app: FastifyInstance): Promise<void> {
   const r = app.withTypeProvider<ZodTypeProvider>();
-  const canRead = app.requirePermission('directories.read');
   const canWrite = app.requirePermission('directories.write');
+  // Every executor kind filters its list by site, so the narrow read opens the list too (O16, Q2).
+  const canList = app.requireAnyPermission(['directories.read', 'directories.readLimited']);
 
-  // Чтение доступно всем аутентифицированным (для выбора в форме заявки).
   r.get(
     '/',
-    { preHandler: [app.authenticate, canRead], schema: { querystring: objectListQuerySchema } },
+    { preHandler: [app.authenticate, canList], schema: { querystring: objectListQuerySchema } },
     async (req) => {
       const q = req.query;
+      const narrow = readsDirectoriesNarrowly(requirePrincipal(req));
       const where = and(
         q.isActive === undefined ? undefined : eq(constructionObjects.isActive, q.isActive),
         searchCondition(q.search, [
@@ -95,7 +97,12 @@ export default async function objectsRoutes(app: FastifyInstance): Promise<void>
           .offset(p.offset),
         db.select({ c: count() }).from(constructionObjects).where(where),
       ]);
-      const ids = rows.map((row) => row.id);
+      /*
+       * The narrow reader gets every site but not who serves it (O16, Q2): the operator links tell
+       * a waste operator which competitor works where. Empty, not absent, so the DTO keeps its
+       * shape; `hiddenOperatorLinks: 0` reads as "no links", as on an older API.
+       */
+      const ids = narrow ? [] : rows.map((row) => row.id);
       const [operators, hidden] = await Promise.all([
         operatorsByObjectIds(ids),
         hiddenOperatorLinksByObjectIds(ids),

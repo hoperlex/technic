@@ -34,7 +34,12 @@ const idParams = z.object({ id: z.string().uuid() });
 
 export default async function containerTypesRoutes(app: FastifyInstance): Promise<void> {
   const r = app.withTypeProvider<ZodTypeProvider>();
-  const canRead = app.requirePermission('directories.read');
+  /*
+   * The waste module's own dictionary: the waste operator's feed filters its requests by container
+   * type, so the module's read opens the list as an alternative to the full directory read (O16).
+   * The rows are a public catalogue — nothing in them to shape.
+   */
+  const canRead = app.requireAnyPermission(['directories.read', 'wasteRequests.read']);
   const canWrite = app.requirePermission('directories.write');
 
   r.get(

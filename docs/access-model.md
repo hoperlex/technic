@@ -211,11 +211,11 @@ module" matrix — see §7.1.
 администратора и ничего не открывает. У роли `site` по той же причине пусты заказ ТС,
 недельная заявка и обе визы: они уехали в наборы «Заказ техники» и «Виза объекта».
 
-The dictionary holds 87 rights, 14 roles. Only the administrator has the full set; then, in
+The dictionary holds 88 rights, 14 roles. Only the administrator has the full set; then, in
 descending order (09.11.2026, after ADR 0248): manager 46, dispatcher 43, construction head 26,
 shtab and department head 23 each, department 21, site and chief mechanic 12 each, mechanic 10,
-commandant 9, observer 7, driver 2, external executor 1 (the rest comes from the counterparty
-type).
+commandant 9, observer 7, driver 2, external executor 0 — since 04.12.2026 (owner decision O16)
+every executor right, the narrow directory read included, comes from the counterparty type.
 
 **Менеджер обошёл диспетчера в этом ряду 10.09.2026** ([ADR 0181](adr/0181-manager-service-requester.md)):
 круг заказчика оргтехники выдан ему матрицей роли, а диспетчеру тот же круг по-прежнему приходит
@@ -229,7 +229,8 @@ type).
 
 | Право                             | admin | manager | dispatcher | shtab | rukstroy | commandant | site | department | department_head | operator | observer |
 | --------------------------------- | :---: | :-----: | :--------: | :---: | :------: | :--------: | :--: | :--------: | :-------------: | :------: | :------: |
-| `directories.read`                |  ✅   |   ✅    |     ✅     |  ✅   |    ✅    |     ✅     |  ✅  |     ✅     |       ✅        |    ✅    |    ✅    |
+| `directories.read`                |  ✅   |   ✅    |     ✅     |  ✅   |    ✅    |     ✅     |  ✅  |     ✅     |       ✅        |    —¹    |    ✅    |
+| `directories.readLimited`         |  ✅   |    —    |     —      |   —   |    —     |     —      |  —   |     —      |        —        |    —¹    |    —     |
 | `directories.write`               |  ✅   |   ✅    |     ✅     |   —   |    —     |     —      |  —   |     —      |        —        |    —     |    —     |
 | `directories.export`              |  ✅   |    —    |     —      |   —   |    —     |     —      |  —   |     —      |        —        |    —     |    —     |
 | `directories.import`              |  ✅   |    —    |     —      |   —   |    —     |     —      |  —   |     —      |        —        |    —     |    —     |
@@ -317,6 +318,7 @@ The executors' module permissions are listed by a matrix of their own —
 
 | Permission                       | waste operator (`operator`) | vehicle lessor (`vehicle_lessor`) | service company (`service`) | mechanization lessor (`mech_lessor`) |
 | -------------------------------- | :-------------------------: | :-------------------------------: | :-------------------------: | :----------------------------------: |
+| `directories.readLimited`¹⁰      |             ✅              |                ✅                 |             ✅              |                  ✅                  |
 | `wasteRequests.read`             |             ✅              |                 —                 |              —              |                  —                   |
 | `wasteRequests.status`           |             ✅              |                 —                 |              —              |                  —                   |
 | `wasteRequests.operatorComment`⁴ |             ✅              |                 —                 |              —              |                  —                   |
@@ -377,6 +379,17 @@ permissions are the whole of his powers. The grant matrix keeps the mechanizatio
 cell `forbidden`, so no set adds to them, and the module refuses him every route but his three doors
 (§9.5).
 
+¹⁰ The executor's directory read (owner decision O16, 04.12.2026). The role no longer grants
+`directories.read`; the type grants the narrow read: all sites without their waste operators, all
+departments, and id + name of the counterparties of the executor's own type (no INN, e-mail,
+comment, synonyms or site links). Four module dictionaries open by the module's own read instead:
+container types and the price lookup by `wasteRequests.read` (the lookup only for the caller's own
+operator), the vehicle classification and the fleet by `vehicleRequests.read` (the fleet only the
+lessor's own vehicles). Every other directory door — counterparty by id and name resolution,
+warehouses, waste types, the price list, vehicle kinds, types, specs, categories, models,
+trailers, mechanization models, fuel norms — answers an executor 403: no executor screen calls it.
+The grant matrix keeps `directories × counterparty` `forbidden`, so no set gives it back.
+
 У генподрядчика и подрядчика набор пуст: за них в портале работают сотрудники под собственными
 ролями, и учётку на такого контрагента завести нельзя (`COUNTERPARTY_TYPES_WITH_ACCOUNTS`
 выводится из этой же матрицы).
@@ -431,10 +444,12 @@ cell `forbidden`, so no set adds to them, and the module refuses him every route
 - **`observer` не имеет ни одного действия** ([ADR 0033](adr/0033-observer-role.md)). Смысл роли —
   в том, чего у неё нет, поэтому тест сверяет её набор прав целиком: право, попавшее сюда по
   недосмотру, роняет проверку.
-- **`directories.read` есть у всех ролей основного портала** и расширением доступа не считается:
-  без него не отрисовать ни фильтр по объекту, ни название типа ТС в списке. Единственное
-  исключение — водитель: его кабинет справочников не читает вовсе, все подписи приходят ему
-  готовыми (ADR 0102).
+- **`directories.read` is held by every internal role of the main portal** and is not counted as
+  an access extension: without it neither a site filter nor a vehicle type name in a list can be
+  drawn. Two exceptions. The driver: its cabinet reads no directory, every label comes ready-made
+  (ADR 0102). The external executor (owner decision O16, 04.12.2026): it reads the directories
+  only as far as its own work needs — `directories.readLimited` and module dictionaries, footnote
+  ¹⁰ of the executor matrix.
 - **Вести справочник и удалить из него запись насовсем — разные права**
   ([ADR 0060](adr/0060-directory-record-purge.md)). Менеджер и диспетчер по `directories.write`
   заводят записи и гасят их (деактивация или архив), а `records.purge` открывает вторую,
@@ -449,9 +464,9 @@ cell `forbidden`, so no set adds to them, and the module refuses him every route
   «Архивариус», а `records.purge` не выдаётся набором вовсе — оно в списке невыдаваемых. Удаление
   насовсем возможно лишь из архива: живую заявку сервер отклоняет 409.
 - **Справочник оргтехники закрыт своей парой прав**
-  ([ADR 0085](adr/0085-office-equipment-module.md)). `directories.read` для чтения не годится: оно
-  есть у всех ролей, включая коменданта и исполнителя чужого модуля, а карточка единицы
-  рассказывает не только «что стоит», но и «что с ней делали». `directories.write` не годится для
+  ([ADR 0085](adr/0085-office-equipment-module.md)). `directories.read` does not fit reading: every
+  internal role holds it, the commandant included, and a unit's card tells not only «что стоит»
+  but «что с ней делали». `directories.write` не годится для
   ведения: оно открывает весь раздел справочников, а ответственному за оргтехнику нужен один.
   Отсюда `officeEquipment.read` (заказчики, наблюдатель и те, кто ведёт справочники) и
   `officeEquipment.write` (администратор, менеджер, диспетчер — и набор «Оператор (оргтехника)»,
@@ -1247,9 +1262,9 @@ current deal (`mech_requests.deal_no`) without staff names or internal reasons �
 reason. No department, requester, comment, requester's files, visa, worked units, final cost,
 extension or card history.
 
-**Not closed by this release:** the executor role's base `directories.read` opens the directories
-to him as to every executor (journal card «Доступ: сузить справочники для внешних исполнителей»);
-deactivating his counterparty does not end his accounts' sessions — to cut a lessor off, deactivate
+**Directories:** since 04.12.2026 (owner decision O16) he reads them as every executor does — the
+narrow read of footnote ¹⁰ in §1; no separate closure. **Not closed by this release:** deactivating
+his counterparty does not end his accounts' sessions — to cut a lessor off, deactivate
 his accounts (`docs/runbook.md`).
 
 ### 9.6. The list of unmatched reply letters (ADR 0258, 02.12.2026)

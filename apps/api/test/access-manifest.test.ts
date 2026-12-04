@@ -336,6 +336,15 @@ describe('манифест доступа маршрутов', () => {
         // The waste status door (snow-removal plan, §3.2): the cycle under `wasteRequests.status`,
         // the terminal «Завершена» under `wasteRequests.ticketReview` — the contract corridor picks.
         'PATCH /api/v1/waste-requests/:id/status',
+        // Directory doors the executors keep (owner decision O16, 04.12.2026): the narrow read for
+        // the three lists of every kind, the module's own read for its dictionaries.
+        'GET /api/v1/objects',
+        'GET /api/v1/departments',
+        'GET /api/v1/counterparties',
+        'GET /api/v1/container-types',
+        'GET /api/v1/waste-tariffs/resolve',
+        'GET /api/v1/vehicle-classifications',
+        'GET /api/v1/vehicles',
       ].sort(),
     );
     for (const [key, condition] of declared) {

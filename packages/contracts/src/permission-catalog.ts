@@ -139,6 +139,11 @@ export const PERMISSION_CATALOG: Record<Permission, PermissionCatalogEntry> = {
     action: 'read',
     label: 'Читает справочники',
   },
+  'directories.readLimited': {
+    module: 'directories',
+    action: 'read',
+    label: 'Читает объекты, отделы и контрагентов своего типа',
+  },
   'directories.write': { module: 'directories', action: 'update', label: 'Ведёт справочники' },
   'directories.export': {
     module: 'directories',

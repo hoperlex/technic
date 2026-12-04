@@ -313,11 +313,11 @@ function personRefOf(r: UserRowJoined): UserPersonRefDto | null {
  * список прав — `permissionsFor` от субъекта. Собери их врозь у карточки и у списка — и два ответа
  * на один вопрос разошлись бы в первую же правку.
  *
- * **Субъект собирается здесь целиком, и обрезать его нельзя** (ADR 0106, решение 5): роль, тип
- * контрагента, надстройки, права наборов. Недостающий источник выглядел бы не ошибкой, а просто
- * более коротким списком прав — то есть витрина показывала бы «этого он не может» там, где сервер
- * разрешает. Тип контрагента здесь особенно легко потерять: у роли внешнего исполнителя весь его
- * модуль приходит именно от типа (ADR 0038), а роль без типа отвечает за одно `directories.read`.
+ * **The subject is assembled here whole and must not be cut** (ADR 0106, decision 5): role,
+ * counterparty type, addons, set permissions. A missing source would look not like an error but
+ * like a shorter list of rights — the showcase would say "he cannot" where the server allows. The
+ * counterparty type is the easiest one to lose: an external executor gets every right from its
+ * type (ADR 0038), its narrow directory read included (O16), and the role alone grants nothing.
  */
 function toDto(
   r: UserRowJoined,

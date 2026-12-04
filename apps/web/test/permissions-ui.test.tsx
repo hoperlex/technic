@@ -474,8 +474,11 @@ describe('справочник водителей закрыт отдельны�
     for (const subject of WITHOUT_ACCESS) {
       const key = `${subject.role}/${subject.counterpartyType ?? ''}`;
       expect(can(userFor(subject), 'drivers.read'), key).toBe(false);
-      // Прочие справочники им доступны: право на водителей отделено именно от них.
-      expect(can(userFor(subject), 'directories.read'), key).toBe(true);
+      // Other directories are open to them — to executors narrowly (O16): the driver-card right is
+      // separated exactly from them.
+      const directoryRead =
+        subject.role === 'operator' ? 'directories.readLimited' : 'directories.read';
+      expect(can(userFor(subject), directoryRead), key).toBe(true);
     }
   });
 });

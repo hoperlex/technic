@@ -80,7 +80,7 @@ export function DirectoriesPage() {
    * here; omitting these grants would leave an allowed button inside an inaccessible tab.
    *
    * The tab still has readable data: both consumable grants require officeEquipment.read
-   * (grants.ts), and filter sites/departments use directories.read, shared by all roles.
+   * (grants.ts), and filter sites/departments use directories.read, held by every internal role.
    * Opening the tab does not grant equipment edits: creation, type/model windows and row actions
    * each check officeEquipment.write themselves.
    */
@@ -120,7 +120,7 @@ export function DirectoriesPage() {
         ]
       : []),
     // Office equipment (ADR 0085) follows vehicles: the same people manage both fleets.
-    // It needs its own gate (R7): directories.read belongs to all roles, but these cards also
+    // It needs its own gate (R7): directories.read belongs to every internal role, but these cards
     // disclose service history, so use the explicit condition above.
     ...(canOfficeEquipment
       ? [{ key: 'office-equipment', label: 'Оргтехника', children: <OfficeEquipmentTab /> }]

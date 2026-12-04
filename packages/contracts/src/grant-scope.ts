@@ -108,19 +108,30 @@ export type GrantScopeRule = 'scoped' | 'global' | 'forbidden';
  */
 export const GRANT_SCOPE_MATRIX: Record<PermissionModule, Record<RoleScopeAxis, GrantScopeRule>> = {
   /**
-   * Справочники — один список на компанию: колонки, по которой их можно сузить, в схеме нет вовсе
-   * (`objects.ts`, `counterparties.ts`, `vehicles.ts` и соседи закрыты только правом), и
-   * `directories.read` сегодня есть у **каждой** роли с осью — данные этим ролям и так открыты,
-   * набор ничего не открывает заново. Это и есть `global`: не «фильтровать забыли», а «делить
-   * нечего».
+   * Directories are one list per company: the schema has no column to narrow them by
+   * (`objects.ts`, `counterparties.ts`, `vehicles.ts` and their neighbours are closed by the right
+   * alone), and every internal role with an axis already holds `directories.read` — a set opens
+   * nothing new to them. That is what `global` means here: not "the filter was forgotten" but
+   * "there is nothing to divide".
    */
   directories: {
     object: 'global',
     department: 'global',
-    counterparty: 'global',
-    // Осознанный запрет: у водителя `directories.read` нет намеренно — кабинет самодостаточен и
-    // идентификаторов справочных записей в его ответах быть не должно (ADR 0102). Выдать
-    // справочники набором значило бы отменить это решение молча.
+    /*
+     * A deliberate ban (owner decision O16, 04.12.2026). The executor's directory read is the
+     * narrow `directories.readLimited` from its counterparty type; a set handing it
+     * `directories.read` would give back all counterparties with INN and e-mail, the waste price
+     * list and the whole fleet — the very thing the decision took away, and silently.
+     *
+     * The ban guards new assignments only: `can` reads set permissions as the server computed them
+     * (`grantPermissionsExpr`), without this matrix. A set that already gave an executor
+     * `directories.read` before the ban keeps working until it is revoked — the release checks prod
+     * for such sets first (ADR on narrowing executor directories).
+     */
+    counterparty: 'forbidden',
+    // A deliberate ban: the driver has no `directories.read` on purpose — the cabinet is
+    // self-sufficient and its answers must carry no directory ids (ADR 0102). Handing directories
+    // to it by a set would revoke that decision silently.
     person: 'forbidden',
     none: 'global',
   },

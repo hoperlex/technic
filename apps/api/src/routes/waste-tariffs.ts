@@ -22,6 +22,7 @@ import { containerTypes, counterparties, wasteTariffs, wasteTypes } from '../db/
 import { err } from '../lib/errors';
 import { writeAudit } from '../lib/audit';
 import { requirePrincipal } from '../auth/plugin';
+import { readsDirectoriesNarrowly } from '../lib/access';
 import { orderByFrom, pageParams } from '../lib/pagination';
 import { registerPurgeRoute } from '../services/directory-purge';
 import { resolveWasteTariff, resolveWasteTariffByKind } from '../services/waste-pricing';
@@ -215,23 +216,42 @@ async function loadDto(id: string): Promise<WasteTariffDto> {
   return toDto(row);
 }
 
-// Прайс вывоза мусора (ADR 0009). Читают все, кто видит заявки; ведут — администратор и менеджер
-// (ADR 0014). Правка цены не переписывает оформленные суммы: в заявке остаётся снимок тарифа.
+// The waste price list (ADR 0009). Read by every internal role, not by executors (O16, Q5); run
+// by the administrator and the manager (ADR 0014). A price edit does not rewrite issued amounts:
+// the request keeps a snapshot of the tariff.
 export default async function wasteTariffsRoutes(app: FastifyInstance): Promise<void> {
   const r = app.withTypeProvider<ZodTypeProvider>();
   const canRead = app.requirePermission('directories.read');
   const canWrite = app.requirePermission('directories.write');
+  /*
+   * The price lookup is also the waste operator's: its completion window prices an old request of
+   * its own (no price snapshot) through this door. The module's read opens it as an alternative to
+   * the full directory read; the price list below stays behind the full read (O16, Q5).
+   */
+  const canResolve = app.requireAnyPermission(['directories.read', 'wasteRequests.read']);
 
   // ── Подбор тарифа под пару «тип мусора × техника» (предпросмотр цены в форме заявки) ──
   // Объявлен до '/:id'-подобных маршрутов не случайно: статический сегмент должен матчиться первым.
   r.get(
     '/resolve',
     {
-      preHandler: [app.authenticate, canRead],
+      preHandler: [app.authenticate, canResolve],
       schema: { querystring: resolveWasteTariffQuerySchema },
     },
     async (req) => {
       const { wasteTypeId, containerTypeId, containerKind, operatorCounterpartyId } = req.query;
+      /*
+       * The narrow reader prices only by its own operator (Q5). Without an operator the lookup
+       * answers the cheapest position among all operators — someone else's price — so the
+       * parameter is required of it, not defaulted.
+       */
+      const p = requirePrincipal(req);
+      if (
+        readsDirectoriesNarrowly(p) &&
+        (!p.counterpartyId || operatorCounterpartyId !== p.counterpartyId)
+      ) {
+        throw err.forbidden('Цена доступна только по своему прайсу');
+      }
       // Незаданный прайс для пары — результат подбора, а не ошибка: `tariff: null` при 200.
       // Форма по нему подсказывает «тариф не задан», а сбой запроса показывает иначе.
       // Цель подбора — либо конкретный тип, либо вид техники: вывоз мусора машину не называет

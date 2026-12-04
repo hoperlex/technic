@@ -148,17 +148,21 @@ describe('источник права согласован с матрицей',
   });
 
   /**
-   * У внешнего исполнителя роль отвечает «кем он работает», тип контрагента — «по какому предмету»
-   * (ADR 0038). Витрина обязана показывать это разделение: модульные права держит контрагент, и
-   * при смене типа они уходят, а чтение справочников остаётся при роли.
+   * For an external executor the role answers "who he works as", the counterparty type "on what
+   * subject" (ADR 0038). The showcase must show the split: the counterparty holds every right, and
+   * since O16 (04.12.2026) the narrow directory read too — the role holds nothing, so a type change
+   * takes every right with it.
    */
-  it('внешнему исполнителю модуль даёт контрагент, а справочники — роль', () => {
+  it('внешнему исполнителю все права, и узкое чтение справочников, даёт контрагент', () => {
     expect(counterpartyProfiles).not.toEqual([]);
+    expect(ROLE_PERMISSIONS.operator).toEqual([]);
     const fromRole = new Set(ROLE_PERMISSIONS.operator);
     for (const profile of counterpartyProfiles) {
-      expect(permissionSource(profile, 'directories.read'), accessProfileLabel(profile)).toEqual({
-        kind: 'role',
-      });
+      expect(permissionSource(profile, 'directories.read'), accessProfileLabel(profile)).toBeNull();
+      expect(
+        permissionSource(profile, 'directories.readLimited'),
+        accessProfileLabel(profile),
+      ).toEqual({ kind: 'counterparty' });
       const modular = permissionsFor(profile).filter((p) => !fromRole.has(p));
       expect(modular, accessProfileLabel(profile)).not.toEqual([]);
       for (const permission of modular) {

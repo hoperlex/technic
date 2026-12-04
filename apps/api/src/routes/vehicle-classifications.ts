@@ -63,8 +63,12 @@ const activeExpr = sql<boolean>`(${vehicleTypes.isActive} AND coalesce(${vehicle
 
 export default async function vehicleClassificationsRoutes(app: FastifyInstance): Promise<void> {
   const r = app.withTypeProvider<ZodTypeProvider>();
-  // Справочники читают все роли — без них не заполнить ни одну форму.
-  const canRead = app.requirePermission('directories.read');
+  /*
+   * The vehicle module's own dictionary: the lessor's feed and journal filter by the ordered
+   * classification, so the module's read opens it as an alternative to the full directory read
+   * (O16). The tree is a catalogue of kinds and types — nothing in it to shape.
+   */
+  const canRead = app.requireAnyPermission(['directories.read', 'vehicleRequests.read']);
 
   r.get(
     '/',

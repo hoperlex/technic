@@ -22,8 +22,8 @@ import { listSpecsForType } from '../services/office-equipment-specs';
  * вкладки справочника (Р34) — сам по себе тип ничего не значит, и отдельная вкладка ради десяти
  * строк не заводится.
  *
- * Права свои, а не справочниковые (Р7): `directories.read` есть у всех ролей, включая коменданта и
- * исполнителя чужого модуля, а `directories.write` открывает весь раздел справочников. Перечень
+ * Rights of its own, not the directory ones (Р7): `directories.read` is held by every internal role,
+ * the commandant included, and `directories.write` opens the whole directories section. Перечень
  * закрыт той же парой, что и сами единицы, — иначе тип заводил бы один человек, а технику вёл
  * другой.
  *

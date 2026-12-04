@@ -170,7 +170,7 @@ describe('невыдаваемые права: шесть, и именно эт�
   });
 });
 
-describe('назначаемые права: 81 из 87', () => {
+describe('назначаемые права: 82 из 88', () => {
   /**
    * То самое число из ADR. Считается вычитанием, а не записано «50»: право, добавленное в словарь,
    * обязано пополнить назначаемые — и одновременно оба слагаемых закреплены явно, иначе тест
@@ -324,10 +324,15 @@ describe('назначаемые права: 81 из 87', () => {
     // attach without running the rental. Grantable, and it must stay so: `.status` requires it, and a
     // set holding `.status` (the migration added it to every such set) could not be saved otherwise.
     // Both numbers grew by one: eighty-one of eighty-seven.
-    expect(PERMISSIONS).toHaveLength(87);
+    //
+    // The eighty-eighth is the executor's narrow directory read (`directories.readLimited`, owner
+    // decision O16, 04.12.2026). Grantable like its module neighbours: the grant-scope cell keeps it
+    // off the executor role, and to any other role it adds nothing over `directories.read`. Both
+    // numbers grew by one again: eighty-two of eighty-eight.
+    expect(PERMISSIONS).toHaveLength(88);
     const grantable = PERMISSIONS.filter(isGrantable);
     expect(grantable).toHaveLength(PERMISSIONS.length - NON_GRANTABLE_PERMISSIONS.length);
-    expect(grantable).toHaveLength(81);
+    expect(grantable).toHaveLength(82);
   });
 
   /**
@@ -1864,10 +1869,11 @@ const UNSCOPED_MODULES: readonly PermissionModule[] = [
 ];
 
 /**
- * Единственный модуль без предиката, где вместо запрета стоит `global`, — и это не послабление, а
- * второй смысл: справочники не делятся ни по объектам, ни по отделам, такой колонки в схеме нет
- * вовсе, а `directories.read` сегодня есть у каждой роли с осью. Запрет здесь означал бы «нельзя
- * выдать доступ к данным, которые роль и так видит».
+ * The only module without a predicate where `global` stands instead of a ban — not a relaxation but
+ * a second meaning: directories are divided neither by site nor by department, the schema has no
+ * such column, and every internal role with an axis already holds `directories.read`. A ban there
+ * would mean "the role may not be given data it already sees". The counterparty axis is the
+ * exception (O16, 04.12.2026): executors no longer hold the full read, and a set must not give it.
  */
 const GLOBAL_WITHOUT_PREDICATE: readonly PermissionModule[] = ['directories'];
 
@@ -1969,12 +1975,13 @@ describe('матрица «ось роли × модуль»', () => {
         expect(GRANT_SCOPE_MATRIX[module][axis], `${module} × ${axis}`).toBe('forbidden');
       }
     }
-    // Справочник: три оси общие, а водителю — запрет (у роли `driver` нет `directories.read`
-    // намеренно, ADR 0102: ответы кабинета самодостаточны).
+    // Directories: two axes shared; the driver is banned (no `directories.read` on purpose, ADR
+    // 0102: the cabinet's answers are self-sufficient), and so is the executor (O16): its read is
+    // the narrow one from its type, and a set handing it the full read would undo the decision.
     expect(GRANT_SCOPE_MATRIX.directories).toEqual({
       object: 'global',
       department: 'global',
-      counterparty: 'global',
+      counterparty: 'forbidden',
       person: 'forbidden',
       none: 'global',
     });
@@ -1993,21 +2000,30 @@ describe('матрица «ось роли × модуль»', () => {
   });
 
   /**
-   * The one sanctioned exception to the check below (lessor receipt plan, P10): the mechanization
-   * lessor's own type list holds `mechRequests.read` and `.lessorReceipt`, while the `mech ×
-   * counterparty` cell stays `forbidden`. The cell decides about sets, and refusing a set here is
-   * the point, not a refusal that "closes nothing": his two permissions come from his type past
-   * every set, and nothing may be added to them. Named by type and module, so a second exception
-   * has to come through this file.
+   * The sanctioned exceptions to the check below: a type list holding a permission of a module
+   * whose `counterparty` cell is `forbidden`. The cell decides about sets, and refusing a set there
+   * is the point, not a refusal that "closes nothing": these permissions come from the type past
+   * every set, and nothing may be added to them.
+   *
+   * - `mech` for the mechanization lessor (lessor receipt plan, P10): `mechRequests.read` and
+   *   `.lessorReceipt`;
+   * - `directories` for every type with accounts (owner decision O16, 04.12.2026): the narrow
+   *   `directories.readLimited`, while a set must not hand an executor the full `directories.read`.
+   *
+   * Named by type and module, so a further exception has to come through this file.
    */
-  const TYPE_LIST_OVER_FORBIDDEN_CELL: Partial<Record<CounterpartyType, PermissionModule>> = {
-    mech_lessor: 'mech',
+  const TYPE_LIST_OVER_FORBIDDEN_CELL: Partial<
+    Record<CounterpartyType, readonly PermissionModule[]>
+  > = {
+    operator: ['directories'],
+    vehicle_lessor: ['directories'],
+    service: ['directories'],
+    mech_lessor: ['mech', 'directories'],
   };
   const isTypeListOverForbiddenCell = (profile: AccessSubject, permission: Permission): boolean => {
     const type = profile.counterpartyType;
-    if (!type || TYPE_LIST_OVER_FORBIDDEN_CELL[type] !== PERMISSION_CATALOG[permission].module) {
-      return false;
-    }
+    const modules = type ? TYPE_LIST_OVER_FORBIDDEN_CELL[type] : undefined;
+    if (!type || !modules?.includes(PERMISSION_CATALOG[permission].module)) return false;
     return COUNTERPARTY_TYPE_PERMISSIONS[type].includes(permission);
   };
 
@@ -2018,6 +2034,7 @@ describe('матрица «ось роли × модуль»', () => {
    */
   it('no set gives the executor role a mechanization permission (lessor receipt plan, P10)', () => {
     expect(COUNTERPARTY_TYPE_PERMISSIONS.mech_lessor).toEqual([
+      'directories.readLimited',
       'mechRequests.read',
       'mechRequests.lessorReceipt',
     ]);
@@ -2027,6 +2044,29 @@ describe('матрица «ось роли × модуль»', () => {
     );
     expect(mech).toEqual(expect.arrayContaining(['mechRequests.status', 'mechRequests.approve']));
     for (const permission of mech) {
+      const violations = validateGrantAssignment({
+        roles: ['operator'],
+        permissions: [permission],
+        subjectPermissionsAfter: null,
+        subjectRole: null,
+      });
+      expect(
+        violations.map((v) => v.code),
+        permission,
+      ).toEqual(['module_forbidden_for_axis']);
+    }
+  });
+
+  // O16 (04.12.2026): the executor's directory read is the narrow one from its type; a set may not
+  // give it any directory permission back, the full read least of all.
+  it('no set gives the executor role a directory permission (O16)', () => {
+    expect(grantScopeRule('operator', 'directories')).toBe('forbidden');
+    const directories = PERMISSIONS.filter(
+      (permission) =>
+        PERMISSION_CATALOG[permission].module === 'directories' && isGrantable(permission),
+    );
+    expect(directories).toEqual(expect.arrayContaining(['directories.read']));
+    for (const permission of directories) {
       const violations = validateGrantAssignment({
         roles: ['operator'],
         permissions: [permission],

@@ -129,14 +129,17 @@ const idParams = z.object({ id: z.string().uuid() });
 
 export default async function departmentsRoutes(app: FastifyInstance): Promise<void> {
   const r = app.withTypeProvider<ZodTypeProvider>();
-  const canRead = app.requirePermission('directories.read');
   const canWrite = app.requirePermission('directories.write');
+  /*
+   * Without the list no department filter and no department name in a request list can be drawn.
+   * The narrow executor read opens it too and gets every department, unshaped (O16, Q3): a
+   * department row carries nothing beyond its code and name.
+   */
+  const canList = app.requireAnyPermission(['directories.read', 'directories.readLimited']);
 
-  // Чтение доступно всем аутентифицированным: без него не отрисовать ни фильтр по отделу, ни
-  // наименование отдела в списке заявок.
   r.get(
     '/',
-    { preHandler: [app.authenticate, canRead], schema: { querystring: departmentListQuerySchema } },
+    { preHandler: [app.authenticate, canList], schema: { querystring: departmentListQuerySchema } },
     async (req) => {
       const q = req.query;
       const where = and(

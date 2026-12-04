@@ -420,21 +420,38 @@ export const ACCESS_MANIFEST = {
   'GET /api/v1/admin/mail/test-recipients': { kind: 'permissions', allOf: ['mailings.read'] },
 
   // ── Справочники ──
-  // Модуль закрыт парой прав на весь раздел, а не по вкладкам: `directories.read` нужен всем
-  // ролям (без него не заполнить форму заявки), `directories.write` — тем, кто ведёт справочники.
-  // Удаление насовсем везде уходит под `records.purge` (ADR 0060), восстановление — под
-  // `archive.restore`.
-  'GET /api/v1/objects': { kind: 'permissions', allOf: ['directories.read'] },
+  // The module is closed by a pair of rights for the whole section, not per tab: every internal
+  // role holds `directories.read` (no request form without it), `directories.write` belongs to
+  // whoever runs the directories. Permanent removal goes under `records.purge` (ADR 0060),
+  // restoring under `archive.restore`.
+  //
+  // External executors hold neither (owner decision O16, 04.12.2026). Their screens read three
+  // lists by `directories.readLimited` — sites, departments, counterparties, each shaped in the
+  // handler — and four module dictionaries by the module's own read. Every other directory door
+  // answers them 403: no executor screen calls it.
+  'GET /api/v1/objects': {
+    kind: 'anyOf',
+    anyOf: ['directories.read', 'directories.readLimited'],
+    why: 'Every executor filters by site; the narrow reader gets sites without their operators',
+  },
   'POST /api/v1/objects': { kind: 'permissions', allOf: ['directories.write'] },
   'PATCH /api/v1/objects/:id': { kind: 'permissions', allOf: ['directories.write'] },
   'DELETE /api/v1/objects/:id': { kind: 'permissions', allOf: ['directories.write'] },
   'DELETE /api/v1/objects/:id/purge': { kind: 'permissions', allOf: ['records.purge'] },
-  'GET /api/v1/departments': { kind: 'permissions', allOf: ['directories.read'] },
+  'GET /api/v1/departments': {
+    kind: 'anyOf',
+    anyOf: ['directories.read', 'directories.readLimited'],
+    why: 'Every executor filters by department; the rows carry only code and name',
+  },
   'POST /api/v1/departments': { kind: 'permissions', allOf: ['directories.write'] },
   'PATCH /api/v1/departments/:id': { kind: 'permissions', allOf: ['directories.write'] },
   'DELETE /api/v1/departments/:id': { kind: 'permissions', allOf: ['directories.write'] },
   'DELETE /api/v1/departments/:id/purge': { kind: 'permissions', allOf: ['records.purge'] },
-  'GET /api/v1/counterparties': { kind: 'permissions', allOf: ['directories.read'] },
+  'GET /api/v1/counterparties': {
+    kind: 'anyOf',
+    anyOf: ['directories.read', 'directories.readLimited'],
+    why: 'Executor filters list names of its own type; the narrow answer is id and name only',
+  },
   'POST /api/v1/counterparties': { kind: 'permissions', allOf: ['directories.write'] },
   'GET /api/v1/counterparties/:id': { kind: 'permissions', allOf: ['directories.read'] },
   'PATCH /api/v1/counterparties/:id': { kind: 'permissions', allOf: ['directories.write'] },
@@ -447,7 +464,11 @@ export const ACCESS_MANIFEST = {
   'GET /api/v1/warehouses/:id': { kind: 'permissions', allOf: ['directories.read'] },
   'PATCH /api/v1/warehouses/:id': { kind: 'permissions', allOf: ['directories.write'] },
   'DELETE /api/v1/warehouses/:id': { kind: 'permissions', allOf: ['directories.write'] },
-  'GET /api/v1/container-types': { kind: 'permissions', allOf: ['directories.read'] },
+  'GET /api/v1/container-types': {
+    kind: 'anyOf',
+    anyOf: ['directories.read', 'wasteRequests.read'],
+    why: "The waste operator's feed filters by container type, a public catalogue",
+  },
   'POST /api/v1/container-types': { kind: 'permissions', allOf: ['directories.write'] },
   'PATCH /api/v1/container-types/:id': { kind: 'permissions', allOf: ['directories.write'] },
   'DELETE /api/v1/container-types/:id/purge': { kind: 'permissions', allOf: ['records.purge'] },
@@ -458,7 +479,11 @@ export const ACCESS_MANIFEST = {
   'POST /api/v1/waste-tariffs': { kind: 'permissions', allOf: ['directories.write'] },
   'PATCH /api/v1/waste-tariffs/:id': { kind: 'permissions', allOf: ['directories.write'] },
   'DELETE /api/v1/waste-tariffs/:id/purge': { kind: 'permissions', allOf: ['records.purge'] },
-  'GET /api/v1/waste-tariffs/resolve': { kind: 'permissions', allOf: ['directories.read'] },
+  'GET /api/v1/waste-tariffs/resolve': {
+    kind: 'anyOf',
+    anyOf: ['directories.read', 'wasteRequests.read'],
+    why: "The waste operator's completion window prices its own request; others' prices refused",
+  },
   'GET /api/v1/vehicle-kinds': { kind: 'permissions', allOf: ['directories.read'] },
   'GET /api/v1/vehicle-types': { kind: 'permissions', allOf: ['directories.read'] },
   'POST /api/v1/vehicle-types': { kind: 'permissions', allOf: ['directories.write'] },
@@ -492,9 +517,17 @@ export const ACCESS_MANIFEST = {
   'GET /api/v1/vehicle-categories/:id': { kind: 'permissions', allOf: ['directories.read'] },
   'PATCH /api/v1/vehicle-categories/:id': { kind: 'permissions', allOf: ['directories.write'] },
   'DELETE /api/v1/vehicle-categories/:id': { kind: 'permissions', allOf: ['directories.write'] },
-  'GET /api/v1/vehicle-classifications': { kind: 'permissions', allOf: ['directories.read'] },
+  'GET /api/v1/vehicle-classifications': {
+    kind: 'anyOf',
+    anyOf: ['directories.read', 'vehicleRequests.read'],
+    why: "The lessor's feed filters by the ordered classification, a catalogue of kinds and types",
+  },
   'GET /api/v1/vehicle-models': { kind: 'permissions', allOf: ['directories.read'] },
-  'GET /api/v1/vehicles': { kind: 'permissions', allOf: ['directories.read'] },
+  'GET /api/v1/vehicles': {
+    kind: 'anyOf',
+    anyOf: ['directories.read', 'vehicleRequests.read'],
+    why: "The lessor's vehicle filter and vehicle-change window; the narrow reader gets its own",
+  },
   'POST /api/v1/vehicles': { kind: 'permissions', allOf: ['directories.write'] },
   'PATCH /api/v1/vehicles/:id': { kind: 'permissions', allOf: ['directories.write'] },
   'DELETE /api/v1/vehicles/:id': { kind: 'permissions', allOf: ['directories.write'] },

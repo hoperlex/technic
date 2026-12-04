@@ -5,9 +5,9 @@ import type { RoutePointAction } from './route-points';
 /**
  * Кабинет водителя (ADR 0102): задание работника на дату и передача показаний.
  *
- * Второй контур портала. Учётка роли `driver` не имеет ни одного права основного портала —
- * включая `directories.read`, который есть у всех остальных ролей, — и отсюда главное свойство
- * этих типов: **все подписи приходят готовыми**. Идентификаторов типов ТС, контрагентов и
+ * The portal's second contour. A `driver` account holds no right of the main portal — not even a
+ * directory read, which every other role has in full or, for external executors, narrowed — hence
+ * the main property of these types: **every label comes ready-made**. Идентификаторов типов ТС, контрагентов и
  * объектов кабинет не знает и знать не должен; он рисует строки, собранные сервером.
  *
  * Второе свойство, столь же существенное: **`personId` в запросах кабинета не встречается**.

@@ -241,8 +241,8 @@ describe('the mechanization lessor (lessor receipt plan, W4)', () => {
    * (`COUNTERPARTY_TYPE_PERMISSIONS.mech_lessor`), and nothing else was added for his navigation.
    * The registry must make mechanization his only section and therefore his start page, with any
    * scope — he has no site axis, his rentals are found by his counterparty. Had his list opened
-   * another section (the executors' base `directories.read` included, O16), he would land on a
-   * page of doors that refuse him; had it opened none, on the empty screen.
+   * another section (his narrow directory read included, O16), he would land on a page of doors
+   * that refuse him; had it opened none, on the empty screen.
    */
   it('mechanization is his only section and his start page', () => {
     for (const state of SCOPE_STATES) {

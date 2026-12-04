@@ -52,6 +52,16 @@ export const PERMISSIONS = [
   // Справочники — единый модуль: доступ выдаётся на весь раздел, а не на отдельную вкладку.
   // Чтение нужно всем ролям: без него не заполнить форму заявки (объект, тип ТС, тип контейнера).
   'directories.read',
+  /**
+   * The external executor's read of the directories (owner decision O16, answered 04.12.2026):
+   * sites without their waste operators, all departments, and id + name of the counterparties of
+   * the executor's OWN type. The handlers of those three lists shape the answer for whoever holds
+   * this right without `directories.read`; every other directory door stays behind
+   * `directories.read`, so a door nobody narrowed answers an executor 403 instead of the whole
+   * company. It comes from the counterparty type (`COUNTERPARTY_TYPE_PERMISSIONS`), never from a
+   * set: the grant-scope cell `directories × counterparty` is `forbidden`.
+   */
+  'directories.readLimited',
   'directories.write',
   /**
    * Обмен справочником файлом Excel (ADR 0073). Отдельно от `directories.write`, потому что это
@@ -628,9 +638,9 @@ export const PERMISSIONS = [
   'autoParts.delete',
 
   /**
-   * Кабинет водителя (ADR 0102) — второй контур портала. Права два и оба узкие: роль `driver`
-   * не получает больше ничего, включая `directories.read`, который есть у всех остальных ролей.
-   * Отсюда обязательство API кабинета: подписи приходят готовыми, справочники ему не нужны.
+   * The driver cabinet (ADR 0102) is the portal's second contour. Both rights are narrow: the
+   * `driver` role gets nothing else, `directories.read` included, which every internal role holds.
+   * Hence the cabinet API's obligation: labels come ready-made, it needs no directories.
    */
   'driverCabinet.read',
   'driverCabinet.submit',
@@ -1320,11 +1330,14 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'weeklyRequests.read',
   ],
 
-  // Внешний исполнитель (ADR 0010, ADR 0038) — единственная роль, чьи права роль задаёт не
-  // целиком: модульные права приходят из типа его контрагента (COUNTERPARTY_TYPE_PERMISSIONS).
-  // Здесь остаётся только общее для любого исполнителя: без чтения справочников не отрисовать
-  // ни фильтр, ни название типа ТС в списке.
-  operator: ['directories.read'],
+  /*
+   * The external executor (ADR 0010, ADR 0038): the role grants nothing by itself — every right,
+   * the narrow directory read included, comes from the counterparty type
+   * (`COUNTERPARTY_TYPE_PERMISSIONS`). The company-wide `directories.read` was taken off here by
+   * owner decision O16 (04.12.2026): it handed every executor all counterparties with INN, e-mail
+   * and internal comments, the waste price list and the whole fleet.
+   */
+  operator: [],
 
   // Наблюдатель (ADR 0033) — сквозной просмотр обоих модулей без единого действия: заявки всех
   // объектов видны, но ни завести, ни изменить, ни продвинуть по статусу их нельзя. Объекта у
@@ -1419,30 +1432,44 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
 };
 
 /**
- * Права, которые даёт тип контрагента учётки внешнего исполнителя (ADR 0038). Каждый тип —
- * один модуль портала, и основа набора в нём одна и та же: видеть свои заявки и закрывать
- * выполненное. Заводить, править и удалять заявки исполнитель не может ни в одном модуле —
- * заказчик и исполнитель разведены, и это граница модели, а не особенность вывоза мусора.
- * Примечание оператора (ADR 0053) её не двигает: оно не меняет ни предмет заявки, ни её ход —
- * это строка исполнителя в комментарии, и своё право у неё именно поэтому.
+ * The rights an external executor account gets from its counterparty type (ADR 0038). Each type
+ * is one portal module, and the base of every set is the same: see its own requests and close
+ * what is done. An executor creates, edits and deletes requests in no module — customer and
+ * executor are kept apart, a boundary of the model, not a waste-removal quirk. The operator's
+ * note (ADR 0053) does not move it: it changes neither the subject nor the course of a request —
+ * it is the executor's line in the comment, which is why it has a right of its own.
  *
- * Record по всем типам, а не по тем, у кого учётки есть: новый тип контрагента обязан здесь
- * появиться строкой и ответить на вопрос «а этот что исполняет». Пустой список — «учёток у
- * такого контрагента не бывает»: генподрядчик и подрядчик живут в справочнике как реквизиты
- * договора, работают в портале их сотрудники под собственными ролями.
+ * Every type with accounts also carries `directories.readLimited` (owner decision O16,
+ * 04.12.2026): the executor role itself grants nothing, so the narrow directory read has to come
+ * from here, and a type without it would see no site or department in its own filters.
+ *
+ * A Record over all types, not only those with accounts: a new counterparty type must appear here
+ * as a line and answer "what does this one execute". An empty list means "such a counterparty has
+ * no accounts": general contractors and contractors live in the directory as contract parties,
+ * and their staff work in the portal under roles of their own.
  */
 export const COUNTERPARTY_TYPE_PERMISSIONS: Record<CounterpartyType, readonly Permission[]> = {
   general_contractor: [],
   contractor: [],
   // Оператор вывоза (ADR 0010): видит заявки, назначенные его контрагенту, закрывает их и пишет
   // в них своё примечание (ADR 0053) — заявку это не редактирует, границу исполнителя не двигает.
-  operator: ['wasteRequests.read', 'wasteRequests.status', 'wasteRequests.operatorComment'],
+  operator: [
+    'directories.readLimited',
+    'wasteRequests.read',
+    'wasteRequests.status',
+    'wasteRequests.operatorComment',
+  ],
   // Арендодатель ТС (ADR 0038): видит заявки, на которые вышла его техника, и закрывает их.
   //
   // Недельная заявка открывается ему тем же и единственным фактором — наличием его машины в
   // составе; область считает предикат, а не это право. Заводить и визировать неделю он не может:
   // площадка решает за себя сама, а состав документа он видит только своими строками.
-  vehicle_lessor: ['vehicleRequests.read', 'vehicleRequests.status', 'weeklyRequests.read'],
+  vehicle_lessor: [
+    'directories.readLimited',
+    'vehicleRequests.read',
+    'vehicleRequests.status',
+    'weeklyRequests.read',
+  ],
   /*
    * The mechanization lessor (lessor receipt plan, P10, owner decision O6): sees his rentals «В
    * работе» in a narrow card and attaches their invoices. This reverses ADR 0152 decision 6 ("no
@@ -1459,7 +1486,7 @@ export const COUNTERPARTY_TYPE_PERMISSIONS: Record<CounterpartyType, readonly Pe
    * (`grant-scope.ts`), so no set gives the executor role any `mechRequests.*`. No `.status` here
    * either: the executor status boundary of `cycleTransitions` stays unreachable for mechanization.
    */
-  mech_lessor: ['mechRequests.read', 'mechRequests.lessorReceipt'],
+  mech_lessor: ['directories.readLimited', 'mechRequests.read', 'mechRequests.lessorReceipt'],
   // Поставщик (ADR 0051) — сторона договора поставки: в портале за него никто не работает, его
   // склады ведут изнутри. Пустой список, как у генподрядчика и подрядчика; появится у поставщика
   // свой модуль — он будет строкой здесь, а не новой ролью.
@@ -1474,6 +1501,7 @@ export const COUNTERPARTY_TYPE_PERMISSIONS: Record<CounterpartyType, readonly Pe
   // снимком в самой заявке. Заводить и править заявки он тоже не может: заказчик и исполнитель
   // разведены во всех трёх модулях, и это граница модели (ADR 0038).
   service: [
+    'directories.readLimited',
     'serviceRequests.read',
     /*
      * Деньги и объём работ (план `docs/office-equipment-requester-card-plan.md`, Р2) — это его

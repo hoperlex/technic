@@ -28,6 +28,7 @@ import {
 import { err } from '../lib/errors';
 import { writeAudit } from '../lib/audit';
 import { requirePrincipal } from '../auth/plugin';
+import { ownCounterpartyOrNone, readsDirectoriesNarrowly } from '../lib/access';
 import { orderByFrom, pageParams } from '../lib/pagination';
 import { registerPurgeRoute } from '../services/directory-purge';
 import { categorySpecsSql } from '../services/vehicle-categories';
@@ -262,19 +263,29 @@ async function assertRentalOfferFree(
 
 export default async function vehiclesRoutes(app: FastifyInstance): Promise<void> {
   const r = app.withTypeProvider<ZodTypeProvider>();
-  const canRead = app.requirePermission('directories.read');
   const canWrite = app.requirePermission('directories.write');
+  /*
+   * The fleet list is read by the vehicle module's screens: the lessor's vehicle filter and the
+   * vehicle-change window of its own request. The module's read opens it as an alternative to the
+   * full directory read, and the narrow reader gets its own vehicles only (O16, Q4).
+   */
+  const canList = app.requireAnyPermission(['directories.read', 'vehicleRequests.read']);
 
   r.get(
     '/',
-    { preHandler: [app.authenticate, canRead], schema: { querystring: vehicleListQuerySchema } },
+    { preHandler: [app.authenticate, canList], schema: { querystring: vehicleListQuerySchema } },
     async (req) => {
       const q = req.query;
+      const principal = requirePrincipal(req);
       // Удалённую технику показываем тем, кто ведёт справочник: остальным она в списке
       // выбора только мешает (ADR 0021).
-      const showDeleted = q.includeDeleted && can(requirePrincipal(req), 'directories.write');
+      const showDeleted = q.includeDeleted && can(principal, 'directories.write');
       const where = and(
         showDeleted ? undefined : isNull(vehicles.deletedAt),
+        // Not a replacement of `q.lessorId`: a filter by another lessor answers an empty list.
+        readsDirectoriesNarrowly(principal)
+          ? eq(vehicles.lessorId, ownCounterpartyOrNone(principal))
+          : undefined,
         q.ownership ? eq(vehicles.ownership, q.ownership) : undefined,
         q.vehicleTypeId ? eq(vehicles.vehicleTypeId, q.vehicleTypeId) : undefined,
         // Вся техника вида — этим спрашивает окно назначения (ADR 0059): заявку закрывают и
