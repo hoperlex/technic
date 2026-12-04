@@ -9,14 +9,14 @@ import {
 } from '@technic/contracts';
 import { mechRequestKeys, mechRequestsApi } from '@entities/mech-request';
 import { useAuth } from '@entities/session';
-import { DataTable, PageTableLayout, SummaryBar, sortOptionsFrom } from '@shared/ui';
+import { DataTable, FilterBar, PageTableLayout, SummaryBar, sortOptionsFrom } from '@shared/ui';
 import { useListParams, useOpenedRecord } from '@shared/lib';
 import { listQueryOptions } from '@shared/api';
 import { TabsExtra, useActiveTabKey } from '@shared/ui';
+import { MechNumberSearch } from './MechNumberSearch';
 import { mechRequestCard, mechRequestColumns } from './mechRequestGrid';
 import {
   MECH_FILTER_FIELDS,
-  MechFilterBar,
   useMechRequestFilters,
   type MechListFilters,
 } from './mechRequestFilters';
@@ -169,9 +169,9 @@ export function RequestsTab() {
   return (
     <PageTableLayout
       filters={
-        <MechFilterBar
+        <FilterBar
           filters={filters}
-          num={{ text: numInput, onChange: applyNum }}
+          search={<MechNumberSearch text={numInput} onChange={applyNum} />}
           reset={{ active: filtersActive, onClick: resetFilters }}
         />
       }
