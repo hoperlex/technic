@@ -1537,6 +1537,48 @@ export const refreshSessions = pgTable(
   }),
 );
 
+// ── Portal sessions (ADR 0261) ──
+//
+// The server half of the cookie session that replaces the access token in the tab. Only the SHA-256
+// of the opaque cookie token is stored, the same technique as `refresh_sessions.token_hash`, so a
+// leaked dump gives no sign-in.
+//
+// LOCK ORDER, inherited from `auth/sessions.ts`: every path that issues or revokes sessions locks
+// `users` before this table. A path that locked a session first would deadlock with a scope change,
+// which takes `users` and then revokes the account's sessions, and the person would see it as a
+// random 500 on sign-in.
+//
+// The table ships one migration ahead of its code: until stage 1a no code reads or writes it. That
+// keeps the later stages free of migrations, so a code-only `--previous` can boot after them
+// (runbook, «Limit of code-only `--previous`»).
+export const portalSessions = pgTable(
+  'portal_sessions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull(),
+    /** `password` today, `sso` from stage 3: a text with a CHECK, so that stage needs no type change. */
+    method: text('method').notNull(),
+    createdAt: createdAt(),
+    lastActivityAt: timestamp('last_activity_at', { withTimezone: true }).notNull().defaultNow(),
+    idleExpiresAt: timestamp('idle_expires_at', { withTimezone: true }).notNull(),
+    /** NULL for a password session: today's refresh token slides without an end, and so does this. */
+    absoluteExpiresAt: timestamp('absolute_expires_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    /** The `users.auth_version` the tab was last told about; a newer one raises the rights-changed header. */
+    reportedAuthVersion: integer('reported_auth_version').notNull(),
+    ip: text('ip'),
+    userAgent: text('user_agent'),
+  },
+  (t) => ({
+    tokenHashIdx: uniqueIndex('portal_sessions_token_hash_unique').on(t.tokenHash),
+    userIdx: index('portal_sessions_user_idx').on(t.userId),
+    methodCheck: check('portal_sessions_method_check', sql`${t.method} in ('password', 'sso')`),
+  }),
+);
+
 // ── Одноразовые ссылки из писем (ADR 0072, миграция 0098) ──
 //
 // Хранится только SHA-256 от значения из ссылки — тем же приёмом, что refresh-сессия: утечка дампа
