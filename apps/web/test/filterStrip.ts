@@ -101,12 +101,16 @@ export function stripShape(): StripControl[] {
     );
 }
 
-/** A strip select by the placeholder it shows while empty. */
+/**
+ * A strip select by the placeholder it shows while empty, or by the chosen option it shows: a
+ * select that holds an «all» stand-in (X5) has no empty state.
+ */
 function stripSelect(placeholder: string): HTMLElement {
   const found = [...strip().querySelectorAll('.ant-select')].find(
     (el) =>
       el.querySelector('.ant-select-placeholder')?.textContent === placeholder ||
-      el.querySelector('input')?.getAttribute('placeholder') === placeholder,
+      el.querySelector('input')?.getAttribute('placeholder') === placeholder ||
+      el.querySelector('.ant-select-content-has-value')?.textContent === placeholder,
   );
   if (!found) throw new Error(`в полосе нет поля с подсказкой «${placeholder}»`);
   return found as HTMLElement;
@@ -131,6 +135,13 @@ export async function pickInStrip(placeholder: string, optionText: string): Prom
     return found.at(-1)!;
   });
   fireEvent.click(option);
+}
+
+/** The chosen option each strip select shows, in strip order; `undefined` for an empty one. */
+export function stripSelectValues(): (string | undefined)[] {
+  return [...strip().querySelectorAll('.ant-select:not(.ant-select-multiple)')].map(
+    (el) => el.querySelector('.ant-select-content-has-value')?.textContent ?? undefined,
+  );
 }
 
 /** Tick a strip checkbox by its label. */

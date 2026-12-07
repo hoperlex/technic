@@ -1,5 +1,4 @@
 import { listQueryOptions } from '@shared/api';
-import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { counterpartiesApi, counterpartyKeys } from '@entities/counterparty';
 import { useListParams } from '@shared/lib';
@@ -26,12 +25,6 @@ export function useCounterpartyRegistry() {
     }),
   );
 
-  const [typeFilter, setTypeFilter] = useState('');
-  const applyTypeFilter = (value: string) => {
-    setTypeFilter(value);
-    setParams((current) => ({ ...current, page: 1, type: value || undefined }));
-  };
-
   return {
     data,
     isFetching,
@@ -39,7 +32,5 @@ export function useCounterpartyRegistry() {
     setParams,
     setSort,
     onTableChange,
-    typeFilter,
-    applyTypeFilter,
   };
 }

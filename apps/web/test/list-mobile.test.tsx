@@ -194,6 +194,26 @@ describe('шит фильтров', () => {
     expect(onStatus).not.toHaveBeenCalled();
   });
 
+  it('an «all» stand-in of empty text is no change on Apply (X5)', () => {
+    const onType = vi.fn();
+    openSheet([
+      {
+        kind: 'select',
+        key: 'type',
+        label: 'Тип',
+        value: '',
+        options: [
+          { value: '', label: 'Все типы' },
+          { value: 'operator', label: 'Оператор' },
+        ],
+        clearable: false,
+        onChange: onType,
+      },
+    ]);
+    fireEvent.click(screen.getByText('Применить'));
+    expect(onType).not.toHaveBeenCalled();
+  });
+
   it('переключатель уходит в список только по «Применить»', () => {
     const onToggle = vi.fn();
     setViewport(MOBILE_VIEWPORT);
