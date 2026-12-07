@@ -382,8 +382,11 @@ cell `forbidden`, so no set adds to them, and the module refuses him every route
 ¹⁰ The executor's directory read (owner decision O16, 04.12.2026). The role no longer grants
 `directories.read`; the type grants the narrow read: all sites without their waste operators, all
 departments by code and name only (no heads, no sites: the answer carries `heads: []` and
-`objects: []`), and the counterparties of the executor's own type (no INN, e-mail, comment,
-synonyms or site links). Four module dictionaries open by the module's own read instead:
+`objects: []`), and the counterparties of the executor's own type. A narrow counterparty row keeps
+its shape: id, name, type, `isActive` and the timestamps (`createdAt`, `updatedAt`, `deletedAt`),
+all accepted as they are; INN, e-mail, comment, synonyms and site links are emptied. No executor
+holds `directories.read` from any source, which is why its cell above is a plain dash.
+Four module dictionaries open by the module's own read instead:
 container types and the price lookup by `wasteRequests.read` (the lookup only for the caller's own
 operator), the vehicle classification and the fleet by `vehicleRequests.read` (the fleet only the
 lessor's own vehicles). Every other directory door — counterparty by id and name resolution,

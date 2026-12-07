@@ -111,11 +111,14 @@ async function getDto(id: string): Promise<CounterpartyDto | null> {
 }
 
 /**
- * The executor's row of a counterparty (owner decision O16, Q1): id and name, nothing the company
- * keeps about the organization. INN, e-mail and the internal comment are what the decision took
- * away; synonyms and site links go with them — the first are the company's matching notes, the
+ * The executor's row of a counterparty (owner decision O16, Q1): what identifies the organization,
+ * nothing the company keeps about it. INN, e-mail and the internal comment are what the decision
+ * took away; synonyms and site links go with them — the first are the company's matching notes, the
  * second tell a waste operator which competitor serves which site. The DTO keeps its shape, with
- * the fields emptied, so a bundle that reads `CounterpartyDto` keeps working.
+ * those fields emptied, so a bundle that reads `CounterpartyDto` keeps working. What stays is
+ * id, name, type, `isActive` and the timestamps (`createdAt`, `updatedAt`, `deletedAt`); the
+ * timestamps are accepted as they are (owner answer of 07.12.2026), so this is not "id and name
+ * only".
  */
 function toNarrowDto(dto: CounterpartyDto): CounterpartyDto {
   return { ...dto, inn: '', email: '', comment: '', synonyms: [], objects: [] };

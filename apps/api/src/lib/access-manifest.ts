@@ -450,7 +450,7 @@ export const ACCESS_MANIFEST = {
   'GET /api/v1/counterparties': {
     kind: 'anyOf',
     anyOf: ['directories.read', 'directories.readLimited'],
-    why: 'Executor filters list names of its own type; the narrow answer is id and name only',
+    why: 'Executor filters list names of its own type; the narrow row keeps id, name, type, isActive and the timestamps, with INN, e-mail, comment, synonyms and site links emptied',
   },
   'POST /api/v1/counterparties': { kind: 'permissions', allOf: ['directories.write'] },
   'GET /api/v1/counterparties/:id': { kind: 'permissions', allOf: ['directories.read'] },
