@@ -11,6 +11,7 @@ export * from './maintenance';
 export * from './resource';
 export * from './session';
 export * from './dadata';
-// Not `export *`: the transport and the check keep their internals (`send`, `readMe`) to themselves.
+// Not `export *`: the transport and the check keep their internals (`sendRequest`, `readMe`) to
+// themselves.
 export { checkSession, __resetSessionCheckForTests, type SessionCheck } from './sessionCheck';
 export { __resetTransportForTests } from './transport';

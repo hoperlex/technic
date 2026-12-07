@@ -9,11 +9,11 @@
  * rollback, because the old server answers that `/auth/me` with a 401 before the exchange could say
  * «404, the server is older than this client».
  *
- * The requests inside the sequence are not re-checked in turn (`send` judges nothing).
+ * The requests inside the sequence are not re-checked in turn (`sendRequest` judges nothing).
  */
 import { PORTAL_SESSION_ERROR_CODES } from './portalSession';
 import { clearOlderServerGuard, currentGeneration, reloadForOlderServer } from './session';
-import { failureKind, isApiError, readMe, send, type MeAnswer } from './transport';
+import { failureKind, isApiError, readMe, sendRequest, type MeAnswer } from './transport';
 
 export type SessionCheck =
   /** Signed in; `user` is the body of `/auth/me`, `id` its account. */
@@ -60,7 +60,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 async function exchangeSession(): Promise<ExchangeAnswer> {
   try {
-    await send('/auth/session', { method: 'POST' });
+    await sendRequest('/auth/session', { method: 'POST' });
     return 'created';
   } catch (error) {
     const kind = failureKind(error);

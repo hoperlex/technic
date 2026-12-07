@@ -19,7 +19,7 @@ import {
 import {
   isApiError,
   readMe,
-  send,
+  sendRequest,
   SERVER_UNREACHABLE_CODE,
   SERVER_UNREACHABLE_MESSAGE,
   type ApiError,
@@ -57,7 +57,7 @@ async function retryAfterUnauthorized(
       if (check.id === expectedUser && currentGeneration() === startedAt) {
         // The account came with the answer: rights may have changed while the cookie was replaced.
         publishUser(check.user, startedAt);
-        return send(path, options);
+        return sendRequest(path, options);
       }
       // Somebody else is signed in in this browser: this tab's session is over.
       expireIfCurrent(startedAt);
@@ -107,7 +107,7 @@ async function retryAfterCsrfRefusal(
   if (me.kind === 'user' && currentGeneration() === startedAt) {
     if (me.id === expectedUser) {
       publishUser(me.user, startedAt);
-      return send(path, options);
+      return sendRequest(path, options);
     }
     // Another account signed in in this browser.
     reloadForAccountSwitch();
@@ -122,7 +122,7 @@ async function request(path: string, options: RequestOptions): Promise<Response>
   const startedAt = currentGeneration();
   const expectedUser = currentUserId();
   try {
-    return await send(path, options);
+    return await sendRequest(path, options);
   } catch (error) {
     // A tab with no account has no session to confirm or to end: the refusal is the answer.
     if (!isApiError(error) || expectedUser === null) throw error;

@@ -44,7 +44,7 @@ export const SERVER_UNREACHABLE_MESSAGE = 'Нет связи с сервером
 
 const BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '/api/v1';
 
-export const ME_PATH = '/auth/me';
+const ME_PATH = '/auth/me';
 
 export interface ApiError {
   code: string;
@@ -203,18 +203,36 @@ async function readRefusal(res: Response): Promise<ApiError> {
   };
 }
 
+/** One round trip: the answer as it came, and its refusal in the portal's shape when it is one. */
+async function roundTrip(
+  path: string,
+  options: RequestOptions,
+): Promise<{ res: Response; refusal: ApiError | null }> {
+  refuseWhileClosed(path, options.method ?? 'GET');
+  const res = await doFetch(buildUrl(path, options.query), options);
+  return { res, refusal: res.ok ? null : await readRefusal(res) };
+}
+
 /**
  * One request, with no judgement about the session: a refusal is thrown as it came. What a 401 or a
  * lost CSRF cookie means is decided by the caller (`http.ts`), which may ask the session check — and
  * the session check is itself made of requests like this one, which must not be re-checked in turn.
  */
-export async function send(path: string, options: RequestOptions): Promise<Response> {
-  refuseWhileClosed(path, options.method ?? 'GET');
-  const res = await doFetch(buildUrl(path, options.query), options);
-  // `/auth/me` is the answer to this signal and never carries it; the check keeps a bug on the
-  // server's side from becoming a loop on ours.
-  if (path !== ME_PATH && res.headers.get(AUTH_CHANGED_HEADER) === '1') scheduleUserReread();
-  if (!res.ok) throw await readRefusal(res);
+export async function sendRequest(path: string, options: RequestOptions): Promise<Response> {
+  const { res, refusal } = await roundTrip(path, options);
+  if (res.headers.get(AUTH_CHANGED_HEADER) === '1') scheduleUserReread();
+  if (refusal) throw refusal;
+  return res;
+}
+
+/**
+ * The same, for the one request that is the answer to the rights-changed signal. `/auth/me` stores
+ * the version it reported and never carries the signal, so it is not watched: a re-read that could
+ * schedule a re-read would be a loop waiting for a server bug.
+ */
+async function sendUnwatched(path: string, options: RequestOptions): Promise<Response> {
+  const { res, refusal } = await roundTrip(path, options);
+  if (refusal) throw refusal;
   return res;
 }
 
@@ -256,7 +274,7 @@ export type MeAnswer =
  */
 export async function readMe(): Promise<MeAnswer> {
   try {
-    const res = await send(ME_PATH, {});
+    const res = await sendUnwatched(ME_PATH, {});
     const user: unknown = await res.json();
     const id = userIdOf(user);
     return id === null ? { kind: 'failed' } : { kind: 'user', user, id };
