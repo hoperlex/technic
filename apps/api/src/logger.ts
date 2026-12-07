@@ -2,7 +2,7 @@ import { pino } from 'pino';
 import { config } from './config';
 
 /** Paths masked in logs (§20). */
-const redactPaths = [
+export const redactPaths = [
   'req.headers.authorization',
   'req.headers.cookie',
   // The CSRF value is derived from a session id; not a credential by itself, but there is no reason

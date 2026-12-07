@@ -107,7 +107,10 @@ export type PortalSessionRefusal = 'revoked' | 'idle' | 'absolute' | 'method';
  * answer) does not exist yet: serving it as a password session would skip all of that, so it is
  * refused.
  */
-export function portalSessionRefusal(row: PortalSessionRow, now: Date): PortalSessionRefusal | null {
+export function portalSessionRefusal(
+  row: PortalSessionRow,
+  now: Date,
+): PortalSessionRefusal | null {
   if (row.revokedAt) return 'revoked';
   if (row.method !== 'password') return 'method';
   if (row.idleExpiresAt.getTime() <= now.getTime()) return 'idle';
@@ -144,7 +147,9 @@ export async function touchPortalSession(id: string, now: Date): Promise<Date | 
 export async function markReportedAuthVersion(id: string, authVersion: number): Promise<void> {
   await db
     .update(portalSessions)
-    .set({ reportedAuthVersion: sql`greatest(${portalSessions.reportedAuthVersion}, ${authVersion})` })
+    .set({
+      reportedAuthVersion: sql`greatest(${portalSessions.reportedAuthVersion}, ${authVersion})`,
+    })
     .where(eq(portalSessions.id, id));
 }
 

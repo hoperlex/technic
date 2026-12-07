@@ -134,7 +134,10 @@ export async function issueSignInSessions(
     // The caller has just read the account, so only a deletion in between can get here.
     if (!locked) throw err.unauthorized('Сессия недействительна');
     const refresh = await insertRefreshSession(tx, userId, ctx);
-    const portal = await createPortalSession(tx, locked, { refreshFamilyId: refresh.familyId, ...ctx });
+    const portal = await createPortalSession(tx, locked, {
+      refreshFamilyId: refresh.familyId,
+      ...ctx,
+    });
     return { refresh, portal };
   });
 }
