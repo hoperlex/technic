@@ -1543,14 +1543,19 @@ export const refreshSessions = pgTable(
 // of the opaque cookie token is stored, the same technique as `refresh_sessions.token_hash`, so a
 // leaked dump gives no sign-in.
 //
-// LOCK ORDER, inherited from `auth/sessions.ts`: every path that issues or revokes sessions locks
-// `users` before this table. A path that locked a session first would deadlock with a scope change,
-// which takes `users` and then revokes the account's sessions, and the person would see it as a
-// random 500 on sign-in.
+// LOCK ORDER. Every TRANSACTIONAL path (login, the exchange of a refresh cookie, change-password
+// issuance, `revokeAllForUsersTx`, reuse detection, logout) locks `users` first, and every path that
+// touches both session tables updates `refresh_sessions` before this one — the order of
+// `auth/sessions.ts`, extended to the new table. The opposite order would deadlock with a scope
+// change and reach the person as a random 500. The one exception is old and unchanged:
+// `revokeAllForUser` runs after the commit and locks nothing, so a sign-in whose password check ran
+// before an administrator's password reset can still commit a session after the revoke; the cookie
+// session inherits that race as it is.
 //
 // The table ships one migration ahead of its code: until stage 1a no code reads or writes it. That
-// keeps the later stages free of migrations, so a code-only `--previous` can boot after them
-// (runbook, «Limit of code-only `--previous`»).
+// keeps the later stages free of migrations of their own, but a code-only `--previous` boots after
+// them only for a deploy that brings no migration at all (runbook, «Limit of code-only
+// `--previous`»).
 export const portalSessions = pgTable(
   'portal_sessions',
   {
@@ -1567,6 +1572,13 @@ export const portalSessions = pgTable(
     /** NULL for a password session: today's refresh token slides without an end, and so does this. */
     absoluteExpiresAt: timestamp('absolute_expires_at', { withTimezone: true }),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    /**
+     * The refresh family the session was born with (login and the exchange), so that reuse detection
+     * and family revocation reach the cookie session. NULL for a session born without one: from
+     * stage 1b on, and su10 sessions. No foreign key: `family_id` is not a key of `refresh_sessions`,
+     * and stage 1d drops that table on its own.
+     */
+    refreshFamilyId: uuid('refresh_family_id'),
     /** The `users.auth_version` the tab was last told about; a newer one raises the rights-changed header. */
     reportedAuthVersion: integer('reported_auth_version').notNull(),
     ip: text('ip'),
@@ -1575,6 +1587,7 @@ export const portalSessions = pgTable(
   (t) => ({
     tokenHashIdx: uniqueIndex('portal_sessions_token_hash_unique').on(t.tokenHash),
     userIdx: index('portal_sessions_user_idx').on(t.userId),
+    refreshFamilyIdx: index('portal_sessions_refresh_family_idx').on(t.refreshFamilyId),
     methodCheck: check('portal_sessions_method_check', sql`${t.method} in ('password', 'sso')`),
   }),
 );

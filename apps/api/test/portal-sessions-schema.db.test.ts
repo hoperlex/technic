@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { getTableConfig } from 'drizzle-orm/pg-core';
+import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { applyMigrations } from '../src/db/migration-journal';
 import { portalSessions } from '../src/db/schema';
@@ -18,8 +18,11 @@ import { portalSessions } from '../src/db/schema';
  *     method needs no type change;
  *   · the cascade from the account, because a session must not outlive the account it belongs to;
  *   · the defaults that make an insert need only the three facts the code knows at sign-in;
- *   · the declaration in `schema.ts` against the real columns: no gate compares the two, and a
- *     column named differently there would fail only at the first query of stage 1a.
+ *   · the declaration in `schema.ts` against the real columns — name, type, nullability and
+ *     default: no gate compares the two, and a column that differs there would fail only at the
+ *     first query of stage 1a;
+ *   · the refresh family a session is born with, which carries no foreign key (`family_id` is not a
+ *     key of `refresh_sessions`, and that table is dropped on its own later).
  *
  * Run (the migrations are applied by the test itself):
  *
@@ -37,15 +40,17 @@ let userId: string;
 
 /** A well-formed row: the three NOT NULL columns without a default, plus what the case varies. */
 async function insertSession(
-  overrides: { tokenHash?: string; method?: string; user?: string } = {},
+  overrides: { tokenHash?: string; method?: string; user?: string; family?: string } = {},
 ): Promise<string> {
   const res = await client.query<{ id: string }>(
-    `INSERT INTO portal_sessions (user_id, token_hash, method, idle_expires_at, reported_auth_version)
-     VALUES ($1, $2, $3, now() + interval '14 days', 0) RETURNING id`,
+    `INSERT INTO portal_sessions
+       (user_id, token_hash, method, idle_expires_at, reported_auth_version, refresh_family_id)
+     VALUES ($1, $2, $3, now() + interval '14 days', 0, $4) RETURNING id`,
     [
       overrides.user ?? userId,
       overrides.tokenHash ?? `hash-${RUN}-${randomUUID()}`,
       overrides.method ?? 'password',
+      overrides.family ?? null,
     ],
   );
   return res.rows[0]!.id;
@@ -84,13 +89,23 @@ describe.skipIf(!DB_URL)('portal_sessions: what the database enforces', () => {
     await client?.end().catch(() => undefined);
   }, 30_000);
 
-  it('the declaration in schema.ts names exactly the columns the table has, with the same nullability', async () => {
+  it('the declaration in schema.ts matches the table: columns, types, nullability and defaults', async () => {
+    const dialect = new PgDialect();
     const declared = getTableConfig(portalSessions).columns.map((c) => ({
       name: c.name,
+      type: c.getSQLType(),
       notNull: c.notNull,
+      // The text of the default as the database reports it back (`now()`, `gen_random_uuid()`).
+      default: c.hasDefault ? dialect.sqlToQuery(c.default as never).sql : null,
     }));
-    const actual = await client.query<{ name: string; notNull: boolean }>(
-      `SELECT column_name AS name, is_nullable = 'NO' AS "notNull"
+    const actual = await client.query<{
+      name: string;
+      type: string;
+      notNull: boolean;
+      default: string | null;
+    }>(
+      `SELECT column_name AS name, data_type AS type, is_nullable = 'NO' AS "notNull",
+              column_default AS "default"
          FROM information_schema.columns
         WHERE table_schema = 'public' AND table_name = 'portal_sessions'`,
     );
@@ -98,7 +113,7 @@ describe.skipIf(!DB_URL)('portal_sessions: what the database enforces', () => {
     expect([...actual.rows].sort(byName)).toEqual([...declared].sort(byName));
   });
 
-  it('has the unique token hash and the user index', async () => {
+  it('has the unique token hash, the user index and the refresh family index', async () => {
     const res = await client.query<{ indexname: string; indexdef: string }>(
       `SELECT indexname, indexdef FROM pg_indexes
         WHERE schemaname = 'public' AND tablename = 'portal_sessions'`,
@@ -108,6 +123,7 @@ describe.skipIf(!DB_URL)('portal_sessions: what the database enforces', () => {
       /UNIQUE INDEX .*\(token_hash\)/,
     );
     expect(byName.get('portal_sessions_user_idx')).toMatch(/\(user_id\)/);
+    expect(byName.get('portal_sessions_refresh_family_idx')).toMatch(/\(refresh_family_id\)/);
   });
 
   it('refuses a second session with the same token hash', async () => {
@@ -127,6 +143,24 @@ describe.skipIf(!DB_URL)('portal_sessions: what the database enforces', () => {
     await rejectedBy(() => insertSession({ user: randomUUID() }), 'portal_sessions_user_id_fkey');
   });
 
+  it('keeps the refresh family of a session without a foreign key to refresh_sessions', async () => {
+    // A family id that no `refresh_sessions` row carries is accepted: the column names a family and
+    // does not point at a row, and the session of an su10 sign-in has none at all.
+    const family = randomUUID();
+    const id = await insertSession({ family });
+    const row = await client.query<{ refresh_family_id: string | null }>(
+      'SELECT refresh_family_id FROM portal_sessions WHERE id = $1',
+      [id],
+    );
+    expect(row.rows[0]!.refresh_family_id).toBe(family);
+    const fks = await client.query(
+      `SELECT 1 FROM information_schema.table_constraints
+        WHERE table_schema = 'public' AND table_name = 'portal_sessions'
+          AND constraint_type = 'FOREIGN KEY' AND constraint_name <> 'portal_sessions_user_id_fkey'`,
+    );
+    expect(fks.rowCount).toBe(0);
+  });
+
   it('fills the defaults and leaves the optional columns empty', async () => {
     const id = await insertSession();
     const row = await client.query<{
@@ -134,11 +168,12 @@ describe.skipIf(!DB_URL)('portal_sessions: what the database enforces', () => {
       activity: boolean;
       absolute_expires_at: Date | null;
       revoked_at: Date | null;
+      refresh_family_id: string | null;
       ip: string | null;
       user_agent: string | null;
     }>(
       `SELECT created_at IS NOT NULL AS created, last_activity_at IS NOT NULL AS activity,
-              absolute_expires_at, revoked_at, ip, user_agent
+              absolute_expires_at, revoked_at, refresh_family_id, ip, user_agent
          FROM portal_sessions WHERE id = $1`,
       [id],
     );
@@ -147,6 +182,7 @@ describe.skipIf(!DB_URL)('portal_sessions: what the database enforces', () => {
       activity: true,
       absolute_expires_at: null,
       revoked_at: null,
+      refresh_family_id: null,
       ip: null,
       user_agent: null,
     });

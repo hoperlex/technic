@@ -1,15 +1,28 @@
 -- The table of portal sessions: the server half of the cookie session that replaces the access token
 -- in the tab (stage 1 of `docs/sso-integration-plan.md`; ADR 0261, which changes ADR 0229 decision 3).
 --
--- WHAT THIS FILE ADDS. One new table and its two indexes, and nothing else: no existing table, no
+-- WHAT THIS FILE ADDS. One new table and its three indexes, and nothing else: no existing table, no
 -- function, no permission and no data changes.
 --
 -- WHY IT SHIPS ALONE, AHEAD OF THE CODE (stage 1s; the code that reads and writes it is stage 1a, in
 -- the same deploy by the owner's decision of 07.12.2026). A migration is the one thing a code-only
 -- `--previous` cannot undo: the old image refuses to START on a schema newer than itself
 -- (`assertMigrationsApplied`, runbook «Limit of code-only `--previous`»). Landing the table first
--- keeps every LATER stage of the cookie session free of migrations, so from stage 1b on a rollback
--- of the image alone boots.
+-- keeps the later stages of the cookie session free of migrations OF THEIR OWN. A code-only
+-- `--previous` boots after them only for a deploy that brings no migration at all, and other streams
+-- merge migrations into main, so the 1b and 1c deploys check that `apps/api/drizzle` is unchanged
+-- between the deployed commit and the candidate.
+--
+-- ROLLBACK OF THIS FILE (the combined 1s+1a deploy). `--restore-db` cannot be used once the file is
+-- applied (`restore_gate` check 3 refuses a pre-migration dump), and there is deliberately NO file in
+-- `apps/api/teardown/`: `deploy-auto` takes a teardown in the image for an irreversible migration and
+-- would demand the cutover protocol for an ordinary additive table. The exits are ADR 0261 decision
+-- 11: one manual transaction, then `deploy-auto --previous`, or PITR.
+--   BEGIN;
+--   DROP TABLE portal_sessions;
+--   DELETE FROM _migrations WHERE name = '0441_portal_sessions.sql';  -- exactly one row
+--   COMMIT;
+-- (The name in the DELETE follows a renumbering of this file.)
 --
 -- SAFE FOR THE OLD RELEASE. Migrations run while the previous release still serves
 -- (`docs/runbook.md`). Old code never names `portal_sessions`, and nothing here changes a row that
@@ -53,6 +66,12 @@ CREATE TABLE portal_sessions (
   -- cookie session keeps that lifetime (ADR 0261).
   absolute_expires_at timestamptz,
   revoked_at timestamptz,
+  -- The refresh family the session was born with (login and the exchange of a refresh cookie), so
+  -- that reuse detection and the revocation of a family reach the cookie session too. NULL for a
+  -- session born without one: from stage 1b on, and the su10 sessions of stage 3. No foreign key:
+  -- `family_id` is not a key of `refresh_sessions` (a family is many rows), and stage 1d drops that
+  -- table independently of this one.
+  refresh_family_id uuid,
   -- The `users.auth_version` the tab was last told about. A response whose principal has a newer
   -- version carries the rights-changed header, and `/auth/me` stores the version it reported.
   reported_auth_version integer NOT NULL,
@@ -65,3 +84,5 @@ CREATE UNIQUE INDEX portal_sessions_token_hash_unique ON portal_sessions (token_
 -- Revoke-all-for-user (a scope change, a password change, «Выйти везде») and the foreign key's own
 -- check on deleting an account.
 CREATE INDEX portal_sessions_user_idx ON portal_sessions (user_id);
+-- Revoking a refresh family (reuse detection, a logout of an old tab) finds the sessions it owns.
+CREATE INDEX portal_sessions_refresh_family_idx ON portal_sessions (refresh_family_id);

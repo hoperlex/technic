@@ -22,7 +22,9 @@
   [config.ts](../../apps/api/src/config.ts); portal —
   [session.ts](../../apps/web/src/shared/api/session.ts),
   [http.ts](../../apps/web/src/shared/api/http.ts),
-  [authContext.tsx](../../apps/web/src/entities/session/model/authContext.tsx); tests —
+  [clientContract.ts](../../apps/web/src/shared/api/clientContract.ts),
+  [authContext.tsx](../../apps/web/src/entities/session/model/authContext.tsx); deploy —
+  [deploy-auto.sh](../../deploy/deploy-auto.sh), [runbook.md](../runbook.md); tests —
   [portal-sessions-schema.db.test.ts](../../apps/api/test/portal-sessions-schema.db.test.ts)
 
 ## Context
@@ -41,35 +43,61 @@ its end on a missing configuration all live on that row, and a Bearer guard that
 would skip them (the hole described in decision 6).
 
 The table of sessions is the one schema change of the whole stage. It ships one migration ahead of
-the code (stage 1s) so that the code stages carry none: an old image refuses to start on a schema
-newer than itself (runbook, «Limit of code-only `--previous`»), and a stage without a migration is
-the only kind a code-only `--previous` can undo.
+the code (stage 1s) so that the code stages need none of their own: an old image refuses to start
+on a schema newer than itself (runbook, «Limit of code-only `--previous`»), and a code-only
+`--previous` can undo only a deploy that brings no migration at all. Other streams merge migrations
+into main, so a later deploy qualifies only if the diff of `apps/api/drizzle` between the deployed
+commit and the candidate is empty (`git diff --name-only`); the stage 1b and 1c deploys check it
+first.
 
 ## Decision
 
 1. **A session is a row, and the cookie holds an opaque token for it.** The table
    `portal_sessions` has `id`, `user_id` (`ON DELETE CASCADE`), `token_hash`, `method`,
    `created_at`, `last_activity_at`, `idle_expires_at`, `absolute_expires_at`, `revoked_at`,
-   `reported_auth_version`, `ip` and `user_agent`. The token is 32 random bytes; only its SHA-256
-   (hex) is stored and is UNIQUE, the technique of `refresh_sessions.token_hash`, so a leaked dump
-   gives no sign-in. `method` is a text with a CHECK (`password`, `sso`), not an enum: `sso`
+   `refresh_family_id`, `reported_auth_version`, `ip` and `user_agent`. The token is 32 random
+   bytes; only its SHA-256 (hex) is stored and is UNIQUE, the technique of
+   `refresh_sessions.token_hash`, so a leaked dump gives no sign-in. `method` is a text with a CHECK (`password`, `sso`), not an enum: `sso`
    arrives at stage 3 and must need no type change. `user_id` has its own index because
    revoke-all-for-user scans by it.
+   - **The refresh family.** `refresh_family_id` is the refresh family the session was born with
+     (login and the exchange), so that reuse detection and the revocation of a family reach the
+     cookie session (decision 6). It is NULL for a session born without one: from stage 1b on, and
+     su10 sessions. It has no foreign key, because `family_id` is not a key of `refresh_sessions`
+     (a family is many rows) and stage 1d drops that table on its own; it has an index of its own
+     because a family revocation scans by it.
    - **Lifetime.** A password session keeps today's: idle deadline = `REFRESH_TOKEN_TTL_SECONDS`
      (14 days), no absolute cap (`absolute_expires_at` is NULL; today's rotation slides without an
      end). Any request extends it, but the extension is written at most once a minute per session:
      a write per request would load the pool, and one minute of slack on a 14-day deadline costs
      nothing. The su10 session of stage 3 adds its own limits (idle ≤ 48 h, absolute ≤ 30 days).
-   - **Lock order.** Creation takes `FOR SHARE` on `users` before it inserts, and every path that
-     revokes sessions locks `users` first and the session rows second — the invariant of
-     [sessions.ts](../../apps/api/src/auth/sessions.ts), extended to the new table.
+   - **Lock order.** The order `users` → `refresh_sessions` → `portal_sessions` holds for every
+     TRANSACTIONAL path: login, the exchange, the issuance of change-password, `revokeAllForUsersTx`,
+     reuse detection and logout. Creation takes `FOR SHARE` on `users` before it inserts, and every
+     path that touches both session tables updates `refresh_sessions` before `portal_sessions` — the
+     invariant of [sessions.ts](../../apps/api/src/auth/sessions.ts), extended to the new table.
      `revokeAllForUser` and `revokeAllForUsersTx` revoke both tables. The opposite order would
      deadlock with a scope change and reach the person as a random 500.
+
+     **One exception, old and unchanged.** `revokeAllForUser` runs after the commit and does not
+     lock `users` (its own comment in `sessions.ts`). A sign-in whose password check ran before an
+     administrator's password reset or e-mail change can commit its session after that revoke. The
+     cookie session inherits the race as it is; it is accepted as pre-existing, and moving those
+     callers into the bumping transaction is separate work (R6 of the
+     [department plan](../department-objects-set-plan.md)).
+
+   - **Who creates and who revokes.** Login and the exchange create a session. Change-password
+     revokes all of the user's sessions in both tables, then creates a new portal session (`users`
+     `FOR SHARE` first) and sets both cookies; in 1a it still returns the access token and the
+     refresh cookie for old tabs. Password-reset confirm only revokes.
 
 2. **Cookie.** httpOnly, `SameSite=Lax`, `Path=/`; `Secure` and the `__Host-` name prefix in
    production only, following `config.isProd` as the refresh cookie does: the stand serves plain
    HTTP on 8080, where a `Secure` cookie would never come back. The token is opaque, so the cookie
-   is not signed (a signature broke the refresh cookie once).
+   is not signed (a signature broke the refresh cookie once). Both cookies — this one and the CSRF
+   cookie of decision 3 — are set with `Expires = idle_expires_at`, and set again whenever the slide
+   of decision 1 is written and on `/auth/me`, so the browser keeps them as long as the row lives
+   and not only until the first day's deadline.
 
 3. **CSRF on every unsafe method (POST, PUT, PATCH, DELETE) of a cookie-authenticated request.**
    Two checks, both required:
@@ -89,6 +117,13 @@ the only kind a code-only `--previous` can undo.
    `CSRF_SECRET` invalidates every CSRF cookie and no session; stage 1a defines how the tab gets a
    fresh value. The internal service routes (`/internal/*`, their own tokens) are untouched.
 
+   **Two refusals, two codes.** A refused `Origin` answers 403 `origin_mismatch`, and a missing or
+   wrong `X-CSRF-Token` answers 403 `csrf_failed`. They differ on purpose: a `PUBLIC_ORIGIN` that
+   drifted from the address people open (a server move) refuses EVERY unsafe request while
+   everything else works, and that must be recognizable at once, not read as a lost CSRF cookie.
+   `/auth/me` re-issues the CSRF cookie, which is how a tab recovers from `csrf_failed` (decision
+   9).
+
 4. **GET is not safe here either.** Some GET routes write (the subsection below), and with a cookie
    a cross-site navigation — or any `*.su10.ru` page, which `SameSite=Lax` counts as same-site —
    could trigger them. So every cookie-authenticated request, whatever the method, is refused when
@@ -106,14 +141,34 @@ the only kind a code-only `--previous` can undo.
    - `GET /api/v1/files/:id/download` — audit `file.quarantine_access` for a quarantined file, and
      `waste_request.ticket_audit_view` for a scan opened by the audit right;
    - `GET /api/v1/office-equipment/:id/history.xlsx` — audit `officeEquipment.historyExport`;
-   - `GET /api/v1/directories/:key/export` — audit `directory.export`.
+   - `GET /api/v1/directories/:key/export` — audit `directory.export`;
+   - the denied-access audit hook `registerServiceAccessDenialAudit`
+     ([service-access-audit.ts](../../apps/api/src/lib/service-access-audit.ts)), an `onError` hook
+     of the service-request routes: a request refused by scope or side, a GET among them, writes
+     `serviceRequest.access_denied`;
+   - `GET /api/v1/auth/me` — not an audit row but a write to the session: it stores
+     `reported_auth_version` (decision 7) and re-sets the cookies (decision 2).
+
+   **Accepted gap.** A browser that sends no `Sec-Fetch-Site` (Safari before 16.4) is not covered
+   by this decision. The residual vector is a cross-site top-level GET with the Lax cookie reaching
+   a writing GET — an audit mark, a print render. It is accepted: the share of such browsers is
+   negligible, and the effect is an audit row or a render, not a change of data.
 
 5. **`authenticate`, in this order.**
    1. A request with `Authorization: Bearer` is authenticated by the token alone, as today (the
       epoch of ADR 0157, the principal, the `av` match); a session cookie sent with it is
       ignored, and CSRF does not apply — a Bearer header is not ambient.
-   2. Otherwise the session cookie: token hash → row → expiry and revocation → principal, then the
-      checks of decisions 3 and 4.
+   2. Otherwise the session cookie, in this order:
+      - the checks that need no row — `Sec-Fetch-Site` for every method and `Origin` for unsafe
+        methods (decisions 3 and 4) — before any lookup;
+      - token hash → row → expiry and revocation;
+      - for an unsafe method, the `X-CSRF-Token` comparison. It needs the session id, so it runs
+        right after the lookup and before anything is written;
+      - the principal and the `av` match;
+      - the slide of decision 1.
+
+      A refused request writes no slide.
+
    3. Otherwise 401.
 
    Every request on the cookie path extends a password session (decision 1). For the su10 session
@@ -127,14 +182,30 @@ the only kind a code-only `--previous` can undo.
       and CSRF does not apply (decision 5.1);
    2. a tab with a valid refresh cookie and no session cookie exchanges it once, by
       `POST /api/v1/auth/session`, for a session **without** revoking the refresh family, so the
-      old tab keeps rotating it. The exchange creates `method = password` only. It carries no
-      CSRF token, because the session does not exist yet: it is guarded as `/auth/refresh` is, by
-      the exact `Origin` check and by decision 4;
-   3. `/auth/refresh` also accepts a live session cookie and mints an access token from it;
+      old tab keeps rotating it; the new session records the family. The exchange validates the
+      refresh token through the same logic as rotation: a token that is revoked, that is, already
+      replaced, is reuse — the family and its sessions are revoked and the answer is 401. Before
+      it creates its session the exchange revokes the earlier live portal sessions of the family,
+      so there is one live session per family and parallel bootstraps of several tabs leave no
+      orphans. It creates `method = password` only and carries no CSRF token, because the session
+      does not exist yet: it is guarded as `/auth/refresh` is, by the exact `Origin` check and by
+      decision 4;
+   3. `/auth/refresh` mints an access token from a live session cookie only as a fallback. With both
+      cookies present it uses the refresh cookie first, which is today's rotation; it mints from
+      the session only when there is no refresh cookie or the token is unknown or expired — never
+      after reuse detection;
    4. `/auth/login` returns the access token, the refresh cookie and the session cookie (an old
-      login page needs the first two);
+      login page needs the first two); the session records the family of the refresh session that
+      login just created;
    5. `/auth/logout` passes on the `Origin` check alone (an old tab sends no CSRF header) and
-      revokes both the refresh family and the session.
+      revokes the refresh family, every portal session of that family and the session of the
+      cookie it carries.
+
+   **The refresh family binding.** A session created by login or by the exchange records the refresh
+   family. Reuse detection and every revocation of a family — an old tab's logout included — also
+   revoke the portal sessions of that family in the same transaction, in the lock order of
+   decision 1. Without it a stolen refresh token, caught as reused, would end the refresh path and
+   leave alive a cookie session that was exchanged from the same family.
 
    **These rules are a hole once su10 exists.** The Bearer guard checks only the epoch and `av`
    and never reads the session row, so a client that re-mints a token from a session cookie every
@@ -154,8 +225,8 @@ the only kind a code-only `--previous` can undo.
    and assigning or removing it, department scope and heads — all of them except restoring from
    the archive (`POST /users/:id/restore`), whose sessions were already revoked at archiving. So
    the cookie session keeps today's behaviour, a rights change ends the session at the next
-   request, and the header is a safety net for a bump that does not revoke — today only the
-   restore, which is harmless.
+   request — except for the race of decision 1, which it inherits — and the header is a safety net
+   for a bump that does not revoke — today only the restore, which is harmless.
 
 8. **The epoch of ADR 0157 (decision 5) revokes no cookie session.** It kills access tokens only,
    while the refresh token survives the window by design (decision 4 of that ADR: after the
@@ -179,6 +250,10 @@ the only kind a code-only `--previous` can undo.
      right after a successful `/auth/login`, means «the server is older than this client» and
      triggers one hard reload, guarded by a `sessionStorage` flag; the reload fetches the old
      client. Stage 1a adds the same line to the runbook's rollback.
+   - **A lost CSRF cookie.** On 403 `csrf_failed` the transport calls `/auth/me` once, which
+     re-issues the CSRF cookie, and retries the request once. The retry is safe because the
+     refusal is decided before the handler runs (decision 5), so nothing was written; a second
+     refusal is an error. `origin_mismatch` is not retried.
    - Background requests — polling of chat unread counts, OCR batches, ticket health, and the
      server-sent stream of ADR 0229 when it lands — carry `X-Background: 1`. Stage 3 uses it so
      that an abandoned tab does not keep an su10 session alive.
@@ -186,10 +261,13 @@ the only kind a code-only `--previous` can undo.
      exists. `dadata.ts` keeps its own DaData key.
 
 10. **Retirement, in three more releases.**
-    - **1b** raises the client floor (ADR 0226 procedure), so stale tabs reload into the cookie
-      client. From then on the server refuses Bearer, `/auth/refresh` answers 401, logout requires
-      CSRF, and refresh tokens are no longer issued or rotated. Only the exchange stays: a browser
-      that did not visit during 1a still holds a refresh cookie.
+    - **1a** raises the web `CLIENT_CONTRACT` from 8 to 9
+      ([clientContract.ts](../../apps/web/src/shared/api/clientContract.ts)).
+    - **1b** raises `MIN_CLIENT_CONTRACT` in `prod.env` to 9 (ADR 0226 procedure), so stale tabs
+      reload into the cookie client. From then on the server refuses Bearer, `/auth/refresh`
+      answers 401, logout requires CSRF, and refresh tokens are no longer issued or rotated. Only
+      the exchange stays: a browser that did not visit during 1a still holds a refresh cookie, and
+      the exchange revokes the family it consumes.
     - **1c**, no earlier than 14 days after the 1b deploy (rotation slid the expiry until then),
       removes the exchange, the Bearer guard, the access token and their configuration.
     - **1d**, a later release, drops the refresh table. Its migration runs while 1c serves, and 1c
@@ -201,13 +279,31 @@ the only kind a code-only `--previous` can undo.
     together with 1b, when Bearer is refused.
 
 11. **Rollback.** The owner decided on 07.12.2026 to push 1s and 1a together, so they reach
-    production in one deploy, and **a rollback of that deploy is
-    `deploy-auto --previous --restore-db`**: the image before 1s refuses to start on the newer
-    schema (runbook, «Limit of code-only `--previous`»). From 1b on, a code-only `--previous`
-    works: 1a and 1b carry no migrations. 1a → the pre-1a image loses the sessions created in 1a,
-    but 1a keeps issuing refresh tokens, so nobody is signed out once their tab reloads (decision
-    9). 1b → 1a signs nobody out, because 1a reads sessions. Past 1a after 1b, everyone who signed
-    in since 1b has no refresh token and signs in again — avoid.
+    production in one deploy, and that deploy brings a migration. Neither code-only
+    `--previous` (the image before 1s refuses to start on the newer schema, runbook «Limit of
+    code-only `--previous`») nor `--previous --restore-db` works: `restore_gate` check 3 refuses
+    the pre-migration dump once the migration is applied. There are two exits:
+    - **(a) A manual teardown of the one migration, then `deploy-auto --previous`.** One
+      transaction, over `db-tools`: `DROP TABLE portal_sessions`, then delete the migration's row
+      from the journal table `_migrations`, matched by its `name` column, which must delete exactly
+      one row (the statement is in the header of the migration file). It is an operation in a
+      window: the new code's sessions fail between the `DROP` and the old image coming up. It loses only the cookie sessions. Tabs on the new client meet an older server
+      and reload into the old client (decision 9), which continues on its refresh cookie — unless
+      the last login or exchange is older than `REFRESH_TOKEN_TTL_SECONDS` (14 days), because the
+      1a client never rotates the refresh cookie.
+    - **(b) PITR to before the migrations.** It loses every write made since the deploy.
+
+    **Why no file in `apps/api/teardown/`.** `deploy-auto` takes a teardown in the image for an
+    irreversible migration and refuses the ordinary path until the cutover protocol is followed
+    (`deploy-auto.sh`, the check «среди неприменённых есть необратимые»). That is the wrong
+    treatment for an ordinary additive table, so the reverse steps live here and in the header of
+    the migration instead.
+
+    From 1b on, a code-only `--previous` works **only for a deploy that brings no migration at
+    all**. Other streams merge migrations into main, so the 1b and 1c deploys need the
+    precondition that the diff of `apps/api/drizzle` between the deployed commit and the candidate
+    is empty. Under it, 1b → 1a signs nobody out, because 1a reads sessions; past 1a after 1b, everyone who signed in
+    since 1b has no refresh token and signs in again — avoid.
 
 ## Alternatives
 
@@ -230,4 +326,8 @@ the only kind a code-only `--previous` can undo.
   cookie, and the stage that builds it decides whether `EventSource` is now usable.
 - The `Origin` check stays production-only, as the helper was; the CSRF token and the
   `Sec-Fetch-Site` check hold everywhere, so development and the stand exercise them.
+- **Deploy smoke.** After the 1a deploy, a POST through the public URL with `Origin: <PUBLIC_ORIGIN>`
+  must not answer `origin_mismatch`. An answer of that code means `PUBLIC_ORIGIN` no longer equals
+  the address people open, and every unsafe request of the portal is being refused. The runbook line
+  comes with stage 1a.
 - The repository is public: this ADR names the technique and the configuration key, never a value.
