@@ -229,7 +229,7 @@ every executor right, the narrow directory read included, comes from the counter
 
 | Право                             | admin | manager | dispatcher | shtab | rukstroy | commandant | site | department | department_head | operator | observer |
 | --------------------------------- | :---: | :-----: | :--------: | :---: | :------: | :--------: | :--: | :--------: | :-------------: | :------: | :------: |
-| `directories.read`                |  ✅   |   ✅    |     ✅     |  ✅   |    ✅    |     ✅     |  ✅  |     ✅     |       ✅        |    —¹    |    ✅    |
+| `directories.read`                |  ✅   |   ✅    |     ✅     |  ✅   |    ✅    |     ✅     |  ✅  |     ✅     |       ✅        |    —     |    ✅    |
 | `directories.readLimited`         |  ✅   |    —    |     —      |   —   |    —     |     —      |  —   |     —      |        —        |    —¹    |    —     |
 | `directories.write`               |  ✅   |   ✅    |     ✅     |   —   |    —     |     —      |  —   |     —      |        —        |    —     |    —     |
 | `directories.export`              |  ✅   |    —    |     —      |   —   |    —     |     —      |  —   |     —      |        —        |    —     |    —     |
