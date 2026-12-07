@@ -1,21 +1,20 @@
-import { Checkbox, Select, Space } from 'antd';
 import {
   OFFICE_EQUIPMENT_WARRANTY_FILTERS,
   type OfficeEquipmentWarrantyFilter,
   WARRANTY_EXPIRING_DAYS,
 } from '@technic/contracts';
-import { FILTER_OPTION_SEARCH_PROPS, type FilterDefinition } from '@shared/ui';
+import { FilterBar } from '@features/filter-bar';
+import { type FilterDefinition } from '@shared/ui';
 
 /**
- * Отбор справочника оргтехники: площадка, тип, отдел-владелец, гарантия и активность.
+ * The office equipment directory filters: site, type, owner department, warranty and activity.
  *
- * Вынесено из самой вкладки отдельным модулем (приём `UserAuditFilters`): полей шесть, и каждое
- * живёт дважды — полосой на десктопе и описанием для шита на телефоне (ADR 0030). Во вкладке при
- * этом остаётся работа с данными: запросы, форма карточки, мутации и подтверждения удаления —
- * и читается она теперь без прокрутки через сто строк разметки.
+ * A module of its own (the `UserAuditFilters` way): the tab keeps the data work — queries, the
+ * card form, mutations and removal confirmations — and reads without a hundred lines of filters.
+ * One description draws the desktop strip and the phone sheet (ADR 0030, FSD plan §3.3).
  *
- * Данные для списков модуль не запрашивает, а получает готовыми: те же объекты и отделы стоят в
- * форме карточки, и второй запрос за ними означал бы два ответа на один вопрос.
+ * The module does not query the option lists but takes them ready: the same sites and departments
+ * stand in the card form, and a second query for them would be two answers to one question.
  */
 
 /** Три вопроса, которые задают справочнику про гарантию. Порог — общий с подсветкой (Р25). */
@@ -66,70 +65,16 @@ export function useOfficeEquipmentFilters({
   onOpen,
 }: Args) {
   /**
-   * Отдел и «без владельца» — один вопрос с двумя ответами, а не два фильтра: сервер их вместе не
-   * принимает, да и смысла в «отдел АХО и при этом ничей» нет. Поэтому каждый гасит другой.
+   * A department and «без владельца» are one question with two answers, not two filters: the
+   * server does not take them together, and «owned by АХО yet nobody's» means nothing. So each one
+   * clears the other.
    */
   const applyDepartment = (v: string | undefined) =>
     apply({ departmentId: v, unassignedDepartment: undefined });
   const applyUnassigned = (checked: boolean) =>
     apply({ unassignedDepartment: checked ? 'true' : undefined, departmentId: undefined });
 
-  const filters = (
-    <Space wrap>
-      <Select
-        allowClear
-        showSearch
-        optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
-        placeholder="Все объекты"
-        style={{ width: 240 }}
-        options={objectOptions}
-        onOpenChange={(open) => open && onOpen('objectId')}
-        value={params.objectId}
-        onChange={(v) => apply({ objectId: v })}
-      />
-      <Select
-        allowClear
-        showSearch
-        optionFilterProp="label"
-        placeholder="Все типы"
-        style={{ width: 180 }}
-        loading={typesLoading}
-        options={typeOptions}
-        onOpenChange={(open) => open && onOpen('equipmentTypeId')}
-        value={params.equipmentTypeId}
-        onChange={(v) => apply({ equipmentTypeId: v })}
-      />
-      <Select
-        allowClear
-        showSearch
-        optionFilterProp="label"
-        placeholder="Все отделы"
-        style={{ width: 220 }}
-        options={departmentOptions}
-        onOpenChange={(open) => open && onOpen('departmentId')}
-        disabled={params.unassignedDepartment === 'true'}
-        value={params.departmentId}
-        onChange={applyDepartment}
-      />
-      <Checkbox
-        checked={params.unassignedDepartment === 'true'}
-        onChange={(e) => applyUnassigned(e.target.checked)}
-      >
-        Без владельца
-      </Checkbox>
-      <Select
-        allowClear
-        placeholder="Любая гарантия"
-        style={{ width: 200 }}
-        options={warrantyOptions}
-        value={params.warranty}
-        onChange={(v) => apply({ warranty: v })}
-      />
-    </Space>
-  );
-
-  /** Те же фильтры описанием — для шита на телефоне (ADR 0030). */
-  const mobileFilters: FilterDefinition[] = [
+  const strip: FilterDefinition[] = [
     {
       kind: 'select',
       key: 'objectId',
@@ -138,6 +83,7 @@ export function useOfficeEquipmentFilters({
       options: objectOptions,
       onOpen: () => onOpen('objectId'),
       placeholder: 'Все объекты',
+      width: 240,
       onChange: (v) => apply({ objectId: v }),
     },
     {
@@ -149,6 +95,7 @@ export function useOfficeEquipmentFilters({
       loading: typesLoading,
       onOpen: () => onOpen('equipmentTypeId'),
       placeholder: 'Все типы',
+      width: 180,
       onChange: (v) => apply({ equipmentTypeId: v }),
     },
     {
@@ -159,6 +106,7 @@ export function useOfficeEquipmentFilters({
       options: departmentOptions,
       onOpen: () => onOpen('departmentId'),
       placeholder: 'Все отделы',
+      width: 220,
       disabled: params.unassignedDepartment === 'true',
       onChange: applyDepartment,
     },
@@ -176,20 +124,27 @@ export function useOfficeEquipmentFilters({
       value: params.warranty,
       options: warrantyOptions,
       placeholder: 'Любая',
+      desktopPlaceholder: 'Любая гарантия',
+      width: 200,
+      searchable: false,
       onChange: (v) => apply({ warranty: v }),
     },
-    {
-      kind: 'select',
-      key: 'isActive',
-      label: 'Активность',
-      value: params.isActive,
-      options: [
-        { value: 'true', label: 'Активные' },
-        { value: 'false', label: 'Неактивные' },
-      ],
-      placeholder: 'Все',
-      onChange: (v) => apply({ isActive: v }),
-    },
   ];
-  return { filters, mobileFilters };
+  /**
+   * On the desktop activity is asked in the «Активна» column header (`filters: true`), which the
+   * 19.10 decision keeps apart from the strip; the phone has no headers, so its sheet asks it.
+   */
+  const activity: FilterDefinition = {
+    kind: 'select',
+    key: 'isActive',
+    label: 'Активность',
+    value: params.isActive,
+    options: [
+      { value: 'true', label: 'Активные' },
+      { value: 'false', label: 'Неактивные' },
+    ],
+    placeholder: 'Все',
+    onChange: (v) => apply({ isActive: v }),
+  };
+  return { filters: <FilterBar filters={strip} />, mobileFilters: [...strip, activity] };
 }
