@@ -114,8 +114,9 @@ first.
    it yet, so the binding needs no new environment variable at deploy. The id is not secret by
    itself, the key is: a cookie tossed by a sibling subdomain (every `*.su10.ru` page is same-site)
    cannot forge a value for a session it does not hold. The value is bound to one session. Rotating
-   `CSRF_SECRET` invalidates every CSRF cookie and no session; stage 1a defines how the tab gets a
-   fresh value. The internal service routes (`/internal/*`, their own tokens) are untouched.
+   `CSRF_SECRET` invalidates every CSRF cookie and no session; the tab gets a fresh value from
+   `/auth/me` (below and decision 9). The internal service routes (`/internal/*`, their own
+   tokens) are untouched.
 
    **Two refusals, two codes.** A refused `Origin` answers 403 `origin_mismatch`, and a missing or
    wrong `X-CSRF-Token` answers 403 `csrf_failed`. They differ on purpose: a `PUBLIC_ORIGIN` that
@@ -150,9 +151,11 @@ first.
      `reported_auth_version` (decision 7) and re-sets the cookies (decision 2).
 
    **Accepted gap.** A browser that sends no `Sec-Fetch-Site` (Safari before 16.4) is not covered
-   by this decision. The residual vector is a cross-site top-level GET with the Lax cookie reaching
-   a writing GET — an audit mark, a print render. It is accepted: the share of such browsers is
-   negligible, and the effect is an audit row or a render, not a change of data.
+   by this decision. On such a browser a cross-site page can set the «напечатан» mark of a waybill,
+   start print renders and write `serviceRequest.access_denied` audit rows for a victim: a
+   cross-site top-level GET carries the Lax cookie to a writing GET. It is accepted, because the
+   share of such browsers is negligible and the effect is a visible mark and audit noise, not a
+   change of business data. The owner is told in the release report.
 
 5. **`authenticate`, in this order.**
    1. A request with `Authorization: Bearer` is authenticated by the token alone, as today (the
@@ -164,7 +167,9 @@ first.
       - token hash → row → expiry and revocation;
       - for an unsafe method, the `X-CSRF-Token` comparison. It needs the session id, so it runs
         right after the lookup and before anything is written;
-      - the principal and the `av` match;
+      - the principal. The cookie path has no token `av` to match: when the principal's
+        `auth_version` is newer than `reported_auth_version`, the response carries
+        `X-Auth-Changed: 1` (decision 7) and is never refused for it;
       - the slide of decision 1.
 
       A refused request writes no slide.
@@ -183,13 +188,20 @@ first.
    2. a tab with a valid refresh cookie and no session cookie exchanges it once, by
       `POST /api/v1/auth/session`, for a session **without** revoking the refresh family, so the
       old tab keeps rotating it; the new session records the family. The exchange validates the
-      refresh token through the same logic as rotation: a token that is revoked, that is, already
-      replaced, is reuse — the family and its sessions are revoked and the answer is 401. Before
-      it creates its session the exchange revokes the earlier live portal sessions of the family,
-      so there is one live session per family and parallel bootstraps of several tabs leave no
-      orphans. It creates `method = password` only and carries no CSRF token, because the session
-      does not exist yet: it is guarded as `/auth/refresh` is, by the exact `Origin` check and by
-      decision 4;
+      refresh token through the same logic as rotation: a token that is revoked is reuse — the
+      family and its sessions are revoked and the answer is 401. There is one exception. A token
+      that was **replaced** less than 30 s ago is not reuse: an old tab rotated it in parallel and
+      this browser has not stored the successor yet. The exchange then answers 401 with its own
+      code `refresh_in_flight`, revokes nothing and issues nothing, and the web retries the
+      exchange once after about a second (decision 9). The age is the `created_at` of the
+      successor row that `replaced_by` names, which is the time of the rotation; a token replaced
+      longer ago, or revoked without a successor (a logout, a scope change), stays reuse. The
+      price is that a replay of a stolen token within those 30 s is refused but not detected.
+      The exchange does **not** revoke the family's earlier live sessions: a tab still holding the
+      cookie it superseded would get a 401. Orphans left by parallel bootstraps are bounded by the
+      family binding below: they die with their family or idle out. The exchange creates
+      `method = password` only and carries no CSRF token, because the session does not exist yet:
+      it is guarded as `/auth/refresh` is, by the exact `Origin` check and by decision 4;
    3. `/auth/refresh` mints an access token from a live session cookie only as a fallback. With both
       cookies present it uses the refresh cookie first, which is today's rotation; it mints from
       the session only when there is no refresh cookie or the token is unknown or expired — never
@@ -236,24 +248,36 @@ first.
 
 9. **Web.**
    - No token in script. `session.ts` and `http.ts` drop it, use same-origin credentials and add
-     the CSRF header on unsafe methods. A 401 ends the session with no refresh dance; 502, 503 and
-     504 do not (ADR 0233).
+     the CSRF header on unsafe methods. A 401 ends the session after the re-check below, with no
+     refresh dance; 502, 503 and 504 do not (ADR 0233).
+   - **The re-check.** Before the transport ends the session on ANY 401, it reads `/auth/me` once
+     with the browser's current cookies. A 200 with the same user id, while the session generation
+     is unchanged, means the request left with a cookie that another tab has replaced since
+     (change-password in another tab, an exchange): the original request is retried once. A 401 is
+     refused before the handler (decision 5), so the retry never repeats a write. Any other
+     answer ends the session. The 401 of the `/auth/me` that is itself the re-check is not
+     re-checked again. In the bootstrap the flow `/auth/me` → exchange → `/auth/me` already is the
+     re-check.
    - **Bootstrap:** `/auth/me`; on a 401 that is not `maintenance_mode`, one
      `POST /auth/session` (the exchange) and `/auth/me` again — without it every reload after the
      1a deploy would land on the form. Until 1c; afterwards a 404 from the exchange means «signed
      out». An unreachable server keeps the retry of ADR 0233, except 503 `sso_unavailable`
      (stage 3), which is special-cased like `maintenance_mode`, or the bootstrap would retry it
-     forever.
+     forever. On 401 `refresh_in_flight` from the exchange the bootstrap waits about a second and
+     repeats the exchange once; a second such answer is an ordinary 401.
    - **A server older than the client** (a stage 1 rollback while tabs run the new client): the
      old server reads only Bearer, so every request is a 401, a sign-in returns a token the new
      client discards, and the exchange answers 404. So before 1c a 404 from the exchange, or a 401
      right after a successful `/auth/login`, means «the server is older than this client» and
      triggers one hard reload, guarded by a `sessionStorage` flag; the reload fetches the old
      client. Stage 1a adds the same line to the runbook's rollback.
-   - **A lost CSRF cookie.** On 403 `csrf_failed` the transport calls `/auth/me` once, which
-     re-issues the CSRF cookie, and retries the request once. The retry is safe because the
-     refusal is decided before the handler runs (decision 5), so nothing was written; a second
-     refusal is an error. `origin_mismatch` is not retried.
+   - **A lost CSRF cookie.** On 403 `csrf_failed` the transport runs the same re-check: `/auth/me`
+     once, which re-issues the CSRF cookie. It retries the request once only when the answer is
+     200 with the same user id and the session generation is unchanged. A different user means
+     another account signed in in this browser: no retry, the tab treats it as an account switch
+     and reloads. The retry is safe because the refusal is decided before the handler runs
+     (decision 5), so nothing was written; a second refusal is an error. `origin_mismatch` is not
+     retried.
    - Background requests — polling of chat unread counts, OCR batches, ticket health, and the
      server-sent stream of ADR 0229 when it lands — carry `X-Background: 1`. Stage 3 uses it so
      that an abandoned tab does not keep an su10 session alive.
@@ -267,7 +291,8 @@ first.
       reload into the cookie client. From then on the server refuses Bearer, `/auth/refresh`
       answers 401, logout requires CSRF, and refresh tokens are no longer issued or rotated. Only
       the exchange stays: a browser that did not visit during 1a still holds a refresh cookie, and
-      the exchange revokes the family it consumes.
+      the exchange revokes the family it consumes — under the same 30 s rule for a token replaced
+      a moment ago (`refresh_in_flight`, decision 6).
     - **1c**, no earlier than 14 days after the 1b deploy (rotation slid the expiry until then),
       removes the exchange, the Bearer guard, the access token and their configuration.
     - **1d**, a later release, drops the refresh table. Its migration runs while 1c serves, and 1c
@@ -282,15 +307,58 @@ first.
     production in one deploy, and that deploy brings a migration. Neither code-only
     `--previous` (the image before 1s refuses to start on the newer schema, runbook «Limit of
     code-only `--previous`») nor `--previous --restore-db` works: `restore_gate` check 3 refuses
-    the pre-migration dump once the migration is applied. There are two exits:
-    - **(a) A manual teardown of the one migration, then `deploy-auto --previous`.** One
-      transaction, over `db-tools`: `DROP TABLE portal_sessions`, then delete the migration's row
-      from the journal table `_migrations`, matched by its `name` column, which must delete exactly
-      one row (the statement is in the header of the migration file). It is an operation in a
-      window: the new code's sessions fail between the `DROP` and the old image coming up. It loses only the cookie sessions. Tabs on the new client meet an older server
-      and reload into the old client (decision 9), which continues on its refresh cookie — unless
-      the last login or exchange is older than `REFRESH_TOKEN_TTL_SECONDS` (14 days), because the
-      1a client never rotates the refresh cookie.
+    the pre-migration dump once the migration is applied. There are two exits.
+
+    **The precondition of exit (a), checked before the push.** `--previous` returns to the image
+    deployed before, so a second migration brought by the same deploy would stay in `_migrations`
+    and the old image would still refuse to start. The command
+    `git diff --name-only <deployed>..<candidate> -- apps/api/drizzle` must list exactly
+    `apps/api/drizzle/0441_portal_sessions.sql`. The deployed commit is the `buildId` of
+    `https://auto.su10.ru/version.json`, or what `deploy-auto --status` shows. `deploy-auto`
+    deploys only the tip of origin/main, so the precondition has to hold at the moment of the push:
+    no other stream's migration may lie between the deployed commit and our tip. On 07.12.2026
+    production serves `31244dff`, which is origin/main, so it holds today. If another stream's
+    migration lands in between, exit (a) is gone and the rollback is PITR alone.
+
+    - **(a) A manual teardown of the one migration, then `deploy-auto --previous`.**
+      1. Stop the services that use the table, in the form the runbook uses for the worker.
+         `--previous` starts them again on the old image.
+      2. Run the transaction below through `db-tools` with the migration URL, the owner of the
+         table, as the runbook does. `SET LOCAL lock_timeout` is there because `DROP TABLE`
+         removes the foreign key's triggers on `users` and takes ACCESS EXCLUSIVE on it; with the
+         timeout a stuck transaction ends the attempt after 10 s instead of hanging. The `DO`
+         block raises unless exactly one journal row was deleted, and an error leaves the
+         transaction aborted, so `COMMIT` rolls everything back.
+      3. `deploy-auto --previous`.
+
+      ```bash
+      docker compose -p technic stop technic-api technic-worker
+      docker compose -f deploy/docker-compose.yml -p technic run --rm db-tools sh -c \
+        'psql "${DATABASE_MIGRATION_URL:-$DATABASE_URL}"'
+      ```
+
+      ```sql
+      BEGIN;
+      SET LOCAL lock_timeout = '10s';
+      DROP TABLE portal_sessions;
+      DO $$
+      DECLARE deleted integer;
+      BEGIN
+        DELETE FROM _migrations WHERE name = '0441_portal_sessions.sql';
+        GET DIAGNOSTICS deleted = ROW_COUNT;
+        IF deleted <> 1 THEN
+          RAISE EXCEPTION 'expected one journal row, deleted %', deleted;
+        END IF;
+      END
+      $$;
+      COMMIT;
+      ```
+
+      It loses only the cookie sessions. Tabs on the new client meet an older server and reload
+      into the old client (decision 9), which continues on its refresh cookie — unless the last
+      login or exchange is older than `REFRESH_TOKEN_TTL_SECONDS` (14 days), because the 1a client
+      never rotates the refresh cookie.
+
     - **(b) PITR to before the migrations.** It loses every write made since the deploy.
 
     **Why no file in `apps/api/teardown/`.** `deploy-auto` takes a teardown in the image for an
@@ -302,8 +370,8 @@ first.
     From 1b on, a code-only `--previous` works **only for a deploy that brings no migration at
     all**. Other streams merge migrations into main, so the 1b and 1c deploys need the
     precondition that the diff of `apps/api/drizzle` between the deployed commit and the candidate
-    is empty. Under it, 1b → 1a signs nobody out, because 1a reads sessions; past 1a after 1b, everyone who signed in
-    since 1b has no refresh token and signs in again — avoid.
+    is empty. Under it, 1b → 1a signs nobody out, because 1a reads sessions; past 1a after 1b,
+    everyone who signed in since 1b has no refresh token and signs in again — avoid.
 
 ## Alternatives
 
@@ -326,8 +394,11 @@ first.
   cookie, and the stage that builds it decides whether `EventSource` is now usable.
 - The `Origin` check stays production-only, as the helper was; the CSRF token and the
   `Sec-Fetch-Site` check hold everywhere, so development and the stand exercise them.
-- **Deploy smoke.** After the 1a deploy, a POST through the public URL with `Origin: <PUBLIC_ORIGIN>`
-  must not answer `origin_mismatch`. An answer of that code means `PUBLIC_ORIGIN` no longer equals
-  the address people open, and every unsafe request of the portal is being refused. The runbook line
-  comes with stage 1a.
+- **Deploy smoke.** After the 1a deploy, the command
+  `curl -s -o /dev/null -w '%{http_code}' -X POST https://auto.su10.ru/api/v1/auth/refresh -H 'Origin: https://auto.su10.ru'`
+  must print 401: the refresh route runs the `Origin` check before it reads any credential. A 403
+  with `origin_mismatch` means `PUBLIC_ORIGIN` no longer equals the address people open, and every
+  unsafe request of the portal is being refused. The `Origin` is written as a literal — the address
+  people open — and never read from `PUBLIC_ORIGIN`, or the check would compare the value with
+  itself. The runbook line comes with stage 1a.
 - The repository is public: this ADR names the technique and the configuration key, never a value.

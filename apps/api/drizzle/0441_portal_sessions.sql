@@ -13,16 +13,45 @@
 -- merge migrations into main, so the 1b and 1c deploys check that `apps/api/drizzle` is unchanged
 -- between the deployed commit and the candidate.
 --
--- ROLLBACK OF THIS FILE (the combined 1s+1a deploy). `--restore-db` cannot be used once the file is
--- applied (`restore_gate` check 3 refuses a pre-migration dump), and there is deliberately NO file in
--- `apps/api/teardown/`: `deploy-auto` takes a teardown in the image for an irreversible migration and
--- would demand the cutover protocol for an ordinary additive table. The exits are ADR 0261 decision
--- 11: one manual transaction, then `deploy-auto --previous`, or PITR.
+-- ROLLBACK OF THIS FILE (the combined 1s+1a deploy; ADR 0261 decision 11 has the same text).
+-- `--restore-db` cannot be used once the file is applied (`restore_gate` check 3 refuses a
+-- pre-migration dump), and there is deliberately NO file in `apps/api/teardown/`: `deploy-auto`
+-- takes a teardown in the image for an irreversible migration and would demand the cutover protocol
+-- for an ordinary additive table. The exits are a manual teardown followed by `deploy-auto
+-- --previous`, or PITR.
+--
+-- PRECONDITION OF THE TEARDOWN, checked before the push: `git diff --name-only <deployed>..<candidate>
+-- -- apps/api/drizzle` lists exactly this file (the deployed commit is the `buildId` of
+-- `https://auto.su10.ru/version.json`, or what `deploy-auto --status` shows). `--previous` returns to
+-- the image deployed before, so any other migration brought by the same deploy would stay in
+-- `_migrations` and the old image would still refuse to start. `deploy-auto` deploys only the tip of
+-- origin/main, so the condition must hold at the moment of the push: if another stream's migration
+-- lands between the deployed commit and our tip, the teardown is gone and the rollback is PITR alone.
+--
+-- THE TEARDOWN. First stop the services that use the table (the form the runbook uses for the
+-- worker; `--previous` starts them again on the old image):
+--   docker compose -p technic stop technic-api technic-worker
+-- Then, through `db-tools` with the migration URL (the owner of the table), as the runbook does:
+--   docker compose -f deploy/docker-compose.yml -p technic run --rm db-tools sh -c \
+--     'psql "${DATABASE_MIGRATION_URL:-$DATABASE_URL}"'
+-- and run this transaction. `lock_timeout` is there because DROP TABLE removes the foreign key's
+-- triggers on `users` and takes ACCESS EXCLUSIVE on it; the DO block raises unless exactly one
+-- journal row was deleted, which leaves the transaction aborted so that COMMIT rolls it back:
 --   BEGIN;
+--   SET LOCAL lock_timeout = '10s';
 --   DROP TABLE portal_sessions;
---   DELETE FROM _migrations WHERE name = '0441_portal_sessions.sql';  -- exactly one row
+--   DO $$
+--   DECLARE deleted integer;
+--   BEGIN
+--     DELETE FROM _migrations WHERE name = '0441_portal_sessions.sql';
+--     GET DIAGNOSTICS deleted = ROW_COUNT;
+--     IF deleted <> 1 THEN
+--       RAISE EXCEPTION 'expected one journal row, deleted %', deleted;
+--     END IF;
+--   END
+--   $$;
 --   COMMIT;
--- (The name in the DELETE follows a renumbering of this file.)
+-- (The name in the DELETE follows a renumbering of this file.) Then `deploy-auto --previous`.
 --
 -- SAFE FOR THE OLD RELEASE. Migrations run while the previous release still serves
 -- (`docs/runbook.md`). Old code never names `portal_sessions`, and nothing here changes a row that
