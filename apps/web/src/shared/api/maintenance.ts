@@ -15,8 +15,9 @@
  *
  * **Почему состояние обратимое, в отличие от `requireClientUpgrade`.** Требование обновиться
  * необратимо: совместимым ответ сервера уже не станет. Окно техработ, наоборот, кончается, и
- * вкладка обязана продолжить работу сама — без перезагрузки и без входа заново (Р4 плана):
- * `POST /auth/refresh` из-под серверного гейта выведен насовсем и переживает окно целиком.
+ * вкладка обязана продолжить работу сама — без перезагрузки и без входа заново (Р4 плана): сессия
+ * в cookie окно переживает (эпоха режима её не отзывает, ADR 0261, решение 8), а `POST /auth/logout`
+ * из-под серверного гейта выведен насовсем.
  *
  * Ставят флаг два канала, и они не дублируют друг друга (Р6): 503 от гейта — немедленный сигнал
  * вкладке; `/maintenance.json` — единственный источник, переживающий остановку `technic-api`, и
@@ -130,18 +131,18 @@ export function leaveMaintenanceMode(): void {
 }
 
 /**
- * Ходит ли этот запрос сквозь закрытый портал.
+ * Whether this request goes through a closed portal.
  *
- * Исключение ровно одно, и оно не про удобство. `POST /auth/logout` идёт через `apiFetch`
- * (`@entities/session`), и замкни его транспорт — человек, нажавший «Выйти», остался бы с живой
- * серверной refresh-сессией: вкладка забыла бы токен, а сервер продолжал бы менять refresh-cookie
- * на новые access-токены. На сервере эта ручка из-под гейта выведена насовсем (Р4 плана), то есть
- * замыкание отбивало бы запрос, который сервер как раз готов исполнить.
+ * Exactly one exception, and it is not about convenience. `POST /auth/logout` goes through
+ * `apiFetch` (`@entities/session`), and were the transport to short-circuit it, the person who
+ * pressed «Выйти» would be left with a live server session: the tab would forget its state while the
+ * server went on accepting the cookie. On the server this route is exempt from the gate for good
+ * (R4 of the plan), so the short-circuit would refuse a request the server is ready to execute.
  *
- * `POST /auth/refresh` в списке не нужен: у него собственный `fetch` мимо транспорта
- * (`session.ts`), и замыкание его не касается вовсе — а коснись оно, вкладка прочитала бы отказ
- * как конец сессии и выбросила бы человека на форму входа, то есть сделала бы ровно то, чего
- * режим избегает.
+ * The session check (`/auth/me` and the exchange) is not on the list. It does not run in a window:
+ * the boundary does not mount the portal, so nobody asks it. If one is in flight when the gate
+ * closes, its refusal has to read as «portal closed» and not as the end of the session — which is
+ * how `sessionCheck.ts` reports it (`maintenance`).
  */
 export function isMaintenanceModeExempt(method: string, path: string): boolean {
   return method.toUpperCase() === 'POST' && path === '/auth/logout';

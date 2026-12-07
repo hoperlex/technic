@@ -5,9 +5,10 @@ import { accessFingerprint } from '@entities/session';
 import { useAuth } from '@entities/session';
 import { apiFetch } from '../src/shared/api';
 
-import { apiError, json, mockHttp } from './http';
+import { json, mockHttp } from './http';
 import { renderWithSession } from './render';
-import { authUser, loginResponse } from './factories/auth';
+import { authUser } from './factories/auth';
+import { unauthorized } from './session-routes';
 
 /**
  * Кэш запросов переживает продление сессии, но НЕ переживает смену доступа (ADR 0160, Р15).
@@ -50,33 +51,30 @@ function SessionProbe() {
 }
 
 /**
- * Вкладка открыта учёткой `before`, следующее обновление токена вернёт `after`.
+ * The tab opens signed in as `before`, and the next `/auth/me` answers `after`.
  *
- * Первый `refresh` — bootstrap вкладки, поэтому доступ меняет второй; поводом к нему служит 401 на
- * запросе, как это и бывает в работе: администратор пересобрал выдачу, `authVersion` вырос, и
- * ближайший запрос упёрся в отказ.
+ * The first `/auth/me` is the tab's bootstrap, so the access is changed by the second — the
+ * re-check after a 401 on a request, as it happens in work: an administrator rebuilt the grant,
+ * `authVersion` grew, and the nearest request met a refusal.
  */
 function mountWith(before: AuthUser, after: AuthUser) {
-  let refreshes = 0;
+  let asked = 0;
   let pings = 0;
   const http = mockHttp({
-    'POST /auth/refresh': () => {
-      refreshes += 1;
-      return json(loginResponse(refreshes === 1 ? before : after));
+    'GET /auth/me': () => {
+      asked += 1;
+      return json(asked === 1 ? before : after);
     },
-    'GET /auth/me': () => json(before),
     'GET /ping': () => {
       pings += 1;
-      return pings === 1
-        ? apiError(401, { code: 'unauthorized', message: 'Требуется авторизация' })
-        : json({ ok: true });
+      return pings === 1 ? unauthorized() : json({ ok: true });
     },
   });
   const { queryClient } = renderWithSession(<SessionProbe />);
   return { http, queryClient };
 }
 
-/** Довести сценарий до второго обновления токена — момента, когда доступ доезжает до вкладки. */
+/** Bring the scenario to the second `/auth/me` — the moment the access reaches the tab. */
 async function refreshAccess(
   http: ReturnType<typeof mockHttp>,
   queryClient: { setQueryData: (key: string[], value: unknown) => unknown },
@@ -85,7 +83,7 @@ async function refreshAccess(
   await waitFor(() => expect(screen.getByTestId('who').textContent).not.toBe('никто'));
   queryClient.setQueryData(['лежит-в-кэше'], 'ответ прежней аудитории');
   screen.getByText('сходить в сеть').click();
-  await waitFor(() => expect(http.countOf('POST /auth/refresh')).toBe(2));
+  await waitFor(() => expect(http.countOf('GET /auth/me')).toBe(2));
 }
 
 describe('смена доступа выбрасывает кэш запросов', () => {

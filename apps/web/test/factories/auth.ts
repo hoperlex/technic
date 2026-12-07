@@ -111,7 +111,7 @@ export function departmentUser(
   });
 }
 
-/** Ответ `/auth/login` и `/auth/refresh`: токен доступа плюс сам пользователь. */
+/** Ответ `/auth/login`: токен доступа (вкладка его не читает, ADR 0261) плюс сам пользователь. */
 export function loginResponse(user: AuthUser = authUser()) {
   return { accessToken: `token-${user.id}`, user };
 }

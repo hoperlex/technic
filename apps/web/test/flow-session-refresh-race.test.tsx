@@ -1,127 +1,136 @@
 import { describe, expect, it } from 'vitest';
 import { waitFor } from '@testing-library/react';
-import { apiError, json, mockHttp } from './http';
-import { apiFetch } from '../src/shared/api';
+import { json, mockHttp } from './http';
 import {
   __resetSessionForTests,
+  apiFetch,
   clear as clearSession,
   currentGeneration,
-  getToken,
   onExpired,
+  onRefreshedUser,
   startSession,
 } from '../src/shared/api';
+import { authUser } from './factories/auth';
+import { noSession, unauthorized } from './session-routes';
 
 /**
- * Гонка, ради которой у сессии появился номер.
+ * The race the session number exists for.
  *
- * Обновление токена нельзя отменить: запрос refresh уже ушёл. Пока он висит, человек успевает
- * выйти, а за компьютер садится другой и входит своей учёткой. Ответ первого возвращается позже — и
- * без сверки поколения делает одно из двух: кладёт свежий токен уже чужой сессии либо объявляет
- * законченной сессию нового пользователя. Оба случая на общем рабочем месте выглядят как «портал
- * сам разлогинился», а разбираться приходится с журналами сервера.
+ * A request that met a 401 starts the session check (`/auth/me`, the exchange, `/auth/me`), and that
+ * cannot be cancelled: the request is already on its way. While it hangs the person may sign out and
+ * somebody else may sit down and sign in. The answer of the first comes back later — and without the
+ * comparison of the session number it does one of two things: declares over the session of the NEW
+ * user, or repeats the old request and hands its answer to a person it was not made for. On a shared
+ * workplace both look like «the portal signed itself out», and the cause is sought in server logs.
  *
- * Тесты последовательных сценариев (`flow-session-switch`, `flow-session-expired-switch`) такого не
- * ловят: там ответы приходят в том же порядке, в каком отправлены.
+ * The tests of sequential scenarios (`flow-session-switch`, `flow-session-expired-switch`) do not
+ * catch it: there the answers come in the order they were sent.
  */
-describe('висящее обновление токена и смена сессии', () => {
-  it('ответ старого refresh не выкидывает нового пользователя', async () => {
-    __resetSessionForTests();
 
-    /** Ответ refresh придержим: он должен вернуться уже после входа второго пользователя. */
-    let releaseRefresh: (() => void) | null = null;
-    const refreshHeld = new Promise<void>((resolve) => {
-      releaseRefresh = resolve;
-    });
+const USER_A = authUser({ id: 'user-a', email: 'a@example.test' });
 
+/** A promise held until the test lets it go: the answer that must come back after the sign-in. */
+function held() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+describe('a session check in flight and a change of session', () => {
+  it('the refusal of a stale check does not throw out the new user', async () => {
+    const meHeld = held();
     const http = mockHttp({
-      // Первый пользователь: его запрос упирается в 401, портал идёт обновлять токен.
-      'GET /objects': () =>
-        apiError(401, { code: 'unauthorized', message: 'Требуется авторизация' }),
-      'POST /auth/refresh': async () => {
-        await refreshHeld;
-        // Пока ответ висел, refresh-cookie первого протухла — сервер отказывает.
-        return apiError(401, { code: 'unauthorized', message: 'Сессия истекла' });
+      'GET /objects': unauthorized,
+      'GET /auth/me': async () => {
+        await meHeld.promise;
+        // By the time the answer comes, the first person's cookie is dead.
+        return unauthorized();
       },
+      'POST /auth/session': noSession,
     });
 
-    startSession('token-A');
+    startSession(USER_A.id);
     let expiredCalls = 0;
     const unsubscribe = onExpired(() => {
       expiredCalls += 1;
     });
 
-    // Запрос первого пользователя: уходит, получает 401 и ждёт обновления.
+    // The first user's request: it gets a 401 and waits for the check.
     const pending = apiFetch('/objects').catch(() => 'failed');
-    // Обновление должно быть НАЧАТО в сессии первого — иначе тест проверял бы не гонку, а
-    // обычное обновление уже второго пользователя.
-    await waitFor(() => expect(http.countOf('POST /auth/refresh')).toBe(1));
+    // The check has to be STARTED in the session of the first user — otherwise the test would check
+    // an ordinary check of the second one.
+    await waitFor(() => expect(http.countOf('GET /auth/me')).toBe(1));
 
-    // За компьютер садится второй: выход и вход, пока обновление первого ещё висит.
+    // The second person sits down: sign-out and sign-in while the check of the first still hangs.
     clearSession();
-    startSession('token-B');
+    startSession('user-b');
     const generationOfB = currentGeneration();
 
-    // Только теперь отпускаем ответ первого.
-    releaseRefresh!();
+    meHeld.release();
     await pending;
 
     expect(expiredCalls).toBe(0);
-    expect(getToken()).toBe('token-B');
     expect(currentGeneration()).toBe(generationOfB);
+    // A stale check goes no further: no exchange for the session that no longer exists.
+    expect(http.countOf('POST /auth/session')).toBe(0);
     unsubscribe();
   });
 
-  it('ответ refresh, вернувшийся после входа другого, не подменяет его токен', async () => {
-    __resetSessionForTests();
-
-    let releaseRefresh: (() => void) | null = null;
-    const refreshHeld = new Promise<void>((resolve) => {
-      releaseRefresh = resolve;
-    });
-
+  it('the account of a stale check is neither repeated for nor published to the new user', async () => {
+    const meHeld = held();
+    let objectCalls = 0;
     const http = mockHttp({
-      'GET /objects': () =>
-        apiError(401, { code: 'unauthorized', message: 'Требуется авторизация' }),
-      'POST /auth/refresh': async () => {
-        await refreshHeld;
-        // Обновление прошло успешно — но уже не для той сессии.
-        return json({ accessToken: 'token-A-refreshed' });
+      'GET /objects': () => {
+        objectCalls += 1;
+        return unauthorized();
+      },
+      'GET /auth/me': async () => {
+        await meHeld.promise;
+        // The check succeeds — but for a session that is already gone.
+        return json(USER_A);
       },
     });
 
-    startSession('token-A');
+    startSession(USER_A.id);
+    const seen: unknown[] = [];
+    const unsubscribe = onRefreshedUser((user) => seen.push(user));
     const pending = apiFetch('/objects').catch(() => 'failed');
-    await waitFor(() => expect(http.countOf('POST /auth/refresh')).toBe(1));
+    await waitFor(() => expect(http.countOf('GET /auth/me')).toBe(1));
 
     clearSession();
-    startSession('token-B');
+    startSession('user-b');
 
-    releaseRefresh!();
+    meHeld.release();
     await pending;
 
-    // Токен второго остаётся на месте: чужое обновление до него не дотягивается.
-    expect(getToken()).toBe('token-B');
+    // The request is not repeated with the second person's cookie, and the first one's account does
+    // not reach the screen: the new user would be shown the rights of the previous one.
+    expect(objectCalls).toBe(1);
+    expect(seen).toEqual([]);
+    unsubscribe();
   });
 
-  it('в своей же сессии обновление применяется как обычно', async () => {
+  it('in its own session the check repeats the request once, as usual', async () => {
     __resetSessionForTests();
 
     let attempt = 0;
-    mockHttp({
-      // Первый заход — 401, после обновления тот же запрос проходит.
+    const http = mockHttp({
+      // The first attempt is a 401; after the check the same request goes through.
       'GET /objects': () => {
         attempt += 1;
         return attempt === 1
-          ? apiError(401, { code: 'unauthorized', message: 'Требуется авторизация' })
+          ? unauthorized()
           : json({ items: [], total: 0, page: 1, pageSize: 100 });
       },
-      'POST /auth/refresh': () => json({ accessToken: 'token-A-refreshed' }),
+      'GET /auth/me': () => json(USER_A),
     });
 
-    startSession('token-A');
+    startSession(USER_A.id);
     await apiFetch('/objects');
 
-    expect(getToken()).toBe('token-A-refreshed');
     expect(attempt).toBe(2);
+    expect(http.countOf('GET /auth/me')).toBe(1);
   });
 });

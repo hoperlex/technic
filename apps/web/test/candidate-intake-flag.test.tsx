@@ -4,9 +4,10 @@ import type { AuthUser, FeatureFlagKey, Permission } from '@technic/contracts';
 import { candidateIntakeAccess } from '@entities/office-equipment-candidate';
 import { useAuth } from '@entities/session';
 import { apiFetch } from '../src/shared/api';
-import { apiError, json, mockHttp } from './http';
+import { json, mockHttp } from './http';
 import { renderWithSession } from './render';
-import { authUser, loginResponse } from './factories/auth';
+import { authUser } from './factories/auth';
+import { unauthorized } from './session-routes';
 
 /**
  * The candidate intake switch reaches the screen through the session response — and, above all, its
@@ -78,25 +79,24 @@ function IntakeProbe() {
 }
 
 /**
- * The tab opens with the `before` answer, and the next token refresh returns `after`. The first
- * `refresh` is the tab bootstrap, so it is the second one that swaps the account (the same device as
- * in `flow-session-refresh-permissions`).
+ * The tab opens with the `before` answer, and the next `/auth/me` returns `after`. The first one is
+ * the tab bootstrap, so it is the second — the re-check after a 401 — that swaps the account (the
+ * same device as in `flow-session-refresh-permissions`).
  */
 function mount(before: AuthUser, after: AuthUser = before) {
-  let refreshes = 0;
+  let asked = 0;
   let objectCalls = 0;
   const http = mockHttp({
-    'POST /auth/refresh': () => {
-      refreshes += 1;
-      return json(loginResponse(refreshes === 1 ? before : after));
+    'GET /auth/me': () => {
+      asked += 1;
+      return json(asked === 1 ? before : after);
     },
-    'GET /auth/me': () => json(before),
     // An ordinary request hits a 401 — the server has already recomputed the account; after the
-    // refresh it goes through.
+    // re-check it goes through.
     'GET /objects': () => {
       objectCalls += 1;
       return objectCalls === 1
-        ? apiError(401, { code: 'unauthorized', message: 'Требуется авторизация' })
+        ? unauthorized()
         : json({ items: [], total: 0, page: 1, pageSize: 100 });
     },
   });
@@ -153,19 +153,19 @@ describe('приём кандидатов открывает только отв
     expect(shown('propose')).toBe('закрыт');
   });
 
-  it('обновление токена доносит аварийное выключение без перезагрузки страницы', async () => {
+  it('перепроверка сессии доносит аварийное выключение без перезагрузки страницы', async () => {
     const open = withFeatures(oldApiUser(), 'office_equipment_candidate_intake');
     const http = mount(open, withFeatures(open));
 
     await waitFor(() => expect(shown('propose')).toBe('открыт'));
     screen.getByText('обновить список').click();
 
-    // First the refresh itself, then the screen: a failure then names its half — the network round
+    // First the re-check itself, then the screen: a failure then names its half — the network round
     // or the account reaching the screen. The gap between them that used to swallow the account is
     // pinned in `flow-session-refresh-permissions`.
-    await waitFor(() => expect(http.countOf('POST /auth/refresh')).toBe(2));
+    await waitFor(() => expect(http.countOf('GET /auth/me')).toBe(2));
     await waitFor(() => expect(shown('propose')).toBe('закрыт'));
-    // No reload and no second "who am I": the switch arrived in the same answer as the token.
-    expect(http.countOf('GET /auth/me')).toBe(1);
+    // No reload and no exchange: the switch arrived in the very answer that confirmed the session.
+    expect(http.countOf('POST /auth/session')).toBe(0);
   });
 });

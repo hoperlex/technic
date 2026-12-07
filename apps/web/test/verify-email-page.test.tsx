@@ -3,7 +3,8 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import type { ResendVerificationInput, VerifyEmailInput } from '@technic/contracts';
 import { apiError, json, mockHttp, type HttpMock, type RouteHandler } from './http';
 import { renderWithSession, renderWithUser } from './render';
-import { authUser, loginResponse } from './factories/auth';
+import { authUser } from './factories/auth';
+import { noSession, unauthorized } from './session-routes';
 import {
   captchaConfig,
   captchaConfigUnreachable,
@@ -373,10 +374,9 @@ describe('изоляция стороннего скрипта на подтве
      * вместе с ней и проверки.
      */
     const user = authUser();
-    const bootstrap = heldResponse(() => json(loginResponse(user)));
+    const bootstrap = heldResponse(() => json(user));
     const http = mockHttp({
-      'POST /auth/refresh': bootstrap.handler,
-      'GET /auth/me': () => json(user),
+      'GET /auth/me': bootstrap.handler,
       'GET /auth/captcha': () => captchaConfig(CLIENT_KEY),
       'POST /auth/verify-email': ok,
       'POST /auth/verify-email/resend': () => json({ ok: true, message: RESENT }),
@@ -400,11 +400,10 @@ describe('изоляция стороннего скрипта на подтве
   });
 
   it('а не оказалось сессии — начинается обычный путь', async () => {
-    const bootstrap = heldResponse(() =>
-      apiError(401, { code: 'unauthorized', message: 'Сессия истекла' }),
-    );
+    const bootstrap = heldResponse(unauthorized);
     const http = mockHttp({
-      'POST /auth/refresh': bootstrap.handler,
+      'GET /auth/me': bootstrap.handler,
+      'POST /auth/session': noSession,
       'GET /auth/captcha': () => captchaConfig(CLIENT_KEY),
       'POST /auth/verify-email': ok,
       'POST /auth/verify-email/resend': () => json({ ok: true, message: RESENT }),

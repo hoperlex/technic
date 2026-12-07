@@ -3,9 +3,10 @@ import { screen, waitFor } from '@testing-library/react';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '@entities/session';
 
-import { apiError, json, mockHttp } from './http';
+import { json, mockHttp } from './http';
 import { renderWithSession } from './render';
 import { authUser, loginResponse } from './factories/auth';
+import { noSession, unauthorized } from './session-routes';
 import { list } from './factories/common';
 import { objectDto } from './factories/waste';
 import { objectsApi } from '@entities/object';
@@ -15,8 +16,8 @@ import { objectsApi } from '@entities/object';
  *
  * Отличие от обычного выхода принципиальное: при истечении портал обнуляет пользователя сам, и
  * сравнивать вход следующего было бы не с чем, если бы владельца кэша хранил только React.
- * Поэтому здесь проверяется именно та ветка, где выхода не было: refresh не прошёл, а данные
- * предыдущего остались бы в кэше до самого протухания.
+ * Поэтому здесь проверяется именно та ветка, где выхода не было: перепроверка сессии не нашла
+ * сессии, а данные предыдущего остались бы в кэше до самого протухания.
  */
 
 const FIRST = authUser({ id: 'user-a', email: 'a@example.test' });
@@ -48,7 +49,6 @@ function ObjectsProbe() {
 describe('истечение сессии и вход другой учётки', () => {
   it('после протухшего refresh данные предыдущего пользователя не достаются следующему', async () => {
     const http = mockHttp({
-      'POST /auth/refresh': () => json(loginResponse(FIRST)),
       'GET /auth/me': () => json(FIRST),
       'POST /auth/login': () => json(loginResponse(SECOND)),
       'GET /objects': () => json(list([objectDto({ id: 'obj-a', name: 'Объект первого' })])),
@@ -59,23 +59,24 @@ describe('истечение сессии и вход другой учётки'
     await waitFor(() => expect(screen.getByTestId('objects').textContent).toBe('Объект первого'));
 
     /*
-     * Сессия кончается посреди работы: сервер отвечает 401, а обновить токен уже нечем — refresh
-     * истёк или отозван. Портал уводит на вход сам, выхода как действия не было.
+     * The session ends in the middle of work: the server answers 401, and the re-check finds no
+     * session — the cookie expired or was revoked, and there is nothing to exchange. The portal
+     * sends the person to the login form itself; there was no sign-out as an action.
      */
     http.use({
-      'GET /objects': () =>
-        apiError(401, { code: 'unauthorized', message: 'Требуется авторизация' }),
-      'POST /auth/refresh': () =>
-        apiError(401, { code: 'unauthorized', message: 'Сессия истекла' }),
+      'GET /objects': unauthorized,
+      'GET /auth/me': unauthorized,
+      'POST /auth/session': noSession,
     });
     screen.getByText('обновить список').click();
 
     await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('unauthenticated'));
     expect(screen.getByTestId('objects').textContent).toBe('');
 
-    // За тот же компьютер садится другой человек и входит своей учёткой.
+    // Another person sits down at the same computer and signs in with their own account.
     http.use({
       'GET /objects': () => json(list([objectDto({ id: 'obj-b', name: 'Объект второго' })])),
+      'GET /auth/me': () => json(SECOND),
     });
     screen.getByText('войти вторым').click();
 

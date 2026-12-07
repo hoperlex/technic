@@ -1,206 +1,139 @@
 /**
- * HTTP-клиент портала: адрес, заголовки, разбор ошибки, скачивание.
+ * The portal's HTTP client: a request that knows what to do with a refusal of the session, and the
+ * three ways to read an answer — JSON, a blob and a file saved to disk.
  *
- * Состояния сессии здесь нет — токен и его обновление живут в `session`: транспорт только
- * спрашивает токен перед запросом и сверяет с сессией результат обновления, а решение «сессия
- * кончилась» принимает сама сессия.
- *
- * Адрес API наружу не отдаётся намеренно. Ссылка на защищённый маршрут, собранная в разметке, не
- * работает и работать не может: access-токен живёт в памяти вкладки, а переход по `href` браузер
- * делает сам и без заголовка `Authorization` — сервер отвечает 401 прямо в новой вкладке, вместо
- * файла. Скачивание идёт через `apiDownload`.
+ * The session itself is not here. The tab holds no credential (ADR 0261): the session is a cookie,
+ * the number and the account of it live in `session.ts`, the sequence that asks the server about
+ * it in `sessionCheck.ts`, and the single request with no judgement in `transport.ts`. This module
+ * only decides what a 401 and a 403 `csrf_failed` mean for the request that met them.
  */
+import { PORTAL_SESSION_ERROR_CODES } from './portalSession';
+import { checkSession } from './sessionCheck';
 import {
-  clientRequestHeaders,
-  isClientUpgradeResponse,
-  requireClientUpgrade,
-} from './clientContract';
+  currentGeneration,
+  currentUserId,
+  expireIfCurrent,
+  publishUser,
+  reloadForAccountSwitch,
+} from './session';
 import {
-  enterMaintenanceMode,
-  isMaintenanceModeActive,
-  isMaintenanceModeExempt,
-  isMaintenanceModeResponse,
-  maintenanceModeState,
-  readMaintenanceModeNotice,
-  MAINTENANCE_MODE_CODE,
-  MAINTENANCE_MODE_MESSAGE,
-  MAINTENANCE_MODE_STATUS,
-} from './maintenance';
-import { expireIfCurrent, getToken, refresh } from './session';
+  isApiError,
+  readMe,
+  send,
+  SERVER_UNREACHABLE_CODE,
+  SERVER_UNREACHABLE_MESSAGE,
+  type ApiError,
+  type RequestOptions,
+} from './transport';
 
-/** The tab could not reach the server; the session is intact and the action may be repeated. */
-export const SERVER_UNREACHABLE_CODE = 'server_unreachable';
-export const SERVER_UNREACHABLE_MESSAGE = 'Нет связи с сервером. Повторите через несколько секунд.';
-
-const BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '/api/v1';
-
-export interface ApiError {
-  code: string;
-  message: string;
-  fields?: Record<string, string>;
-  /**
-   * Разбор отказа машиной, а не человеком. Заведено ради рукопожатия выписки (Р21 плана
-   * `docs/route-trips-plan.md`): 409 `waybill_ack_required` несёт список предупреждений и свежий
-   * отпечаток, и без этого поля до окна подтверждения не доехало бы ни то, ни другое — сообщение
-   * читает человек, а отпечаток возвращается серверу нетронутым.
-   *
-   * Тип широкий намеренно: транспорт не знает ручек, а форму своего `details` описывает контракт
-   * каждой из них (`WaybillAckRequiredDetails`). Разбирает его вызывающий — там же, где знает, чего
-   * ждал.
-   */
-  details?: unknown;
-  requestId?: string;
-  status: number;
-}
-
-export function isApiError(e: unknown): e is ApiError {
-  return typeof e === 'object' && e !== null && 'code' in e && 'status' in e;
-}
-
-/** A failed response cannot prove that the server did not commit the write. */
-export function mayHaveCommittedWrite(error: unknown): boolean {
-  return !isApiError(error) || error.status >= 500;
-}
-
-export interface RequestOptions {
-  method?: string;
-  body?: unknown;
-  query?: Record<string, unknown>;
-  /** не пытаться обновлять токен при 401 (для auth-эндпоинтов) */
-  noRefresh?: boolean;
-  /**
-   * Дополнительные заголовки запроса. Заведены ради `Idempotency-Key` кабинета водителя (ADR 0103):
-   * ключ идемпотентности — свойство самой попытки отправки, а не её тела, и повторить его в теле
-   * значило бы дать серверу два ответа на вопрос «та же это отправка или новая». `Authorization` и
-   * `Content-Type` ставит транспорт и здесь их не ждёт — они перекрываются намеренно последними.
-   */
-  headers?: Record<string, string>;
-  /**
-   * Отмена и срок запроса (ADR 0148). Нужен там, где ответа ждут долго, — сегодня это печать
-   * путевого листа: вкладка обязана и перестать ждать сама, и прекратить работу сервера, когда
-   * человек закрыл окно. Без сигнала запрос продолжает жить после закрытия: браузер держит
-   * соединение, сервер дописывает бланк, которого никто не заберёт.
-   */
-  signal?: AbortSignal;
-}
-
-function buildUrl(path: string, query?: Record<string, unknown>): string {
-  const url = new URL(`${BASE}${path}`, window.location.origin);
-  if (query) {
-    for (const [k, v] of Object.entries(query)) {
-      if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
-    }
-  }
-  return url.toString();
-}
-
-async function doFetch(url: string, options: RequestOptions): Promise<Response> {
-  // Свои заголовки идут первыми: тип тела и токен транспорт ставит сам, и подменять их вызывающему
-  // нечем — иначе один экран смог бы отправить запрос от чужого имени или в чужой кодировке.
-  // Версия клиента — там же и по той же причине: её объявляет сборка, а не экран.
-  const headers: Record<string, string> = { ...options.headers, ...clientRequestHeaders() };
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-  const token = getToken();
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  return fetch(url, {
-    method: options.method ?? 'GET',
-    credentials: 'include',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    signal: options.signal,
-  });
-}
+export {
+  isApiError,
+  mayHaveCommittedWrite,
+  SERVER_UNREACHABLE_CODE,
+  SERVER_UNREACHABLE_MESSAGE,
+  type ApiError,
+  type RequestOptions,
+} from './transport';
 
 /**
- * Портал закрыт на технические работы — запрос НЕ ОТПРАВЛЯЕТСЯ ВОВСЕ, отказ собирается на месте.
+ * A 401 on an ordinary request: before the session is declared over, the browser's current cookies
+ * are asked once, with the same sequence a tab bootstraps with (ADR 0261, decision 9).
  *
- * Замыкание здесь не оптимизация. Заглушка размонтирует портал, но вкладок у окна много, и каждая
- * до последнего запроса продолжала бы фоновые обновления списков: сервер в окне либо отвечает 503
- * на каждый такой запрос, либо остановлен `--cutover` и не отвечает вовсе — в обоих случаях это
- * работа впустую по закрытому API. Отказ при этом той же формы, что пришёл бы от гейта: вызывающий
- * про режим не знает и знать не должен, а разговор с человеком ведёт заглушка поверх всего.
- *
- * Единственное, что сквозь закрытый портал ходит, — выход; причина у исключения одна и названа в
- * `isMaintenanceModeExempt`.
+ * If it ends in a 200 for the same account while the session number is unchanged, the request left
+ * with a cookie that another tab has replaced since (a password changed in another tab, an
+ * exchange): it is repeated once. A 401 is decided before the handler runs, so the repeat never
+ * writes twice. Only a refusal from the sequence itself ends the session.
  */
-function refuseWhileClosed(path: string, method: string): void {
-  if (!isMaintenanceModeActive()) return;
-  if (isMaintenanceModeExempt(method, path)) return;
-  const { reason, until } = maintenanceModeState();
-  throw {
-    code: MAINTENANCE_MODE_CODE,
-    message: MAINTENANCE_MODE_MESSAGE,
-    details: { reason, until },
-    status: MAINTENANCE_MODE_STATUS,
-  } as ApiError;
-}
-
-/** Запрос с обновлением токена и разбором ошибки; тело читают уже вызывающие. */
-async function request(path: string, options: RequestOptions): Promise<Response> {
-  refuseWhileClosed(path, options.method ?? 'GET');
-  const url = buildUrl(path, options.query);
-  let res = await doFetch(url, options);
-
-  if (res.status === 401 && !options.noRefresh) {
-    /*
-     * Номер сессии снимается ДО обновления: за время запроса человек может выйти и войти заново,
-     * и тогда «обновить не удалось» относится к прошлой сессии, а не к текущей. Без этой сверки
-     * ответ старого refresh выкидывал бы уже нового пользователя.
-     */
-    const outcome = await refresh();
-    if (outcome.status === 'refreshed') res = await doFetch(url, options);
-    // Сессии больше нет — уводим на вход. Без этого страница остаётся на экране как вошедшая, а
-    // каждое действие отвечает «Требуется авторизация»: сообщение верное, но читается как поломка
-    // печати или выгрузки, а не как конец сессии.
-    else if (outcome.status === 'expired') expireIfCurrent(outcome.generation);
-    /*
-     * The server could not say whether the session is alive (a failover, a dropped connection).
-     * The person stays on the screen with the form they were filling, and only this action fails:
-     * the next request after recovery gets its 401 again and refreshes by itself. The 401 at hand
-     * would read "Требуется авторизация", which is not what happened.
-     */
-    else if (outcome.status === 'unavailable') {
+async function retryAfterUnauthorized(
+  path: string,
+  options: RequestOptions,
+  refusal: ApiError,
+  startedAt: number,
+  expectedUser: string,
+): Promise<Response> {
+  const check = await checkSession();
+  switch (check.status) {
+    case 'user':
+      if (check.id === expectedUser && currentGeneration() === startedAt) {
+        // The account came with the answer: rights may have changed while the cookie was replaced.
+        publishUser(check.user, startedAt);
+        return send(path, options);
+      }
+      // Somebody else is signed in in this browser: this tab's session is over.
+      expireIfCurrent(startedAt);
+      throw refusal;
+    case 'signedOut':
+      // Without this the page stays on screen as signed in, and every action answers «Требуется
+      // авторизация»: the message is right, but it reads as a broken print or export, not as the
+      // end of the session.
+      expireIfCurrent(startedAt);
+      throw refusal;
+    case 'unavailable':
+    case 'maintenance':
+      /*
+       * The server could not say whether the session is alive (a failover, a dropped connection,
+       * a maintenance window). The person stays on the screen with the form they were filling, and
+       * only this action fails: the next request after recovery gets its 401 again and checks by
+       * itself. The 401 at hand would read «Требуется авторизация», which is not what happened.
+       */
       throw {
         code: SERVER_UNREACHABLE_CODE,
         message: SERVER_UNREACHABLE_MESSAGE,
         status: 503,
       } as ApiError;
-    }
+    default:
+      // `serverOlder` (the page is reloading), `stale` (another session took over, and its state is
+      // not ours to end) and `failed` (no verdict): the refusal stands, the session is left alone.
+      throw refusal;
   }
+}
 
-  if (!res.ok) {
-    let body: Partial<ApiError> = {};
-    try {
-      body = (await res.json()) as Partial<ApiError>;
-    } catch {
-      body = { code: 'error', message: res.statusText };
+/**
+ * 403 `csrf_failed`: the CSRF cookie is lost or stale. The recovery is `/auth/me` alone, which
+ * re-issues it — not the whole sequence: the session is live, so there is no exchange and nothing
+ * to rotate. The request is repeated once, and only for the same account with the session number
+ * unchanged. The refusal is decided before the handler runs, so nothing was written; a second
+ * refusal is an error. (`origin_mismatch` is never retried: it is a drifted server configuration,
+ * and repeating changes nothing.)
+ */
+async function retryAfterCsrfRefusal(
+  path: string,
+  options: RequestOptions,
+  refusal: ApiError,
+  startedAt: number,
+  expectedUser: string,
+): Promise<Response> {
+  const me = await readMe();
+  if (me.kind === 'user' && currentGeneration() === startedAt) {
+    if (me.id === expectedUser) {
+      publishUser(me.user, startedAt);
+      return send(path, options);
     }
-    /*
-     * Гейт версии клиента (ADR 0146, решение 7): сборка вкладки ниже пола сервера, и дальше она
-     * работать не будет — ни этот запрос, ни следующие. Отказ при этом бросается дальше как
-     * обычная ошибка: вызывающий про гейт не знает и знать не должен, а разговор с человеком
-     * ведёт экран поверх всего (`components/AppUpdateBanner.tsx`).
-     */
-    if (isClientUpgradeResponse(res.status, body.code)) requireClientUpgrade();
-    /*
-     * Гейт режима технических работ (план `docs/maintenance-mode-plan.md`, §4.5): портал закрыт
-     * целиком. Флаг ставится немедленно, не дожидаясь очередного опроса файла статуса, — ради
-     * этого 503 и заведён вторым каналом. Снять его отказ не может: конец работ подтверждает
-     * только файл, переживающий остановку api.
-     */
-    if (isMaintenanceModeResponse(res.status, body.code)) {
-      enterMaintenanceMode(readMaintenanceModeNotice(body.details));
-    }
-    throw {
-      code: body.code ?? 'error',
-      message: body.message ?? 'Ошибка запроса',
-      fields: body.fields,
-      details: body.details,
-      requestId: body.requestId,
-      status: res.status,
-    } as ApiError;
+    // Another account signed in in this browser.
+    reloadForAccountSwitch();
   }
-  return res;
+  throw refusal;
+}
+
+/** A request with the session's recoveries and the reading of its refusal; callers read the body. */
+async function request(path: string, options: RequestOptions): Promise<Response> {
+  // Taken BEFORE the request: during it the person may sign out and somebody else may sign in, and
+  // then «the session could not be confirmed» belongs to the previous one, not to the current.
+  const startedAt = currentGeneration();
+  const expectedUser = currentUserId();
+  try {
+    return await send(path, options);
+  } catch (error) {
+    // A tab with no account has no session to confirm or to end: the refusal is the answer.
+    if (!isApiError(error) || expectedUser === null) throw error;
+    if (error.status === 401 && !options.noRecheck) {
+      return retryAfterUnauthorized(path, options, error, startedAt, expectedUser);
+    }
+    if (error.status === 403 && error.code === PORTAL_SESSION_ERROR_CODES.csrfFailed) {
+      return retryAfterCsrfRefusal(path, options, error, startedAt, expectedUser);
+    }
+    throw error;
+  }
 }
 
 export async function apiFetch<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -210,26 +143,26 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
 }
 
 /**
- * Ответ файлом, а не JSON. Нужен печати путевого листа (ADR 0041): бланк приходит PDF-ом, и
- * показать его фрейму надо из памяти вкладки (`blob:`), а не по адресу API. Адрес API в разработке
- * лежит на другом порту, и фрейм с чужого источника печатать нельзя — своя же копия печатается
- * везде одинаково и на диск при этом не ложится.
+ * The answer as a file, not JSON. The waybill print needs it (ADR 0041): the form arrives as a PDF
+ * and has to be shown to the frame from the tab's memory (`blob:`), not by the address of the API.
+ * In development the API sits on another port, and a frame of a foreign origin cannot be printed —
+ * a copy of our own prints the same everywhere and never lands on disk.
  */
 export async function apiFetchBlob(path: string, options: RequestOptions = {}): Promise<Blob> {
   const res = await request(path, options);
   return res.blob();
 }
 
-/** Имя файла из `Content-Disposition`: серверу виднее, как называется документ. */
+/** The file name from `Content-Disposition`: the server knows best what the document is called. */
 function filenameFromDisposition(header: string | null): string | null {
   if (!header) return null;
-  // `filename*=UTF-8''...` — им сервер и отдаёт кириллицу; простой `filename=` разбирается следом.
+  // `filename*=UTF-8''...` is how the server sends Cyrillic; a plain `filename=` is parsed next.
   const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header);
   if (encoded?.[1]) {
     try {
       return decodeURIComponent(encoded[1]);
     } catch {
-      /* битую кодировку игнорируем — ниже есть запасное имя */
+      /* a broken encoding is ignored — there is a fallback name below */
     }
   }
   const plain = /filename="?([^";]+)"?/i.exec(header);
@@ -237,14 +170,15 @@ function filenameFromDisposition(header: string | null): string | null {
 }
 
 /**
- * Скачивание защищённого файла. Не ссылкой: переход по `href` уходит без заголовка
- * `Authorization` (access-токен живёт в памяти вкладки, а не в cookie), и вместо файла браузер
- * показывает 401 «Требуется авторизация» в новой вкладке. Поэтому файл забирается обычным
- * запросом API — с токеном и с обновлением сессии, как всё остальное, — и уже из памяти
- * отдаётся на диск.
+ * Download a protected file. The cookie carries the session, so a link would be authenticated too;
+ * the file still goes through a request of the API, and not through an `href`, for the error
+ * handling: a refusal, the maintenance screen, the version gate and the session check are
+ * conversations the portal holds itself, while a navigation would show the raw JSON of a refusal in
+ * a new tab instead of a file. The bytes are then handed to the disk from the tab's memory.
  *
- * Вложения заявок так не качаются: там сервер отдаёт presigned-ссылку на S3, которая
- * авторизуется сама и живёт минуты. Здесь отдавать нечего — бланк собирается на лету.
+ * Request attachments are not downloaded this way: the server gives a presigned S3 link that
+ * authorizes itself and lives for minutes. Here there is nothing to give away — the form is built on
+ * the fly.
  */
 export async function apiDownload(
   path: string,
@@ -262,7 +196,7 @@ export async function apiDownload(
     a.click();
     a.remove();
   } finally {
-    // Отпускаем копию не сразу: Safari успевает начать сохранение только после возврата в цикл.
+    // Released not at once: Safari starts saving only after control returns to the loop.
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
 }

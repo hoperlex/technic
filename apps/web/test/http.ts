@@ -41,6 +41,8 @@ export interface RouteContext {
   query: URLSearchParams;
   /** Разобранное тело запроса; `undefined` у GET и DELETE. */
   body: unknown;
+  /** Request headers: where the CSRF echo, the background mark and the client version are checked. */
+  headers: Headers;
 }
 
 export type RouteHandler = (ctx: RouteContext) => MockResponse | Promise<MockResponse>;
@@ -53,6 +55,8 @@ export interface RecordedCall {
   path: string;
   query: URLSearchParams;
   body: unknown;
+  /** Request headers as sent: `headers.get('X-CSRF-Token')`. */
+  headers: Headers;
 }
 
 export interface HttpMock {
@@ -159,24 +163,25 @@ export function mockHttp(routes: RouteMap): HttpMock {
     const url = new URL(rawUrl, window.location.origin);
     const method = (init?.method ?? 'GET').toUpperCase();
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+    const headers = new Headers(init?.headers);
 
     // Загрузка файла идёт мимо API: presigned-ссылка ведёт прямо в хранилище, и запрос к нему
     // проверять нечего — важно лишь, что он не падает.
     if (!url.pathname.startsWith(API_PREFIX)) {
-      calls.push({ method, path: url.pathname, query: url.searchParams, body });
+      calls.push({ method, path: url.pathname, query: url.searchParams, body, headers });
       return new Response(null, { status: 200 });
     }
 
     const path = url.pathname.slice(API_PREFIX.length);
     const actual = path.split('/').filter(Boolean);
-    calls.push({ method, path, query: url.searchParams, body });
+    calls.push({ method, path, query: url.searchParams, body, headers });
 
     for (const [key, route] of table) {
       const parsed = parseRouteKey(key);
       if (parsed.method !== method) continue;
       const params = matchPath(parsed.segments, actual);
       if (!params) continue;
-      const result = await route({ params, query: url.searchParams, body });
+      const result = await route({ params, query: url.searchParams, body, headers });
       const payload = result.body === undefined ? null : JSON.stringify(result.body);
       return new Response(result.status === 204 ? null : payload, {
         status: result.status,

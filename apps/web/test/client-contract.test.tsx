@@ -7,8 +7,8 @@ import {
   CLIENT_CONTRACT_HEADER,
   __resetClientContractForTests,
   apiFetch,
+  checkSession,
   isClientUpgradeRequired,
-  refresh,
 } from '@shared/api';
 import { renderWithUser } from './render';
 import { AppUpdateBanner } from '@widgets/app-update-banner';
@@ -18,10 +18,10 @@ import { AppUpdateBanner } from '@widgets/app-update-banner';
  * `docs/office-equipment-consumables-and-purchase-plan.md`, Р8).
  *
  * Две проверки, и обе про то, чего нельзя увидеть глазами. Первая — что заголовки уходят из **обеих**
- * дверей: через `http.ts` идут не все запросы, обновление сессии зовёт `fetch` напрямую, и
- * заголовок, поставленный в одной обёртке, до второй не доезжает. Вторая — что отказ `426` поднимает
- * ТРЕБОВАНИЕ обновиться, а не предложение: у нынешнего баннера есть «Позже», и вкладка с ним живёт
- * сколько угодно.
+ * дверей: и из обычного запроса, и из проверки сессии (раньше обновление сессии звало `fetch`
+ * напрямую, и заголовок, поставленный в одной обёртке, до второй не доезжал). Вторая — что отказ
+ * `426` поднимает ТРЕБОВАНИЕ обновиться, а не предложение: у нынешнего баннера есть «Позже», и
+ * вкладка с ним живёт сколько угодно.
  */
 
 /*
@@ -60,7 +60,7 @@ afterEach(() => {
 });
 
 describe('заголовки версии клиента', () => {
-  it('уходят из транспорта — из него идёт всё, кроме обновления сессии', async () => {
+  it('уходят из обычного запроса', async () => {
     const sent = stubFetch({ status: 200, body: { ok: true } });
 
     await apiFetch('/service-requests');
@@ -73,15 +73,15 @@ describe('заголовки версии клиента', () => {
     expect(sent[0]!.headers[CLIENT_BUILD_HEADER]).toBeTruthy();
   });
 
-  it('уходят и из обновления сессии — оно зовёт fetch мимо транспорта', async () => {
-    // Ради этого случая заголовки и вынесены в общий модуль: `session.ts` не пользуется `http.ts`,
-    // потому что решение «сессия кончилась» принимает сам, а не транспорт.
-    const sent = stubFetch({ status: 200, body: { accessToken: 'token' } });
+  it('уходят и из проверки сессии', async () => {
+    // Ради этого случая заголовки и вынесены в общий модуль: проверку сессии делает не `apiFetch`,
+    // решение «сессия кончилась» принимает она сама — но запросы у неё те же, транспортные.
+    const sent = stubFetch({ status: 200, body: { id: 'user-1' } });
 
-    await refresh();
+    await checkSession();
 
     expect(sent).toHaveLength(1);
-    expect(sent[0]!.url).toContain('/api/v1/auth/refresh');
+    expect(sent[0]!.url).toContain('/api/v1/auth/me');
     expect(sent[0]!.headers[CLIENT_CONTRACT_HEADER]).toBe(String(CLIENT_CONTRACT));
     expect(sent[0]!.headers[CLIENT_BUILD_HEADER]).toBeTruthy();
   });

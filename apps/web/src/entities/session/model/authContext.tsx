@@ -14,13 +14,11 @@ import { canUse as scopedCanUse, type AuthUser, type Permission } from '@technic
 import { accessFingerprint } from './accessFingerprint';
 import { authApi } from '../api/authApi';
 import {
+  checkSession,
   clear as clearSession,
-  isApiError,
-  isServerUnreachableStatus,
-  MAINTENANCE_MODE_CODE,
   onExpired,
   onRefreshedUser,
-  refresh,
+  rememberUser,
 } from '@shared/api';
 
 type Status = 'loading' | 'authenticated' | 'unauthenticated';
@@ -87,7 +85,7 @@ export function permissionChecks(user: AuthUser | null): Pick<AuthContextValue, 
  */
 export const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
-/** Один bootstrap на вкладку: React StrictMode иначе дважды ротирует refresh → reuse detection → разлогин. */
+/** One bootstrap per tab: React StrictMode would otherwise run the exchange twice in parallel (ADR 0261, decision 6). */
 let bootstrapPromise: Promise<AuthUser | null> | null = null;
 
 /**
@@ -155,24 +153,18 @@ export function useAuthReconnecting(): boolean {
 const UNREACHABLE = Symbol('unreachable');
 
 /**
- * A failed `/auth/me` that waiting can cure: no answer at all (`fetch` rejects with a TypeError),
- * or 502/503/504. The maintenance gate's 503 is excluded: the window has its own screen and its
- * own reset of the bootstrap (`resetAuthBootstrap`).
+ * One look at the session: `/auth/me`, on a 401 one exchange, then `/auth/me` again (the sequence
+ * lives in `@shared/api`, because a 401 in the middle of work runs the same one).
+ *
+ * Only a server that cannot answer is waited out. The maintenance gate's 503 is not: the window has
+ * its own screen and its own reset of the bootstrap (`resetAuthBootstrap`), and a retry loop under
+ * it would never end — the same holds for the single sign-on's 503 `sso_unavailable` of stage 3.
+ * Every other outcome (signed out, no verdict, a page already reloading) shows the login form.
  */
-function isUnreachableError(e: unknown): boolean {
-  if (e instanceof TypeError) return true;
-  return isApiError(e) && isServerUnreachableStatus(e.status) && e.code !== MAINTENANCE_MODE_CODE;
-}
-
 async function bootstrapOnce(): Promise<AuthUser | null | typeof UNREACHABLE> {
-  const outcome = await refresh();
-  if (outcome.status === 'unavailable') return UNREACHABLE;
-  if (outcome.status !== 'refreshed') return null;
-  try {
-    return await authApi.me();
-  } catch (e) {
-    return isUnreachableError(e) ? UNREACHABLE : null;
-  }
+  const check = await checkSession();
+  if (check.status === 'user') return check.user as AuthUser;
+  return check.status === 'unavailable' ? UNREACHABLE : null;
 }
 
 /**
@@ -224,12 +216,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
 
   /*
-   * The account as of the last `setUser` call, readable synchronously by the refresh subscription.
+   * The account as of the last `setUser` call, readable synchronously by the subscription to the
+   * re-read account.
    *
    * The subscription used to close over `user` and re-subscribe on every change of it. A closure
    * sees the account of the render that created it, and the effect that replaces it runs only
    * after the next render commits; React may yield between the commit and its passive effects, and
-   * on a loaded machine it does. A 401 refresh completing inside that gap met the subscription made
+   * on a loaded machine it does. A re-read completing inside that gap met the subscription made
    * while the tab was still signed out, saw no session and dropped the account it carried — the
    * menu kept the old access until a reload, and nothing retried. The ref is written in the same
    * step that hands the account to React, so no such gap exists: every path that changes the
@@ -238,6 +231,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const userRef = useRef<AuthUser | null>(null);
   const setUser = useCallback((next: AuthUser | null) => {
     userRef.current = next;
+    // The transport judges the answers of `/auth/me` against this account, so it is told in the
+    // same step that hands the account to React: no path changes the account without it.
+    rememberUser(next?.id ?? null);
     setUserState(next);
   }, []);
 
@@ -291,14 +287,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [adoptSession, setUser]);
 
   /*
-   * Сессия кончилась посреди работы (refresh истёк, отозван или учётку выключили) — уводим на
-   * вход. Без этого страница остаётся на экране как вошедшая, а каждое действие отвечает
-   * «Требуется авторизация»: сообщение верное, но выглядит поломкой печати или выгрузки, а не
-   * концом сессии. Bootstrap сюда не попадает — он зовёт `refresh` (`shared/api/session.ts`) сам.
+   * The session ended in the middle of work (the cookie expired, was revoked or the account was
+   * switched off) — send the person to the login form. Without this the page stays on screen as
+   * signed in, and every action answers «Требуется авторизация»: the message is right, but it reads
+   * as a broken print or export, not as the end of the session. The bootstrap does not come here:
+   * `checkSession` (`@shared/api`) reports a signed-out tab to it itself.
    */
   useEffect(() => {
-    // Сессия объявляет о своём конце сама — сверив, что кончилась именно та, к которой относился
-    // запрос. Здесь остаётся React-часть: забыть пользователя, вычистить кэш и увести на вход.
+    // The session announces its own end, after checking that the one that ended is the one the
+    // request belonged to. What is left here is the React part: forget the user, drop the cache and
+    // go to the login form.
     return onExpired(() => {
       bootstrapPromise = Promise.resolve(null);
       clearSession();
@@ -309,37 +307,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [adoptSession, setUser]);
 
   /*
-   * A token refresh brought the account — apply it whole. The server computes permissions, and a
-   * refresh (after `authVersion + 1`) is exactly when the set changes mid-work: without this the
-   * server already authorizes the new way while the menu and buttons stay as they were until a
-   * reload. The person then either sees a section they are no longer let into or does not see the
-   * one just opened to them, and both read as a broken portal rather than changed access.
+   * The transport re-read the account in the middle of work — apply it whole. The server computes
+   * permissions, and a re-read is exactly when the set changes under an open tab: after a 401
+   * that turned out to be a replaced cookie, after a lost CSRF cookie, or on `X-Auth-Changed`
+   * (`authVersion + 1`). Without this the server already authorizes the new way while the menu and
+   * buttons stay as they were until a reload. The person then either sees a section they are no
+   * longer let into or does not see the one just opened to them, and both read as a broken portal
+   * rather than changed access.
    */
   useEffect(() => {
     return onRefreshedUser((raw) => {
       /*
-       * Only a session already handed to the screen. A refresh extends a session, it does not start
-       * one: login and bootstrap start it, and both set the account together with the status. An
-       * account substituted during bootstrap would disagree with it — a `/auth/me` failing right
-       * after would declare the tab signed out with an account still in hand. Bootstrap brings its
-       * permissions anyway: the server computes them for `/auth/me` the same way.
+       * Only a session already handed to the screen. A re-read refreshes a session, it does not
+       * start one: login and bootstrap start it, and both set the account together with the
+       * status. An account substituted during bootstrap would disagree with it — a `/auth/me`
+       * failing right after would declare the tab signed out with an account still in hand.
+       * Bootstrap brings its permissions anyway: the server computes them for `/auth/me` the same
+       * way.
        *
        * Read from the ref, not from `user`: see `userRef` for the gap a closure leaves.
        */
       if (!userRef.current) return;
       // The transport passes the body untouched: `shared` does not know the portal's rules, so the
-      // shape is named by whoever knows it. `POST /auth/refresh` returns exactly an `AuthUser`.
+      // shape is named by whoever knows it. `GET /auth/me` returns exactly an `AuthUser`.
       const next = raw as AuthUser;
       // The tab's bootstrap remembers its answer; without this line a remount of the provider
-      // would bring back the permissions that were in force before the refresh.
+      // would bring back the permissions that were in force before the re-read.
       bootstrapPromise = Promise.resolve(next);
       /*
-       * "Someone else signed in" never arrives through a refresh — an answer that came back to a
-       * different user does not reach subscribers at all (the session checks the generation). A
-       * CHANGE OF ACCESS for the same account does arrive exactly here: a token refresh is the
-       * moment a newly granted set reaches the tab mid-work (`authVersion + 1`). So the cache is
-       * dropped by the same rule as on an account switch — otherwise the new access would show old
-       * answers built for the previous audience (ADR 0160, R15).
+       * "Someone else signed in" never arrives through here — the transport sends such an answer to
+       * a reload or to the end of the session, and an answer that came back to another session is
+       * dropped by the generation check. A CHANGE OF ACCESS for the same account does arrive
+       * exactly here, so the cache is dropped by the same rule as on an account switch — otherwise
+       * the new access would show old answers built for the previous audience (ADR 0160, R15).
        */
       adoptSession(next);
       setUser(next);

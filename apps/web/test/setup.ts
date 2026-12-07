@@ -6,7 +6,11 @@ import { restoreContentHeights } from './clamp';
 import { restoreHttpMock } from './http';
 import { resetCaptcha } from './captcha';
 import { __resetAuthForTests } from '@entities/session';
-import { __resetSessionForTests } from '../src/shared/api';
+import {
+  __resetSessionCheckForTests,
+  __resetSessionForTests,
+  __resetTransportForTests,
+} from '../src/shared/api';
 
 /*
  * Предел ОЖИДАНИЙ testing-library — `waitFor`, `findBy*`, `findAllBy*`.
@@ -86,12 +90,16 @@ afterEach(() => {
   cleanup();
   resetViewport();
   /*
-   * Состояние сессии живёт в модулях (токен, висящее обновление, чья сессия в кэше) и переживает
+   * Состояние сессии живёт в модулях (номер сессии, учётка, висящая проверка, чья сессия в кэше) и переживает
    * размонтирование дерева. Не сбросив его, второй тест файла начинал бы с чужой сессии — и
    * падал бы он, а не тот, кто её оставил.
    */
   __resetAuthForTests();
   __resetSessionForTests();
+  // A re-read scheduled by `X-Auth-Changed` and a session check still running would fire into the
+  // next test's network mock.
+  __resetTransportForTests();
+  __resetSessionCheckForTests();
   /*
    * Капча тоже живёт вне дерева: ключ на вкладку и промис скрипта лежат в модулях, объект службы
    * Яндекса и тег `captcha.js` — в документе, подменённая навигация — в `window`. Не сняв это,

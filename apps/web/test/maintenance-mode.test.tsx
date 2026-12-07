@@ -8,7 +8,7 @@ import {
   enterMaintenanceMode,
   isMaintenanceModeActive,
   maintenanceModeState,
-  refresh,
+  checkSession,
 } from '@shared/api';
 import { MaintenanceBoundary } from '@app/MaintenanceBoundary';
 import { AuthProvider, useAuth } from '@entities/session';
@@ -46,6 +46,17 @@ const REFUSAL: ApiAnswer = {
     message: 'Портал закрыт на технические работы',
     details: { reason: 'Перевод схемы', until: '2026-09-04T03:00:00.000Z' },
   },
+};
+
+/** A tab with no session: `/auth/me` refuses, and the exchange has nothing to swap. */
+const signedOut = (path: string): ApiAnswer => {
+  if (path === '/auth/me') {
+    return { status: 401, body: { code: 'unauthorized', message: 'Требуется авторизация' } };
+  }
+  if (path === '/auth/session') {
+    return { status: 401, body: { code: 'no_session', message: 'Сессии нет' } };
+  }
+  return { status: 200, body: {} };
 };
 
 /** Тот же файл статуса, каким его пишет команда оператора. */
@@ -183,21 +194,21 @@ describe('транспорт в режиме технических работ',
     expect(wentTo('POST', '/api/v1/auth/logout')).toBe(1);
   });
 
-  it('обновления сессии замыкание не касается вовсе', async () => {
+  it('проверка сессии в закрытом портале читается как закрытие, а не как конец сессии', async () => {
     enterMaintenanceMode({ reason: null, until: null });
-    api = () => ({ status: 200, body: { accessToken: 'token' } });
 
-    await refresh();
+    const check = await checkSession();
 
-    // У refresh собственный `fetch` мимо транспорта, и это существенно: отказ он прочитал бы как
-    // конец сессии и выбросил бы человека на форму входа — ровно то, чего режим избегает.
-    expect(wentTo('POST', '/api/v1/auth/refresh')).toBe(1);
+    // Прочти проверка отказ замыкания как «сессии нет» — вкладка выбросила бы человека на форму
+    // входа, то есть сделала бы ровно то, чего режим избегает. И в сеть она не идёт: портал закрыт.
+    expect(check).toEqual({ status: 'maintenance' });
+    expect(sent).toHaveLength(0);
   });
 });
 
 describe('граница режима технических работ', () => {
   it('заглушка появляется по отказу 503, и портал под ней не смонтирован', async () => {
-    api = (path) => (path === '/auth/refresh' ? { status: 401 } : { status: 200, body: {} });
+    api = signedOut;
     renderPortal();
     await settle();
     expect(stub()).toBeNull();
@@ -273,7 +284,6 @@ describe('граница режима технических работ', () => 
   it('после снятия режима кэш чистится ровно раз, а bootstrap спрашивает сервер заново', async () => {
     const me = authUser();
     const open = (path: string): ApiAnswer => {
-      if (path === '/auth/refresh') return { status: 200, body: { accessToken: 'token' } };
       if (path === '/auth/me') return { status: 200, body: me };
       return { status: 200, body: { ok: true } };
     };

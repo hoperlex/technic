@@ -1,40 +1,22 @@
 /**
- * Сессия вкладки: access-токен и его обновление.
+ * The tab's session: whose it is, which one it is, and who is told when it ends.
  *
- * Токен живёт только в памяти — не в cookie и не в хранилище: переход по ссылке уходит без
- * заголовка `Authorization`, и ссылка на защищённый маршрут всё равно не работала бы, а токен в
- * хранилище пережил бы вкладку.
+ * The tab holds no credential. The session is an httpOnly cookie that script cannot read (ADR
+ * 0261), so what lives here is only what the transport needs to judge an answer: the number of the
+ * session and the id of the account it belongs to.
  *
- * Всё остальное здесь — про одну проблему: обновление токена нельзя отменить. Запрос refresh уже
- * ушёл, и его ответ может вернуться, когда сессии, ради которой он делался, больше нет — человек
- * успел выйти, а за компьютер сел другой. Такой ответ не должен ни положить токен, ни объявить
- * сессию законченной: в первом случае следующий запрос уйдёт с чужим токеном, во втором — выкинет
- * уже нового пользователя. Поэтому у сессии есть номер, и каждый результат сверяется с ним.
+ * Everything else here answers one problem: a request cannot be cancelled. An answer can come back
+ * when the session it was made for no longer exists — the person has signed out and somebody else
+ * has signed in. Such an answer must neither be applied nor declare the session over: in the second
+ * case it would throw out the new user. So a session has a number, and every outcome that could
+ * change the tab's state is compared with it first.
  */
-
-import { clientRequestHeaders } from './clientContract';
-
-const BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '/api/v1';
-
-/** How a token refresh ended. */
-export type RefreshOutcome =
-  | { status: 'refreshed' }
-  /** The session ended; `generation` is the one in which that came out. */
-  | { status: 'expired'; generation: number }
-  /**
-   * The server gave no verdict: the proxy or the API answered 502/503/504, or nothing answered at
-   * all. The session stays as it was, because the refresh cookie is still valid: the API keeps it
-   * on such failures (ADR 0233), and ending the session here logged people out on every page reload
-   * during a failover.
-   */
-  | { status: 'unavailable' }
-  /** The answer came to another session: it may be neither applied nor announced. */
-  | { status: 'stale' };
+import { PORTAL_CSRF_COOKIE_NAMES } from './portalSession';
 
 /**
- * Statuses of a server that is there but cannot answer now: nginx without a live API (502), the
- * API without a database (503 `db_unavailable`), nginx giving up on the API (504). A 500 is not one
- * of them: that is a bug, and repeating would not cure it.
+ * Statuses of a server that is there but cannot answer now: nginx without a live API (502), the API
+ * without a database (503 `db_unavailable`), nginx giving up on the API (504). A 500 is not one of
+ * them: that is a bug, and repeating would not cure it.
  */
 const UNREACHABLE_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
 
@@ -42,81 +24,67 @@ export function isServerUnreachableStatus(status: number): boolean {
   return UNREACHABLE_STATUSES.has(status);
 }
 
-/**
- * Ответ обновления токена. Учётка приходит в нём вместе с токеном (ADR 0106, этап 2): сервер
- * пересчитывает эффективные права на каждом обновлении, и после `authVersion + 1` они уже другие.
- *
- * Тип пользователя — `unknown`, и это не небрежность: `shared` не знает правил портала (в нём нет
- * `@technic/contracts`), а транспорту разбирать учётку и не нужно — он передаёт тело нетронутым
- * тому, кто знает его форму. Так же устроен и `apiFetch<T>`: тип называет вызывающий.
- *
- * `expiresIn` описан ради полноты контракта ручки и не читается: вкладка не обновляет токен по
- * расписанию, а идёт за ним на первом же 401 — иначе понадобился бы таймер, живущий дольше
- * запроса, который его завёл.
- */
-interface RefreshResponse {
-  accessToken: string;
-  expiresIn?: number;
-  user?: unknown;
-}
-
-let accessToken: string | null = null;
 let generation = 0;
-let refreshing: Promise<RefreshOutcome> | null = null;
+/**
+ * The account the tab was told it is. The transport compares it with what `/auth/me` answers after
+ * a refusal: the same account means the session was only replaced under the tab (another tab
+ * changed the password, an exchange ran), another account means somebody else signed in meanwhile.
+ */
+let accountId: string | null = null;
 let expiredHandlers: (() => void)[] = [];
-let refreshedUserHandlers: ((user: unknown) => void)[] = [];
+let userHandlers: ((user: unknown) => void)[] = [];
 
-export function getToken(): string | null {
-  return accessToken;
-}
-
-/** Номер текущей сессии; спрашивается перед запросом, чтобы потом сверить с ним ответ. */
+/** The number of the current session; asked before a request so that its answer can be compared. */
 export function currentGeneration(): number {
   return generation;
 }
 
+/** The account the tab holds, `null` while signed out or not yet bootstrapped. */
+export function currentUserId(): string | null {
+  return accountId;
+}
+
 /**
- * Вход: началась новая сессия. Отдельно от продления намеренно — продление не меняет номер, а
- * вход меняет: иначе висящее обновление прежнего пользователя считалось бы своим.
+ * Sign-in: a new session begins. Kept apart from `rememberUser` on purpose, because only a sign-in
+ * changes the number: otherwise a re-check still running for the previous person would count as
+ * the new one's.
  */
-export function startSession(token: string): void {
+export function startSession(userId: string): void {
   generation += 1;
-  refreshing = null;
-  accessToken = token;
+  accountId = userId;
 }
 
 /**
- * Продлить текущую сессию новым токеном — например, после смены пароля: пользователь тот же,
- * сессия та же, номер не меняется. Отдельно от `startSession`, чтобы «продлили свою» и «вошёл
- * другой» нельзя было перепутать одним вызовом.
+ * The account the tab shows has changed without a new session (the bootstrap found one, the account
+ * was re-read). `AuthProvider` calls it from the single place that hands the account to React, so
+ * the transport never judges an answer against an account the screen no longer shows.
  */
-export function renewToken(token: string): void {
-  accessToken = token;
+export function rememberUser(userId: string | null): void {
+  accountId = userId;
 }
 
 /**
- * Обрыв сессии: токен забыт, висящее обновление обесценено. Подписчиков НЕ уведомляет — тот, кто
- * слушает истечение, сам зовёт `clear()` в обработчике, и уведомляющий `clear()` замкнул бы вызов
- * в кольцо.
+ * End of the session: the account is forgotten and the re-check in flight is devalued. Subscribers
+ * are NOT told — whoever listens for the end calls `clear()` in its handler, and a notifying
+ * `clear()` would close the call into a ring.
  */
 export function clear(): void {
   generation += 1;
-  refreshing = null;
-  accessToken = null;
+  accountId = null;
 }
 
 /**
- * Объявить сессию законченной, если она всё ещё та самая. Возвращает, сработало ли: `false`
- * означает, что за время запроса сессия успела смениться, и сообщать не о чем.
+ * Declare the session over if it is still the one the request belonged to. Returns whether it did:
+ * `false` means the session changed while the request was in flight and there is nothing to tell.
  */
 export function expireIfCurrent(expected: number): boolean {
   if (expected !== generation) return false;
-  accessToken = null;
+  accountId = null;
   for (const handler of expiredHandlers) handler();
   return true;
 }
 
-/** Подписка на конец сессии; возвращает функцию отписки. */
+/** Subscribe to the end of the session; returns the unsubscribe function. */
 export function onExpired(handler: () => void): () => void {
   expiredHandlers = [...expiredHandlers, handler];
   return () => {
@@ -125,97 +93,106 @@ export function onExpired(handler: () => void): () => void {
 }
 
 /**
- * Подписка на учётку, пришедшую с новым токеном; возвращает функцию отписки.
+ * Subscribe to the account the transport re-read in the middle of work; returns the unsubscribe
+ * function. The server computes permissions (ADR 0106) and rights change under an open tab, so the
+ * account has to reach the screen without a reload: a re-check after a 401, the recovery of a lost
+ * CSRF cookie and the `X-Auth-Changed` signal all end in `/auth/me`, and its answer is published here.
  *
- * Подписка, а не поле в `RefreshOutcome`, — по тому же устройству, по которому здесь живёт
- * `onExpired`. Обновление дёргает слой HTTP на 401, посреди работы человека, и результат ему нужен
- * ровно один: удалось или нет. Вернуть учётку значением означало бы протаскивать её через каждого,
- * кто зовёт `refresh` (транспорт, bootstrap), и каждый обязан был бы не забыть её передать дальше —
- * а забывший тихо оставлял бы интерфейс с прежними правами. Подписка вдобавок бесплатно получает
- * сверку сессии: уведомление уходит только из своего поколения, и ответ, вернувшийся уже к другому
- * пользователю, до подписчиков не доходит.
+ * A subscription, not a return value, for the same reason `onExpired` is one: the re-read happens
+ * in the middle of someone else's request, and handing the account back through every caller would
+ * make each of them responsible for passing it on — one that forgot would silently leave the
+ * interface with the old rights. A subscription also gets the session check for free: a re-read
+ * that came back to another session never reaches subscribers (`publishUser`).
+ *
+ * The user is `unknown`: `shared` does not know the portal's rules and the transport passes the
+ * body untouched to whoever knows its shape.
  */
 export function onRefreshedUser(handler: (user: unknown) => void): () => void {
-  refreshedUserHandlers = [...refreshedUserHandlers, handler];
+  userHandlers = [...userHandlers, handler];
   return () => {
-    refreshedUserHandlers = refreshedUserHandlers.filter((h) => h !== handler);
+    userHandlers = userHandlers.filter((h) => h !== handler);
   };
 }
 
-/**
- * Exchange of the refresh cookie for a new access token. One attempt for several parallel 401s: the
- * second request waits for the same promise, otherwise the server would see the refresh reused and
- * revoke the whole session.
- */
-export async function refresh(): Promise<RefreshOutcome> {
-  if (refreshing) return refreshing;
-
-  const startedAt = generation;
-  /** The answer came to another session: its result is not ours. */
-  const stale = () => startedAt !== generation;
-
-  /*
-   * Client version headers are set here too, not only in the transport: this `fetch` bypasses
-   * `http.ts`, and without them the server would see the refresh as a request from an unknown build.
-   * The `/auth/refresh` route itself is exempt from the gate for good (ADR 0146, decision 7):
-   * otherwise its refusal would land in the `!res.ok` branch below and read as the end of the
-   * session, so the gate would log live people out. The headers still go: diagnostics in the server
-   * log are needed here too, and "exempt" does not mean "anonymous".
-   */
-  refreshing = fetch(`${BASE}/auth/refresh`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: clientRequestHeaders(),
-  })
-    .then(
-      async (res): Promise<RefreshOutcome> => {
-        if (stale()) return { status: 'stale' };
-        if (isServerUnreachableStatus(res.status)) return { status: 'unavailable' };
-        if (!res.ok) {
-          accessToken = null;
-          return { status: 'expired', generation: startedAt };
-        }
-        const data = (await res.json()) as RefreshResponse;
-        if (stale()) return { status: 'stale' };
-        accessToken = data.accessToken;
-        /*
-         * The account in the answer is applied, not thrown away. The server computes permissions,
-         * and a refresh is the only place it reports them mid-work: after `authVersion + 1` it
-         * already checks requests against the new set, while the menu and buttons would stay as
-         * they were until a reload. The check here is the minimum a transport can do without
-         * knowing the domain: the body is an object, or the route sent no account (old API builds
-         * and tests that need no user answer so).
-         */
-        if (typeof data.user === 'object' && data.user !== null) {
-          for (const handler of refreshedUserHandlers) handler(data.user);
-        }
-        return { status: 'refreshed' };
-      },
-      /*
-       * No answer at all: the network or the proxy dropped the request. Kept apart from the
-       * `catch` below, which takes a broken answer: that one still ends the session, because a
-       * server that answers but cannot be read will not be cured by waiting.
-       */
-      (): RefreshOutcome => (stale() ? { status: 'stale' } : { status: 'unavailable' }),
-    )
-    .catch((): RefreshOutcome => {
-      if (stale()) return { status: 'stale' };
-      accessToken = null;
-      return { status: 'expired', generation: startedAt };
-    })
-    .finally(() => {
-      // Только своё: за время запроса сессию могли оборвать и начать обновление заново.
-      if (!stale()) refreshing = null;
-    });
-
-  return refreshing;
+/** Tell subscribers about a re-read account, unless the session changed since it was asked for. */
+export function publishUser(user: unknown, expectedGeneration: number): boolean {
+  if (expectedGeneration !== generation) return false;
+  for (const handler of userHandlers) handler(user);
+  return true;
 }
 
-/** Тестам: вернуть модуль в состояние «на вкладку ещё никто не входил». */
+/** The only thing the transport reads from an account: its id, to tell «the same person» from «another». */
+export function userIdOf(user: unknown): string | null {
+  if (typeof user !== 'object' || user === null) return null;
+  const id = (user as { id?: unknown }).id;
+  return typeof id === 'string' && id !== '' ? id : null;
+}
+
+/**
+ * The echo value for `X-CSRF-Token`, read from the cookie at the moment of sending and never kept:
+ * the server re-issues the cookie on `/auth/me` and on a password change, so a copy would go stale
+ * the first time another tab did either. The portal does not know whether it runs in production
+ * (`__Host-` prefix) or on the stand, and the two names never coexist, so both are tried.
+ */
+export function readCsrfToken(): string | null {
+  const parts = document.cookie.split('; ');
+  for (const name of PORTAL_CSRF_COOKIE_NAMES) {
+    for (const part of parts) {
+      const eq = part.indexOf('=');
+      if (eq > 0 && part.slice(0, eq) === name && eq < part.length - 1) return part.slice(eq + 1);
+    }
+  }
+  return null;
+}
+
+const SERVER_OLDER_FLAG = 'technic.server-older-reload';
+
+/**
+ * The server is older than this client (a rollback of stage 1 while tabs run the new client): it
+ * reads only `Authorization`, so every request is a 401 and the exchange answers 404. The one cure
+ * is to reload and fetch the old client. Returns whether a reload was started.
+ *
+ * Once per tab, kept in `sessionStorage`: if the reload comes back to the same refusal, a second
+ * one would loop forever. When the storage cannot be written there is no guard, and no reload
+ * either — a loop is worse than an error the person can read.
+ */
+export function reloadForOlderServer(): boolean {
+  try {
+    if (sessionStorage.getItem(SERVER_OLDER_FLAG) !== null) return false;
+    sessionStorage.setItem(SERVER_OLDER_FLAG, '1');
+  } catch {
+    return false;
+  }
+  window.location.reload();
+  return true;
+}
+
+/**
+ * The server answered as a current one, so a later rollback may reload again. Without this the flag
+ * of an earlier episode would stay for the whole life of the tab and disarm the next rollback.
+ */
+export function clearOlderServerGuard(): void {
+  try {
+    sessionStorage.removeItem(SERVER_OLDER_FLAG);
+  } catch {
+    /* nothing to clear if the storage is unavailable */
+  }
+}
+
+/**
+ * `/auth/me` named another account than the tab shows: somebody signed in in this browser, and
+ * cookies are shared by every tab. The tab cannot tell what is open in it that belongs to the
+ * previous account, so it starts over. No guard is needed: after the reload the tab asks for its
+ * account anew and nothing is left to disagree with.
+ */
+export function reloadForAccountSwitch(): void {
+  window.location.reload();
+}
+
+/** For tests: back to the state «nobody has signed in on this tab». */
 export function __resetSessionForTests(): void {
-  accessToken = null;
   generation = 0;
-  refreshing = null;
+  accountId = null;
   expiredHandlers = [];
-  refreshedUserHandlers = [];
+  userHandlers = [];
 }

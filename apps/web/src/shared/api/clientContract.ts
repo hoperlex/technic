@@ -1,18 +1,19 @@
 /**
- * Версия контракта клиента: заголовки, которые портал ставит КАЖДОМУ запросу к своему API, и
- * состояние «сервер потребовал обновиться».
+ * The client contract version: the headers the portal puts on EVERY request to its own API, and the
+ * state «the server demanded an upgrade».
  *
- * **Зачем отдельный модуль.** Через `http.ts` идут не все запросы: обновление сессии зовёт `fetch`
- * напрямую (`session.ts`), потому что решение «сессия кончилась» принимает она сама, а не
- * транспорт. Заголовок, поставленный в одной обёртке, до второго вызова не доехал бы — и сервер
- * отбил бы обновление сессии, а старый код прочитал бы отказ как конец сессии и выкинул человека
- * из портала. Поэтому заголовки живут здесь, а обе двери берут их отсюда.
+ * **Why a separate module.** The gate's state («the server demanded an upgrade») is raised by the
+ * transport in the middle of someone else's request and read by a screen, and the headers must come
+ * from one place. Before the cookie session (ADR 0261) the session refresh called `fetch` directly
+ * and bypassed `http.ts`, and a header set in one wrapper did not reach the other door — the server
+ * refused the refresh, and the old code read the refusal as the end of the session. Every request of
+ * the API now goes through `transport.ts`, which takes the headers from here.
  *
- * **Что НЕ обслуживается этим модулем.** Запросы в S3 (загрузка вложения по presigned-ссылке),
- * в DaData (подсказки адресов) и за `/version.json` — это не наш API: заголовков они не несут и
- * гейту не подлежат.
+ * **What this module does NOT serve.** Requests to S3 (an attachment upload by a presigned link),
+ * to DaData (address hints) and for `/version.json` are not our API: they carry no headers and are
+ * not subject to the gate.
  *
- * План: `docs/office-equipment-consumables-and-purchase-plan.md`, Р8; ADR 0146, решение 7.
+ * Plan: `docs/office-equipment-consumables-and-purchase-plan.md`, R8; ADR 0146, decision 7.
  */
 
 /**
@@ -86,8 +87,17 @@
  * would show an idle row as an empty reading. So the operator raises the floor with
  * `deploy-auto --client-floor=8` once this build is verifiably served, and only the next release
  * (1B) requires 8 and opens idle writes.
+ *
+ * **8 → 9 (cookie session, ADR 0261).** Ahead of the breakage once more, as 2 → 3 and 7 → 8: this
+ * build holds no access token. The session is an httpOnly cookie, every unsafe request carries the
+ * CSRF header, and a 401 is re-checked by `/auth/me` and the exchange (`POST /auth/session`)
+ * instead of `/auth/refresh`. The server of stage 1a still accepts `Authorization: Bearer` and the
+ * refresh cookie, so contract-8 tabs work as before until the floor moves. Stage 1b raises it with
+ * `deploy-auto --client-floor=9` once this build is verifiably served; from then on the server
+ * refuses Bearer, stops issuing and rotating refresh tokens and requires CSRF on logout, so a
+ * contract-8 tab gets 426 and reloads into this client instead of meeting a 401 on every request.
  */
-export const CLIENT_CONTRACT = 8;
+export const CLIENT_CONTRACT = 9;
 
 /** Диагностика: какая сборка прислала запрос. Гейт этот заголовок не толкует. */
 export const CLIENT_BUILD_HEADER = 'X-Client-Build';

@@ -5,7 +5,8 @@ import type { RegisterInput } from '@technic/contracts';
 import { apiError, json, mockHttp, type HttpMock, type RouteHandler } from './http';
 import { renderWithSession, renderWithUser } from './render';
 import { selectOption } from './antd';
-import { authUser, loginResponse } from './factories/auth';
+import { authUser } from './factories/auth';
+import { noSession, unauthorized } from './session-routes';
 import {
   captchaConfig,
   captchaConfigUnreachable,
@@ -741,10 +742,9 @@ describe('изоляция стороннего скрипта', () => {
      * опоздало бы ровно так же, как опаздывала перезагрузка после входа.
      */
     const user = authUser();
-    const bootstrap = heldResponse(() => json(loginResponse(user)));
+    const bootstrap = heldResponse(() => json(user));
     const http = mockHttp({
-      'POST /auth/refresh': bootstrap.handler,
-      'GET /auth/me': () => json(user),
+      'GET /auth/me': bootstrap.handler,
       'GET /auth/captcha': () => captchaConfig(CLIENT_KEY),
       'POST /auth/register': () => json({ ok: true, message: 'ок' }),
     });
@@ -766,11 +766,10 @@ describe('изоляция стороннего скрипта', () => {
   });
 
   it('а не оказалось сессии — начинается обычный путь', async () => {
-    const bootstrap = heldResponse(() =>
-      apiError(401, { code: 'unauthorized', message: 'Сессия истекла' }),
-    );
+    const bootstrap = heldResponse(unauthorized);
     const http = mockHttp({
-      'POST /auth/refresh': bootstrap.handler,
+      'GET /auth/me': bootstrap.handler,
+      'POST /auth/session': noSession,
       'GET /auth/captcha': () => captchaConfig(CLIENT_KEY),
       'POST /auth/register': () => json({ ok: true, message: 'ок' }),
     });

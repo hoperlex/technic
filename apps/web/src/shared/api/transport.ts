@@ -1,0 +1,306 @@
+/**
+ * The bottom of the portal's HTTP: the address, the headers, one request with no session logic and
+ * the reading of a refusal.
+ *
+ * It is a module of its own because two callers need it and one of them needs the other. `http.ts`
+ * decides what a 401 or a lost CSRF cookie means and calls the session check (`sessionCheck.ts`);
+ * the session check talks to the server through here. Were this code in `http.ts`, the two would
+ * import each other.
+ *
+ * The address of the API is not handed out on purpose. A link to a protected route built in markup
+ * would open the API in a new tab, outside the portal's error handling (the maintenance screen, the
+ * version gate, the session check). Downloads go through `apiDownload` for that reason.
+ */
+import {
+  clientRequestHeaders,
+  isClientUpgradeResponse,
+  requireClientUpgrade,
+} from './clientContract';
+import {
+  enterMaintenanceMode,
+  isMaintenanceModeActive,
+  isMaintenanceModeExempt,
+  isMaintenanceModeResponse,
+  maintenanceModeState,
+  readMaintenanceModeNotice,
+  MAINTENANCE_MODE_CODE,
+  MAINTENANCE_MODE_MESSAGE,
+  MAINTENANCE_MODE_STATUS,
+} from './maintenance';
+import { AUTH_CHANGED_HEADER, BACKGROUND_HEADER, CSRF_HEADER } from './portalSession';
+import {
+  currentGeneration,
+  currentUserId,
+  isServerUnreachableStatus,
+  publishUser,
+  readCsrfToken,
+  reloadForAccountSwitch,
+  userIdOf,
+} from './session';
+
+/** The tab could not reach the server; the session is intact and the action may be repeated. */
+export const SERVER_UNREACHABLE_CODE = 'server_unreachable';
+export const SERVER_UNREACHABLE_MESSAGE = 'Нет связи с сервером. Повторите через несколько секунд.';
+
+const BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '/api/v1';
+
+export const ME_PATH = '/auth/me';
+
+export interface ApiError {
+  code: string;
+  message: string;
+  fields?: Record<string, string>;
+  /**
+   * A refusal read by a machine, not by a person. It was introduced for the waybill issue handshake
+   * (R21 of `docs/route-trips-plan.md`): the 409 `waybill_ack_required` carries the list of warnings
+   * and a fresh fingerprint, and without this field neither would reach the confirmation window —
+   * the message is read by a human, while the fingerprint goes back to the server untouched.
+   *
+   * The type is wide on purpose: the transport does not know the routes, and the shape of its own
+   * `details` is described by the contract of each one (`WaybillAckRequiredDetails`). The caller
+   * parses it, where it knows what it expected.
+   */
+  details?: unknown;
+  requestId?: string;
+  status: number;
+}
+
+export function isApiError(e: unknown): e is ApiError {
+  return typeof e === 'object' && e !== null && 'code' in e && 'status' in e;
+}
+
+/** A failed response cannot prove that the server did not commit the write. */
+export function mayHaveCommittedWrite(error: unknown): boolean {
+  return !isApiError(error) || error.status >= 500;
+}
+
+export interface RequestOptions {
+  method?: string;
+  body?: unknown;
+  query?: Record<string, unknown>;
+  /**
+   * Do not run the session re-check on a 401 (for the endpoints of signing in and the like: they
+   * are asked by someone who has no session to re-check, and a refusal there is an answer).
+   */
+  noRecheck?: boolean;
+  /**
+   * Nobody is waiting for this request: polling, batches, anything a tab sends by itself. The
+   * header it adds lets the server tell activity from a tab left open (ADR 0261, decision 9: the
+   * single sign-on session of stage 3 does not count it, so an abandoned tab cannot keep it alive).
+   */
+  background?: boolean;
+  /**
+   * Extra request headers. Introduced for the `Idempotency-Key` of the driver cabinet (ADR 0103):
+   * an idempotency key is a property of the attempt, not of its body, and repeating it in the body
+   * would give the server two answers to «is this the same send or a new one». The transport owns
+   * `Content-Type`, the CSRF header and the client version, so those override whatever is passed.
+   */
+  headers?: Record<string, string>;
+  /**
+   * Cancellation and deadline of the request (ADR 0148). Needed where the answer is awaited for a
+   * long time — today the waybill print: the tab must both stop waiting and stop the server's work
+   * when the person closes the window. Without a signal the request outlives the window: the
+   * browser holds the connection and the server finishes a form nobody will collect.
+   */
+  signal?: AbortSignal;
+}
+
+function buildUrl(path: string, query?: Record<string, unknown>): string {
+  const url = new URL(`${BASE}${path}`, window.location.origin);
+  if (query) {
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
+    }
+  }
+  return url.toString();
+}
+
+/** Methods that change nothing: the server asks no CSRF token for them (ADR 0261, decision 3). */
+const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+async function doFetch(url: string, options: RequestOptions): Promise<Response> {
+  // The caller's headers go first: the body type, the client version and the CSRF token are set by
+  // the transport, and the caller has no way to replace them — otherwise one screen could send a
+  // request in someone else's name or in a foreign encoding. The version is declared by the build,
+  // not by a screen.
+  const method = options.method ?? 'GET';
+  const headers: Record<string, string> = { ...options.headers, ...clientRequestHeaders() };
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (options.background) headers[BACKGROUND_HEADER] = '1';
+  if (!SAFE_METHODS.has(method.toUpperCase())) {
+    // Read now, not at startup: the server re-issues the cookie, and a copy would go stale.
+    const csrf = readCsrfToken();
+    if (csrf) headers[CSRF_HEADER] = csrf;
+  }
+  return fetch(url, {
+    method,
+    // Named, though it is the default for fetch: a base URL on another origin must never carry the
+    // session cookie by accident.
+    credentials: 'same-origin',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: options.signal,
+  });
+}
+
+/**
+ * The portal is closed for maintenance — the request is NOT SENT AT ALL, the refusal is built on the
+ * spot.
+ *
+ * Short-circuiting here is not an optimisation. The stub unmounts the portal, but a window has many
+ * tabs, and each would keep refreshing its lists in the background until its last request: during a
+ * window the server either answers 503 to each of them or is stopped by `--cutover` and does not
+ * answer at all, so this is wasted work against a closed API. The refusal has the same shape as the
+ * gate's own: the caller does not know about the mode and must not, and the conversation with the
+ * person is held by the stub above everything.
+ *
+ * The only thing that goes through a closed portal is the sign-out; its reason is named at
+ * `isMaintenanceModeExempt`.
+ */
+function refuseWhileClosed(path: string, method: string): void {
+  if (!isMaintenanceModeActive()) return;
+  if (isMaintenanceModeExempt(method, path)) return;
+  const { reason, until } = maintenanceModeState();
+  throw {
+    code: MAINTENANCE_MODE_CODE,
+    message: MAINTENANCE_MODE_MESSAGE,
+    details: { reason, until },
+    status: MAINTENANCE_MODE_STATUS,
+  } as ApiError;
+}
+
+/** The refusal in the portal's shape, with the side effects of the two gates that speak through it. */
+async function readRefusal(res: Response): Promise<ApiError> {
+  let body: Partial<ApiError> = {};
+  try {
+    body = (await res.json()) as Partial<ApiError>;
+  } catch {
+    body = { code: 'error', message: res.statusText };
+  }
+  /*
+   * The client version gate (ADR 0146, decision 7): this tab's build is below the server's floor and
+   * will not work any more — neither this request nor the next ones. The refusal is still thrown as
+   * an ordinary error: the caller does not know about the gate and must not, and the conversation
+   * with the person is held by the screen over everything (`components/AppUpdateBanner.tsx`).
+   */
+  if (isClientUpgradeResponse(res.status, body.code)) requireClientUpgrade();
+  /*
+   * The maintenance mode gate (`docs/maintenance-mode-plan.md`, §4.5): the portal is closed as a
+   * whole. The flag is raised at once, without waiting for the next poll of the status file — that
+   * is why the 503 is a second channel. A refusal cannot lower it: only the file, which survives
+   * the stop of the API, confirms the end of the work.
+   */
+  if (isMaintenanceModeResponse(res.status, body.code)) {
+    enterMaintenanceMode(readMaintenanceModeNotice(body.details));
+  }
+  return {
+    code: body.code ?? 'error',
+    message: body.message ?? 'Ошибка запроса',
+    fields: body.fields,
+    details: body.details,
+    requestId: body.requestId,
+    status: res.status,
+  };
+}
+
+/**
+ * One request, with no judgement about the session: a refusal is thrown as it came. What a 401 or a
+ * lost CSRF cookie means is decided by the caller (`http.ts`), which may ask the session check — and
+ * the session check is itself made of requests like this one, which must not be re-checked in turn.
+ */
+export async function send(path: string, options: RequestOptions): Promise<Response> {
+  refuseWhileClosed(path, options.method ?? 'GET');
+  const res = await doFetch(buildUrl(path, options.query), options);
+  // `/auth/me` is the answer to this signal and never carries it; the check keeps a bug on the
+  // server's side from becoming a loop on ours.
+  if (path !== ME_PATH && res.headers.get(AUTH_CHANGED_HEADER) === '1') scheduleUserReread();
+  if (!res.ok) throw await readRefusal(res);
+  return res;
+}
+
+/** What went wrong with a request, as far as «wait and ask again» is concerned. */
+export type FailureKind = 'maintenance' | 'unavailable' | 'other';
+
+/**
+ * Whether waiting can cure the failure. No answer at all (`fetch` rejects with a `TypeError`) and
+ * 502/503/504 can; the maintenance gate's 503 is told apart because the window has its own screen
+ * and its own reset of the bootstrap, and a retry loop in front of it would never end.
+ */
+export function failureKind(error: unknown): FailureKind {
+  if (error instanceof TypeError) return 'unavailable';
+  if (!isApiError(error)) return 'other';
+  if (isMaintenanceModeResponse(error.status, error.code)) return 'maintenance';
+  return isServerUnreachableStatus(error.status) ? 'unavailable' : 'other';
+}
+
+/** What `/auth/me` said. */
+export type MeAnswer =
+  | { kind: 'user'; user: unknown; id: string }
+  /** 401: the cookies the browser holds name no live session. */
+  | { kind: 'denied' }
+  | { kind: 'maintenance' }
+  | { kind: 'unavailable' }
+  | { kind: 'failed' };
+
+/**
+ * Ask the server who is signed in. It also re-issues the CSRF cookie, which is why the recovery of
+ * a lost one is exactly this call and nothing more.
+ */
+export async function readMe(): Promise<MeAnswer> {
+  try {
+    const res = await send(ME_PATH, {});
+    const user: unknown = await res.json();
+    const id = userIdOf(user);
+    return id === null ? { kind: 'failed' } : { kind: 'user', user, id };
+  } catch (error) {
+    const kind = failureKind(error);
+    if (kind !== 'other') return { kind };
+    return isApiError(error) && error.status === 401 ? { kind: 'denied' } : { kind: 'failed' };
+  }
+}
+
+/**
+ * Pause that gathers a burst of answers into one re-read. A page load fires many requests at once,
+ * and the server marks every answer while the account's rights are ahead of what the tab was told.
+ */
+const REREAD_DELAY_MS = 250;
+
+let rereadTimer: ReturnType<typeof setTimeout> | null = null;
+let rereadInFlight = false;
+
+/**
+ * `X-Auth-Changed: 1` — the rights of the account changed since the tab was last told (ADR 0261,
+ * decision 7). One re-read at a time: while it is in flight, answers that carry the signal add
+ * nothing, and once it has stored the version on the server the signal stops by itself.
+ */
+function scheduleUserReread(): void {
+  if (rereadTimer !== null || rereadInFlight) return;
+  rereadTimer = setTimeout(() => {
+    rereadTimer = null;
+    void rereadUser();
+  }, REREAD_DELAY_MS);
+}
+
+async function rereadUser(): Promise<void> {
+  const startedAt = currentGeneration();
+  const expected = currentUserId();
+  // A tab with no account has nothing to refresh, and the next sign-in reads everything anyway.
+  if (expected === null) return;
+  rereadInFlight = true;
+  try {
+    const me = await readMe();
+    // A failed re-read is not an event: the server keeps marking answers until it succeeds.
+    if (me.kind !== 'user' || startedAt !== currentGeneration()) return;
+    if (me.id === expected) publishUser(me.user, startedAt);
+    else reloadForAccountSwitch();
+  } finally {
+    rereadInFlight = false;
+  }
+}
+
+/** For tests: no re-read left pending from the previous test. */
+export function __resetTransportForTests(): void {
+  if (rereadTimer !== null) clearTimeout(rereadTimer);
+  rereadTimer = null;
+  rereadInFlight = false;
+}

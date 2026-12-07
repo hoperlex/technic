@@ -47,9 +47,7 @@ function ObjectsProbe() {
 describe('смена пользователя на одном рабочем месте', () => {
   it('после выхода и входа другой учётки список запрашивается заново и чужого не показывает', async () => {
     const http = mockHttp({
-      // Вкладка открывается уже вошедшей: bootstrap меняет refresh-cookie на токен и спрашивает,
-      // кто это.
-      'POST /auth/refresh': () => json(loginResponse(FIRST)),
+      // The tab opens already signed in: the bootstrap asks who it is.
       'GET /auth/me': () => json(FIRST),
       'POST /auth/logout': () => json({ ok: true }),
       'POST /auth/login': () => json(loginResponse(SECOND)),
@@ -65,6 +63,8 @@ describe('смена пользователя на одном рабочем м�
     // Второй пользователь работает на тех же объектах не обязательно: сервер отдаст ему своё.
     http.use({
       'GET /objects': () => json(list([objectDto({ id: 'obj-b', name: 'Объект второго' })])),
+      // A sign-in is confirmed by `/auth/me`: after it the cookie belongs to the second user.
+      'GET /auth/me': () => json(SECOND),
     });
 
     screen.getByText('выйти').click();
