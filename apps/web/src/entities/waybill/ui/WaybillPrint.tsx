@@ -224,9 +224,11 @@ function MarkDot({
 /**
  * Кнопка выгрузки бланка файлом — рядом с печатью и в журнале, и в окне печати.
  *
- * Кнопка, а не ссылка: маршрут закрыт авторизацией, а по `href` браузер идёт без заголовка
- * `Authorization` и получает 401 «Требуется авторизация» в новой вкладке вместо файла. Ссылка
- * здесь стояла с самого начала и не работала ни разу — сохранить бланк было нельзя.
+ * A button, not a link: the file goes through `apiDownload`, so a refusal is handled in the portal's
+ * own way (the session check, the maintenance screen, a message) instead of showing as raw JSON in a
+ * new tab. The session cookie carries the identity either way. The link stood here from the start
+ * and never worked, back when the session was a token in the tab's memory that a navigation did not
+ * carry — saving the form was impossible.
  */
 export function ExportWaybillButton({
   waybillId,

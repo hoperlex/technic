@@ -23,10 +23,12 @@ export const waybillsApi = {
   cancel: (id: string, body: CancelWaybillInput) =>
     apiFetch<WaybillDto>(`/waybills/${id}/cancel`, { method: 'POST', body }),
   /**
-   * Выгрузка бланка файлом. Раньше стояла ссылкой на адрес API — и не работала ни разу: маршрут
-   * закрыт `app.authenticate`, а переход по `href` браузер делает без заголовка `Authorization`,
-   * и вместо xlsx открывалась вкладка с 401 «Требуется авторизация». Вложения заявок так качать
-   * можно (там presigned-ссылка на S3), бланк — нет: он собирается на лету.
+   * Export of the form as a file. It used to be a link to the address of the API and never worked:
+   * the route is closed by `app.authenticate`, and back then a navigation carried no token, so a
+   * tab with a 401 «Требуется авторизация» opened instead of the xlsx. Now the cookie would
+   * authenticate a link, but the file still goes through `apiDownload`: a refusal is shown in the
+   * portal's own way and not as raw JSON in a new tab. Request attachments are downloaded another
+   * way (a presigned S3 link there); the form cannot be — it is built on the fly.
    */
   exportFile: (id: string, number: string) =>
     apiDownload(`/waybills/${id}/export`, `Путевой лист ${number}.xlsx`),

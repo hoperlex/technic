@@ -13,12 +13,13 @@ import { SCAN_GONE_NOTE, scanAriaLabel, scanTitle } from '../model/eventRows';
  * решение «идти ли смотреть бумагу» принимают, глядя на строку. Имя для читающих голосом называет
  * и страницу — на кадре бывает два талона, а в файле десяток страниц.
  *
- * Ссылки на API в разметке нет и быть не может: переход по `href` браузер делает без заголовка
- * `Authorization` (токен живёт в памяти вкладки), и вместо картинки человек получил бы 401 в новой
- * вкладке. Ссылка на объект спрашивается той же ручкой файлов, что и у вложений заявки: она
- * подписана, живёт минуты и авторизует себя сама. Тот же запрос пишет в журнал, кто смотрел чужую
- * площадку, — поэтому он делается при ОТКРЫТИИ окна, а не заранее на всю страницу ленты: иначе
- * журнал наполнялся бы просмотрами, которых не было.
+ * There is no link to the API in the markup, on purpose: a navigation would show a refusal as raw
+ * JSON in a new tab, outside the portal's own error handling (the session check, the maintenance
+ * screen), and the session cookie would not make it a picture. The link to the object is asked from
+ * the same files route as the attachments of a request: it is signed, lives for minutes and
+ * authorizes itself. The same request writes to the journal who looked at someone else's site, so
+ * it is made when the window OPENS and not ahead of time for the whole page of the feed: otherwise
+ * the journal would fill with views that never happened.
  */
 export function TicketScanButton({
   fileId,

@@ -15,10 +15,11 @@ export const directoriesApi = {
   /** Список со счётчиками строк — им вкладка обмена и рисуется. */
   list: () => apiFetch<{ items: DirectoryInfoDto[] }>('/directories'),
   /**
-   * Выгрузка книгой. Тем же порядком, что бланк путевого листа: маршрут закрыт `app.authenticate`,
-   * а переход по `href` браузер делает без заголовка `Authorization` — вместо файла открылась бы
-   * вкладка с 401. Имя файла портал не придумывает: сервер ставит в него дату выгрузки, а запасное
-   * нужно ровно на случай, когда заголовок не доехал.
+   * Export as a workbook. In the same way as the waybill form: the route is closed by
+   * `app.authenticate`, and the file goes through `apiDownload` for the error handling (a link
+   * would open a refusal as raw JSON in a new tab); the cookie carries the session. The portal does
+   * not invent the file name: the server puts the date of the export in it, and the fallback is
+   * needed exactly when the header did not arrive.
    */
   exportFile: (key: DirectoryKey, title: string) =>
     apiDownload(`/directories/${key}/export`, `${title}.xlsx`),

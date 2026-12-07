@@ -40,9 +40,11 @@ export const filesApi = {
   /**
    * Полный цикл загрузки: session → PUT в хранилище → complete.
    *
-   * Средний шаг идёт голым `fetch`, и это не небрежность: presigned-ссылка ведёт в хранилище, а не
-   * в API, подпись лежит в самом URL, и заголовок `Authorization` там лишний — проведённый через
-   * `apiFetch` запрос хранилище отклонит. Унификация клиента «заодно» ломает здесь загрузку молча.
+   * The middle step goes by a bare `fetch`, and that is not carelessness: the presigned link leads
+   * to the storage, not to the API, and the signature is in the URL itself. What the transport adds
+   * (the client version and CSRF headers, the session cookie) belongs to our API and is foreign to
+   * the storage — custom headers would also turn the cross-origin PUT into a preflighted one, which
+   * the bucket is not set up for. Unifying the client «while at it» breaks the upload silently.
    */
   async upload(file: File): Promise<FileDto> {
     const contentType = file.type || 'application/octet-stream';
