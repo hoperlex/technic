@@ -311,7 +311,11 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
       const userId = await newUser();
       const issued = await ctx.sessions.issueSignInSessions(userId);
       // The first rotation replaces the token; presenting the old one afterwards is reuse.
-      await ctx.sessions.rotateRefreshSession(issued.refresh.token);
+      const rotated = await ctx.sessions.rotateRefreshSession(issued.refresh.token);
+      // Replayed later than the 30 s window of ADR 0261, or it would be a parallel rotation.
+      await ctx.db.execute(
+        sql`UPDATE refresh_sessions SET created_at = now() - interval '2 minutes' WHERE id = ${rotated.sessionId}`,
+      );
       const { first, second } = await race(
         userId,
         () => ctx.sessions.rotateRefreshSession(issued.refresh.token),
@@ -323,6 +327,50 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
       // Reuse is answered with a 401 by design; the point is that it is not a 500.
       expect(!first.ok && (first.error as { statusCode?: number }).statusCode).toBe(401);
       expect(second.ok, String(!second.ok && second.error)).toBe(true);
+      expect(await liveCounts(userId)).toEqual({ refresh: 0, portal: 0 });
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'exchange queued first is served first and then revoked by the scope change',
+    async () => {
+      const userId = await newUser();
+      // A browser with a refresh cookie and no session: the exchange takes `users`, then the
+      // refresh table (the rotation), then inserts the portal session — in that order.
+      const t0 = await ctx.sessions.createRefreshSession(userId);
+      const { first, second } = await race(
+        userId,
+        () => ctx.sessions.exchangeRefreshForPortalSession(t0.token),
+        () => changeScope(userId),
+        'exchange, then scope change',
+      );
+      expectNoDeadlock('exchange', first);
+      expectNoDeadlock('scope change', second);
+      expect(first.ok && first.value.kind, String(!first.ok && first.error)).toBe('exchanged');
+      expect(second.ok, String(!second.ok && second.error)).toBe(true);
+      // Both the successor and the session the exchange had just made are revoked by the change.
+      expect(await liveCounts(userId)).toEqual({ refresh: 0, portal: 0 });
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'exchange queued after the scope change finds the token revoked and creates nothing',
+    async () => {
+      const userId = await newUser();
+      const t0 = await ctx.sessions.createRefreshSession(userId);
+      const { first, second } = await race(
+        userId,
+        () => changeScope(userId),
+        () => ctx.sessions.exchangeRefreshForPortalSession(t0.token),
+        'scope change, then exchange',
+      );
+      expectNoDeadlock('scope change', first);
+      expectNoDeadlock('exchange', second);
+      expect(first.ok, String(!first.ok && first.error)).toBe(true);
+      // Revoked without a successor, which the 30 s rule never forgives: reuse, and no new session.
+      expect(second.ok && second.value.kind, String(!second.ok && second.error)).toBe('reused');
       expect(await liveCounts(userId)).toEqual({ refresh: 0, portal: 0 });
     },
     TEST_TIMEOUT_MS,

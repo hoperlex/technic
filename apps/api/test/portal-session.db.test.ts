@@ -156,6 +156,13 @@ async function refreshRowsOf(userId: string) {
     .where(eq(ctx.schema.refreshSessions.userId, userId));
 }
 
+/** Moves the birth of a refresh row into the past: the 30 s rule measures from it. */
+async function ageRefreshRow(sessionId: string, seconds: number): Promise<void> {
+  await ctx.db.execute(
+    sql`UPDATE refresh_sessions SET created_at = now() - ${seconds}::double precision * interval '1 second' WHERE id = ${sessionId}`,
+  );
+}
+
 async function authVersionOf(userId: string): Promise<number> {
   const [row] = await ctx.db
     .select({ authVersion: ctx.schema.users.authVersion })
@@ -815,8 +822,10 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
       const stolen = await ctx.sessions.issueSignInSessions(id);
       const bystander = await ctx.sessions.issueSignInSessions(id);
 
-      // The legitimate holder rotates; the thief presents the old token.
-      await ctx.sessions.rotateRefreshSession(stolen.refresh.token);
+      // The legitimate holder rotates; the thief presents the old token, later than the 30 s window
+      // of ADR 0261 (inside it the answer is `refresh_in_flight` and nothing is revoked).
+      const rotated = await ctx.sessions.rotateRefreshSession(stolen.refresh.token);
+      await ageRefreshRow(rotated.sessionId, 120);
       await expect(ctx.sessions.rotateRefreshSession(stolen.refresh.token)).rejects.toMatchObject({
         statusCode: 401,
       });

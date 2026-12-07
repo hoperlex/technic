@@ -75,6 +75,9 @@ const GATED_ROUTES: [method: 'GET' | 'POST', url: string][] = [
   ['GET', '/api/v1/service-requests'],
   ['POST', '/api/v1/auth/login'],
   ['GET', '/api/v1/auth/me'],
+  // The exchange of a refresh cookie for a session (ADR 0261) is NOT exempt: the web bootstrap
+  // special-cases the 503 of `/auth/me` and never reaches it during a window.
+  ['POST', '/api/v1/auth/session'],
 ];
 
 /**
@@ -130,6 +133,7 @@ describe('область гейта', () => {
     expect(isGatedPath('/api/v1/service-requests?page=1&kind=repair')).toBe(true);
     expect(isGatedPath('/api/v1/auth/login')).toBe(true);
     expect(isGatedPath('/api/v1/auth/me')).toBe(true);
+    expect(isGatedPath('/api/v1/auth/session')).toBe(true);
     expect(isGatedPath('/api/v1/driver/report')).toBe(true);
   });
 

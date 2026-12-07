@@ -508,6 +508,11 @@ describe.skipIf(!DB_URL)('порядок блокировок сессий: user
     const first = await ctx.sessions.createRefreshSession(userId);
     // Обычная ротация: первый токен отозван и заменён вторым, семья у них общая.
     const second = await ctx.sessions.rotateRefreshSession(first.token);
+    // The 30 s rule (ADR 0261): a token replaced a moment ago is a parallel rotation, not a theft.
+    // The thief of this scenario comes later, so the rotation is made to be two minutes old.
+    await ctx.db.execute(
+      sql`UPDATE refresh_sessions SET created_at = now() - interval '2 minutes' WHERE id = ${second.sessionId}`,
+    );
 
     const holder = await openHolder();
     try {

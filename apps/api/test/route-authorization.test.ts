@@ -32,6 +32,8 @@ const PUBLIC_ROUTES = new Set([
   '/api/v1/auth/login',
   '/api/v1/auth/refresh',
   '/api/v1/auth/logout',
+  // Exchange of a refresh cookie for a portal session (ADR 0261): the caller has no session yet.
+  '/api/v1/auth/session',
   // Ссылки из писем (ADR 0072): по ним ходит тот, кто ещё не вошёл, — и войти как раз не может.
   // Владение ящиком доказывает одноразовый токен, а запросы письма закрыты капчей и лимитами.
   '/api/v1/auth/verify-email',

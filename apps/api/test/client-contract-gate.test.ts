@@ -134,6 +134,8 @@ describe('область гейта', () => {
     expect(isGatedPath('/api/v1/service-requests?page=1&kind=repair')).toBe(true);
     expect(isGatedPath('/api/v1/auth/login')).toBe(true);
     expect(isGatedPath('/api/v1/auth/me')).toBe(true);
+    // The exchange of ADR 0261 is gated like the rest: only the new client calls it.
+    expect(isGatedPath('/api/v1/auth/session')).toBe(true);
   });
 
   it('обновление сессии и выход выведены из-под гейта насовсем', () => {
