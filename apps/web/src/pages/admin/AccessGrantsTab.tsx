@@ -1,6 +1,6 @@
 import { listQueryOptions } from '@shared/api';
 import { useState } from 'react';
-import { Button, Select, Space, Tag, Typography } from 'antd';
+import { Button, Space, Tag, Typography } from 'antd';
 import {
   EditOutlined,
   EyeOutlined,
@@ -11,6 +11,7 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import type { GrantDto, GrantKindFilter } from '@technic/contracts';
 import { grantKeys, grantsApi } from '@entities/grant';
+import { FilterBar } from '@features/filter-bar';
 import {
   actionsColumn,
   boolBadgeColumn,
@@ -23,6 +24,7 @@ import {
   sortOptionsFrom,
   textColumn,
   type CardConfig,
+  type FilterDefinition,
 } from '@shared/ui';
 import { useListParams } from '@shared/lib';
 import { draftOf, GrantBuilderModal, type GrantDraft } from './GrantBuilderModal';
@@ -189,6 +191,31 @@ export function AccessGrantsTab() {
     ],
   };
 
+  const applySearch = (search: string | undefined) => setParams((p) => ({ ...p, search, page: 1 }));
+  /**
+   * One description draws the desktop strip and the phone sheet (ADR 0030, FSD plan §3.3). The
+   * class field always names a choice — «Все наборы» is one of them (owner, 07.12.2026, X5) — so it
+   * cannot be emptied on the desktop, and only a real narrowing counts on the phone badge.
+   */
+  const filters: FilterDefinition[] = [
+    {
+      kind: 'select',
+      key: 'kind',
+      label: 'Класс набора',
+      value: params.kind,
+      options: kindOptions,
+      placeholder: KIND_LABELS.all,
+      width: 200,
+      searchable: false,
+      clearable: false,
+      isActive: params.kind !== 'all',
+      onChange: (v) => setParams((p) => ({ ...p, kind: (v as GrantKindFilter) ?? 'all', page: 1 })),
+    },
+  ];
+
+  // The summary is not a filter: it stands above the strip, not in it (owner, 07.12.2026). The
+  // tab bar slot is out of reach here (these tabs are plain antd Tabs), and the toolbar row is
+  // below the strip.
   const filterBar = (
     <Space orientation="vertical" size={8} style={{ width: '100%' }}>
       <SummaryBar
@@ -200,28 +227,19 @@ export function AccessGrantsTab() {
           { label: 'Показано', value: data?.items.length ?? '…' },
         ]}
       />
-      <Space wrap size={8}>
-        <DeferredSearchInput
-          allowClear
-          prefix={<SearchOutlined />}
-          placeholder="Название или код набора"
-          style={{ width: 260 }}
-          value={params.search ?? ''}
-          onChange={(search) => setParams((p) => ({ ...p, search, page: 1 }))}
-        />
-        {/* Отбор подписан, а не оставлен подсказкой внутри поля: пустого состояния у него не бывает
-            («Все наборы» — тоже выбор), и без подписи прочитать, чем сужен список, было бы нечем. */}
-        <label htmlFor="grants-kind">
-          <Typography.Text type="secondary">Класс набора</Typography.Text>
-        </label>
-        <Select<GrantKindFilter>
-          id="grants-kind"
-          style={{ width: 200 }}
-          options={kindOptions}
-          value={params.kind}
-          onChange={(kind) => setParams((p) => ({ ...p, kind, page: 1 }))}
-        />
-      </Space>
+      <FilterBar
+        leading={
+          <DeferredSearchInput
+            allowClear
+            prefix={<SearchOutlined />}
+            placeholder="Название или код набора"
+            style={{ width: 260 }}
+            value={params.search ?? ''}
+            onChange={applySearch}
+          />
+        }
+        filters={filters}
+      />
     </Space>
   );
 
@@ -232,20 +250,9 @@ export function AccessGrantsTab() {
         search: {
           value: params.search,
           placeholder: 'Название или код',
-          onChange: (v) => setParams((p) => ({ ...p, search: v, page: 1 })),
+          onChange: applySearch,
         },
-        filters: [
-          {
-            kind: 'select',
-            key: 'kind',
-            label: 'Класс набора',
-            value: params.kind,
-            options: kindOptions,
-            placeholder: KIND_LABELS.all,
-            onChange: (v) =>
-              setParams((p) => ({ ...p, kind: (v as GrantKindFilter) ?? 'all', page: 1 })),
-          },
-        ],
+        filters,
         sort: {
           options: sortOptionsFrom(columns),
           sortBy: params.sortBy,

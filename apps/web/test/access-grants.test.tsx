@@ -24,7 +24,7 @@ import {
   SHTAB_ID,
   SYSTEM,
 } from './factories/grants';
-import { selectOption } from './antd';
+import { pickInStrip } from './filterStrip';
 import { AccessGrantsTab } from '../src/pages/admin/AccessGrantsTab';
 import { AccessTab } from '../src/pages/admin/AccessTab';
 
@@ -119,7 +119,7 @@ describe('каталог полномочий', () => {
     const http = renderCatalog();
     await rowWith(CUSTOM.name);
 
-    await selectOption('Класс набора', 'Системные');
+    await pickInStrip('Все наборы', 'Системные');
 
     await waitFor(() => expect(http.lastCall('GET /grants')?.query.get('kind')).toBe('system'));
   });
