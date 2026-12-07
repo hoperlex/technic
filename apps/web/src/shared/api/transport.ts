@@ -263,7 +263,7 @@ export function failureKind(error: unknown): FailureKind {
 export type MeAnswer =
   | { kind: 'user'; user: unknown; id: string }
   /** 401: the cookies the browser holds name no live session. */
-  | { kind: 'denied' }
+  | { kind: 'denied'; error: ApiError }
   | { kind: 'maintenance' }
   | { kind: 'unavailable' }
   | { kind: 'failed' };
@@ -271,17 +271,24 @@ export type MeAnswer =
 /**
  * Ask the server who is signed in. It also re-issues the CSRF cookie, which is why the recovery of
  * a lost one is exactly this call and nothing more.
+ *
+ * Always a background request: every caller is the portal looking after its own session (the
+ * bootstrap, the re-check of a 401, the recovery of a lost CSRF cookie, the re-read on the
+ * rights-changed signal, the look at a tab that has come back to the screen), and none is a person's
+ * action. The single sign-on session of stage 3 counts only the person's requests as activity.
  */
 export async function readMe(): Promise<MeAnswer> {
   try {
-    const res = await sendUnwatched(ME_PATH, {});
+    const res = await sendUnwatched(ME_PATH, { background: true });
     const user: unknown = await res.json();
     const id = userIdOf(user);
     return id === null ? { kind: 'failed' } : { kind: 'user', user, id };
   } catch (error) {
     const kind = failureKind(error);
     if (kind !== 'other') return { kind };
-    return isApiError(error) && error.status === 401 ? { kind: 'denied' } : { kind: 'failed' };
+    return isApiError(error) && error.status === 401
+      ? { kind: 'denied', error }
+      : { kind: 'failed' };
   }
 }
 

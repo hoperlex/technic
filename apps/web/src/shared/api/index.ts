@@ -13,5 +13,11 @@ export * from './session';
 export * from './dadata';
 // Not `export *`: the transport and the check keep their internals (`sendRequest`, `readMe`) to
 // themselves.
-export { checkSession, __resetSessionCheckForTests, type SessionCheck } from './sessionCheck';
+export {
+  checkSession,
+  confirmSignIn,
+  __resetSessionCheckForTests,
+  type SessionCheck,
+} from './sessionCheck';
+export { announceAccount, watchSession, __resetSessionWatchForTests } from './sessionWatch';
 export { __resetTransportForTests } from './transport';

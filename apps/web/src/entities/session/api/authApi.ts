@@ -11,10 +11,10 @@ import type {
   VerifyEmailInput,
 } from '@technic/contracts';
 import {
+  announceAccount,
   apiFetch,
   clear as clearSession,
-  clearOlderServerGuard,
-  isApiError,
+  confirmSignIn,
   reloadForOlderServer,
   startSession,
 } from '@shared/api';
@@ -36,8 +36,10 @@ export const authApi = {
    *
    * The sign-in is confirmed by `/auth/me` before the tab believes it: a cookie that never came
    * back (a server older than this client reads only `Authorization`) would otherwise show the
-   * portal signed in and fail on the first request. A 401 right here is exactly that rollback
-   * (ADR 0261, decision 9), cured by one reload that fetches the old client.
+   * portal signed in and fail on the first request. Only a 401 there means that — exactly that
+   * rollback (ADR 0261, decision 9), cured by one reload that fetches the old client. A server that
+   * cannot answer is not a verdict: the browser IS signed in, so after a few tries the tab goes on
+   * with the account the sign-in returned instead of showing an error under the login form.
    */
   async login(input: LoginInput): Promise<LoginResult> {
     const result = await apiFetch<LoginResult>('/auth/login', {
@@ -47,15 +49,16 @@ export const authApi = {
     });
     // A sign-in is a new session: its number devalues a re-check begun by the previous one.
     startSession(result.user.id);
-    try {
-      const user = await apiFetch<AuthUser>('/auth/me', { noRecheck: true });
-      clearOlderServerGuard();
-      return { ...result, user };
-    } catch (error) {
+    const confirmed = await confirmSignIn();
+    if (confirmed.status === 'denied') {
       clearSession();
-      if (isApiError(error) && error.status === 401) reloadForOlderServer();
-      throw error;
+      reloadForOlderServer();
+      throw confirmed.error;
     }
+    const user = confirmed.status === 'user' ? (confirmed.user as AuthUser) : result.user;
+    // Every other tab of this browser shares the cookie that has just changed hands.
+    announceAccount(user.id);
+    return { ...result, user };
   },
 
   register(input: RegisterInput): Promise<{ ok: boolean; message: string }> {
@@ -102,6 +105,9 @@ export const authApi = {
   async logout(): Promise<void> {
     await apiFetch('/auth/logout', { method: 'POST', noRecheck: true });
     clearSession();
+    // Only after the server has revoked the session: other tabs end theirs on this word, and a
+    // sign-out that did not reach the server would end them while the cookie is still good.
+    announceAccount(null);
   },
 
   /**
@@ -109,7 +115,13 @@ export const authApi = {
    * here. The server replaces the session and the CSRF cookie in the answer, and the transport reads
    * the new CSRF value from the cookie on every request, so no copy of it can be left behind.
    */
-  changePassword(input: ChangePasswordInput): Promise<LoginResult> {
-    return apiFetch<LoginResult>('/auth/change-password', { method: 'POST', body: input });
+  async changePassword(input: ChangePasswordInput): Promise<LoginResult> {
+    const result = await apiFetch<LoginResult>('/auth/change-password', {
+      method: 'POST',
+      body: input,
+    });
+    // The cookies were replaced under every tab of the browser; the account is the same.
+    announceAccount(result.user.id);
+    return result;
   },
 };

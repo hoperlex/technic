@@ -8,14 +8,8 @@
  * only decides what a 401 and a 403 `csrf_failed` mean for the request that met them.
  */
 import { PORTAL_SESSION_ERROR_CODES } from './portalSession';
-import { checkSession } from './sessionCheck';
-import {
-  currentGeneration,
-  currentUserId,
-  expireIfCurrent,
-  publishUser,
-  reloadForAccountSwitch,
-} from './session';
+import { checkSession, settleCheck } from './sessionCheck';
+import { currentGeneration, currentUserId, publishUser, reloadForAccountSwitch } from './session';
 import {
   isApiError,
   readMe,
@@ -42,7 +36,8 @@ export {
  * If it ends in a 200 for the same account while the session number is unchanged, the request left
  * with a cookie that another tab has replaced since (a password changed in another tab, an
  * exchange): it is repeated once. A 401 is decided before the handler runs, so the repeat never
- * writes twice. Only a refusal from the sequence itself ends the session.
+ * writes twice. Only a refusal from the sequence itself ends the session; another account found by
+ * it is an account switch, which reloads (`settleCheck`).
  */
 async function retryAfterUnauthorized(
   path: string,
@@ -51,41 +46,24 @@ async function retryAfterUnauthorized(
   startedAt: number,
   expectedUser: string,
 ): Promise<Response> {
-  const check = await checkSession();
-  switch (check.status) {
-    case 'user':
-      if (check.id === expectedUser && currentGeneration() === startedAt) {
-        // The account came with the answer: rights may have changed while the cookie was replaced.
-        publishUser(check.user, startedAt);
-        return sendRequest(path, options);
-      }
-      // Somebody else is signed in in this browser: this tab's session is over.
-      expireIfCurrent(startedAt);
-      throw refusal;
-    case 'signedOut':
-      // Without this the page stays on screen as signed in, and every action answers «Требуется
-      // авторизация»: the message is right, but it reads as a broken print or export, not as the
-      // end of the session.
-      expireIfCurrent(startedAt);
-      throw refusal;
-    case 'unavailable':
-    case 'maintenance':
-      /*
-       * The server could not say whether the session is alive (a failover, a dropped connection,
-       * a maintenance window). The person stays on the screen with the form they were filling, and
-       * only this action fails: the next request after recovery gets its 401 again and checks by
-       * itself. The 401 at hand would read «Требуется авторизация», which is not what happened.
-       */
-      throw {
-        code: SERVER_UNREACHABLE_CODE,
-        message: SERVER_UNREACHABLE_MESSAGE,
-        status: 503,
-      } as ApiError;
-    default:
-      // `serverOlder` (the page is reloading), `stale` (another session took over, and its state is
-      // not ours to end) and `failed` (no verdict): the refusal stands, the session is left alone.
-      throw refusal;
+  const verdict = settleCheck(await checkSession(), startedAt, expectedUser);
+  if (verdict === 'alive') return sendRequest(path, options);
+  if (verdict === 'unavailable') {
+    /*
+     * The server could not say whether the session is alive (a failover, a dropped connection, a
+     * maintenance window). The person stays on the screen with the form they were filling, and only
+     * this action fails: the next request after recovery gets its 401 again and checks by itself.
+     * The 401 at hand would read «Требуется авторизация», which is not what happened.
+     */
+    throw {
+      code: SERVER_UNREACHABLE_CODE,
+      message: SERVER_UNREACHABLE_MESSAGE,
+      status: 503,
+    } as ApiError;
   }
+  // The session is over, another account took the browser, or the check could not tell: the refusal
+  // stands (`settleCheck` has ended the session or started the reload where that is due).
+  throw refusal;
 }
 
 /**

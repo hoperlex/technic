@@ -19,6 +19,7 @@ import {
   onExpired,
   onRefreshedUser,
   rememberUser,
+  watchSession,
 } from '@shared/api';
 
 type Status = 'loading' | 'authenticated' | 'unauthenticated';
@@ -154,7 +155,7 @@ const UNREACHABLE = Symbol('unreachable');
 
 /**
  * One look at the session: `/auth/me`, on a 401 one exchange, then `/auth/me` again (the sequence
- * lives in `@shared/api`, because a 401 in the middle of work runs the same one).
+ * lives in `@shared/api`: a 401 in the middle of work runs the same one).
  *
  * Only a server that cannot answer (or refuses for now: the 429 of the session routes) is waited
  * out. The maintenance gate's 503 is not: the window has its own screen and its own reset of the
@@ -306,6 +307,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setStatus('unauthenticated');
     });
   }, [adoptSession, setUser]);
+
+  // The tabs share one session: another account signing in, or out, in another tab changes whose
+  // requests this tab sends. `watchSession` reacts: a reload, or `onExpired` above for a sign-out.
+  useEffect(() => watchSession(), []);
 
   /*
    * The transport re-read the account in the middle of work — apply it whole. The server computes
