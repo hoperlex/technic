@@ -475,6 +475,24 @@ export function setPermissionApplies(role: Role, permission: Permission): boolea
   return grantScopeRule(role, PERMISSION_CATALOG[permission].module) !== 'forbidden';
 }
 
+/**
+ * A set's composition as it applies to a holder of this role: `setPermissionApplies` over a list.
+ *
+ * The TypeScript twin of `setPermissionAppliesSql`, for every place that rebuilds an account's
+ * permissions from a set's composition instead of reading them from the database — the revoke and
+ * edit previews, the barriers of an operation, the account form's "will be added" line. Taken
+ * from the raw composition, those places would show an executor holding a pre-ban set as losing
+ * (or gaining) rights the server's `can` never gives him. A holder without a role gets nothing from
+ * a set, so the list passes through untouched and the compatibility gate decides.
+ */
+export function appliedSetPermissions(
+  role: Role | null,
+  permissions: readonly Permission[],
+): Permission[] {
+  if (role === null) return [...permissions];
+  return permissions.filter((permission) => setPermissionApplies(role, permission));
+}
+
 /** The permissions a set cannot give a holder of this role: what the server's SQL filters out. */
 export function setPermissionsDroppedFor(role: Role): Permission[] {
   return PERMISSIONS.filter((permission) => !setPermissionApplies(role, permission));

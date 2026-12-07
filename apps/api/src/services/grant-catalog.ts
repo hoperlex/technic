@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { and, asc, count, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
+  appliedSetPermissions,
   effectiveDelta,
   grantImpactCanonical,
   isPermission,
@@ -393,8 +394,12 @@ export async function outcomesOfHolders(
     // Вклад правимого набора — только если роль держателя есть в **соответствующем** списке ролей:
     // до правки в нынешнем, после — в предлагаемом. Убрали роль из списка — набор перестаёт давать
     // ей права, и обе стороны дельты это показывают (гейт совместимости, `grantPermissionsExpr`).
+    // The edited set's side goes through the same cut as the SQL that read the other sets
+    // (`otherGrantPermissions`): an executor does not gain from the edit what his `can` drops.
     const contribution = (allowed: ReadonlySet<Role>, composition: readonly Permission[]) =>
-      holder.role !== null && allowed.has(holder.role) ? composition : [];
+      holder.role !== null && allowed.has(holder.role)
+        ? appliedSetPermissions(holder.role, composition)
+        : [];
     const subjectWith = (permissions: readonly Permission[]): AccessSubject => ({
       role: holder.role,
       counterpartyType: holder.counterpartyType,
@@ -606,9 +611,15 @@ function accessSubjectOf(
     // Пометки рядом с ролью — производное от кодов наборов (шаг 1c): выдача системного набора меняет
     // и их, и права, которые надстройка даёт внутри `can`.
     addons: systemAddonsOf(parts.map((part) => part.code)),
+    // The SQL twin drops what the matrix forbids an executor (`setPermissionAppliesSql`); without
+    // the same cut here a revoke preview would list rights as lost that his `can` never had, and
+    // the barriers would run on a subject the server does not build.
     grantPermissions: [
       ...new Set<Permission>(
-        parts.filter((part) => part.compatible).flatMap((part) => [...part.permissions]),
+        appliedSetPermissions(
+          role,
+          parts.filter((part) => part.compatible).flatMap((part) => [...part.permissions]),
+        ),
       ),
     ],
   };

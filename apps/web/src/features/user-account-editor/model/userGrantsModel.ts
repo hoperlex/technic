@@ -1,4 +1,5 @@
 import {
+  appliedSetPermissions,
   GRANT_MODULE_WIDE_SCOPE,
   OFFICE_EQUIPMENT_PROFILE_REGISTRY,
   OFFICE_EQUIPMENT_PROFILES,
@@ -294,8 +295,15 @@ export function grantAddedPermissions(input: {
 }): Permission[] {
   const { role, counterpartyType, catalog, selected } = input;
   const chosen = new Set(selected);
+  // The server drops what the matrix forbids a counterparty-scoped role when it computes the
+  // account's permissions (`setPermissionApplies`); the line must promise the same list.
   const grantPermissions = [
-    ...new Set(catalog.filter((g) => chosen.has(g.id)).flatMap((g) => g.permissions)),
+    ...new Set(
+      appliedSetPermissions(
+        role,
+        catalog.filter((g) => chosen.has(g.id)).flatMap((g) => g.permissions),
+      ),
+    ),
   ];
   const base = new Set(permissionsFor({ role, counterpartyType, grantPermissions: [] }));
   return permissionsFor({ role, counterpartyType, grantPermissions }).filter((p) => !base.has(p));

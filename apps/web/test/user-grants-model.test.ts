@@ -307,6 +307,47 @@ describe('строка «Добавится» (§6)', () => {
 
     expect(added).toEqual([]);
   });
+
+  /*
+   * O16, 07.12.2026: the server drops what the matrix forbids from the permissions a set gives a
+   * counterparty-scoped role, so the line must not promise an executor the full directory read or
+   * the waybill journal just because a set from before the ban still carries them. The same set
+   * keeps both lines for an employee — the control that the cut is the executor's alone.
+   */
+  describe('набор, выданный исполнителю до запрета матрицы', () => {
+    const LEGACY: GrantDto = {
+      ...CUSTOM,
+      id: ORDERING_ID,
+      code: 'legacy-directories',
+      name: 'Старый набор',
+      permissions: ['directories.read', 'waybills.read', 'wasteRequests.update'],
+      roles: ['operator', 'department'],
+    };
+
+    it('не обещает ему справочники и путевые листы, а право модуля заявок оставляет', () => {
+      const added = grantAddedPermissions({
+        role: 'operator',
+        counterpartyType: 'operator',
+        catalog: [LEGACY],
+        selected: [LEGACY.id],
+      });
+
+      expect(added).not.toContain('directories.read');
+      expect(added).not.toContain('waybills.read');
+      expect(added).toContain('wasteRequests.update');
+    });
+
+    it('сотруднику те же права показывает как есть', () => {
+      const added = grantAddedPermissions({
+        role: 'department',
+        counterpartyType: null,
+        catalog: [LEGACY],
+        selected: [LEGACY.id],
+      });
+
+      expect(added).toContain('waybills.read');
+    });
+  });
 });
 
 describe('назначения вне диапазона и неснимаемые', () => {

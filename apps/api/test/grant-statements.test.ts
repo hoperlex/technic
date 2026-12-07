@@ -20,6 +20,7 @@ vi.mock('../src/auth/sessions', () => ({ revokeAllForUsersTx: async () => {} }))
 const {
   assertGrantVersions,
   assignedGrantLimitIssue,
+  assignmentImpactOf,
   attributeGrantDelta,
   grantOperationOutcome,
   grantSubjectOf,
@@ -525,5 +526,93 @@ describe('раскладка итоговой дельты по событиям
       assigned: [],
     });
     expect(events).toEqual([{ operation: 'revoke', grantId: ID.a, added: [], removed: [] }]);
+  });
+});
+
+/*
+ * O16, 07.12.2026: for a counterparty-scoped role the server computes set permissions without those
+ * the grant-scope matrix forbids (`setPermissionAppliesSql`), so an executor holding a set from
+ * before the ban has none of them. The previews rebuild the subject in TypeScript from the set's
+ * composition; if they skipped the cut they would show the administrator rights as lost or gained
+ * that the executor's `can` never had.
+ */
+describe('набор, который матрица запрещает исполнителю, ему ничего не даёт (O16)', () => {
+  const directories: Permission = 'directories.read';
+  const waybills: Permission = 'waybills.read';
+  const waste: Permission = 'wasteRequests.update';
+  const legacy = {
+    roles: ['operator', 'department'] as const,
+    permissions: [directories, waybills],
+  };
+
+  function stateOf(role: 'operator' | 'department', permissions: Permission[]) {
+    return {
+      userId: ID.a,
+      fullName: 'Держатель',
+      role,
+      counterpartyType: role === 'operator' ? ('operator' as const) : null,
+      authVersion: 1,
+      isArchived: false,
+      assignments: [
+        {
+          assignmentId: 'assignment-1',
+          grantId: ID.b,
+          code: 'legacy',
+          name: 'Старый набор',
+          origin: 'manual' as const,
+          compatible: true,
+          permissions,
+        },
+      ],
+    };
+  }
+
+  it('отзыв не называет потерянными права, которых у исполнителя не было', () => {
+    const impact = assignmentImpactOf({
+      state: stateOf('operator', [...legacy.permissions, waste]),
+      operation: 'revoke',
+      grantId: ID.b,
+      grantCode: 'legacy',
+      composition: {
+        permissions: [...legacy.permissions, waste],
+        unknownPermissions: [],
+        roles: ['operator'],
+      },
+    });
+    expect(impact.delta.removed).not.toContain(directories);
+    expect(impact.delta.removed).not.toContain(waybills);
+    // The right of a module the executor works in still counts: the cut is the matrix's, not blanket.
+    expect(impact.delta.removed).toContain(waste);
+    expect(impact.permissionsAfter).not.toContain(directories);
+  });
+
+  it('тот же отзыв у сотрудника называет путевые листы потерянными', () => {
+    const impact = assignmentImpactOf({
+      state: stateOf('department', [...legacy.permissions]),
+      operation: 'revoke',
+      grantId: ID.b,
+      grantCode: 'legacy',
+      composition: {
+        permissions: [...legacy.permissions],
+        unknownPermissions: [],
+        roles: ['department'],
+      },
+    });
+    expect(impact.delta.removed).toContain(waybills);
+  });
+
+  it('итог выдачи исполнителю не считает запрещённое ему право добавленным', () => {
+    const outcome = grantOperationOutcome({
+      before: { role: 'operator', counterpartyType: 'operator', grants: [] },
+      after: {
+        role: 'operator',
+        counterpartyType: 'operator',
+        grants: [grant(ID.b, { roles: ['operator'], permissions: [directories, waybills, waste] })],
+      },
+      assigned: [],
+    });
+    expect(outcome.delta.added).toEqual([waste]);
+    expect(outcome.permissionsAfter).not.toContain(directories);
+    expect(outcome.permissionsAfter).not.toContain(waybills);
   });
 });
