@@ -11,7 +11,9 @@ import { type FilterDefinition } from '@shared/ui';
  *
  * A module of its own (the `UserAuditFilters` way): the tab keeps the data work — queries, the
  * card form, mutations and removal confirmations — and reads without a hundred lines of filters.
- * One description draws the desktop strip and the phone sheet (ADR 0030, FSD plan §3.3).
+ * One description draws the desktop strip and the phone sheet (ADR 0030, FSD plan §3.3). The model
+ * search is not here: on the desktop it stays in its column header (19.10 decision), on the phone
+ * it is the panel's search line.
  *
  * The module does not query the option lists but takes them ready: the same sites and departments
  * stand in the card form, and a second query for them would be two answers to one question.

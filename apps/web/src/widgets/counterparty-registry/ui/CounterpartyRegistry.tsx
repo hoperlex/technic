@@ -70,6 +70,8 @@ export function CounterpartyRegistry(actions: CounterpartyRegistryActions) {
     <PageTableLayout
       filters={<FilterBar filters={[typeFilter, ...archiveFilter]} />}
       mobile={{
+        // The desktop asks this in a column header (`searchKeys`), which the 19.10 decision keeps
+        // apart from the filter strip; the phone has no headers, so its panel asks it here.
         search: {
           value: model.params.search,
           placeholder: 'Наименование или ИНН',
