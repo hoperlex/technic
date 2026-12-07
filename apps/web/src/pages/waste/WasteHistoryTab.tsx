@@ -1,14 +1,12 @@
 import { useState } from 'react';
-import { Alert, App, DatePicker, Select, Space } from 'antd';
+import { Alert, App } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import dayjs from 'dayjs';
 import {
   actsForCounterparty,
   allowedStatusTransitions,
   CLOSED_WASTE_STATUSES,
   parseWasteRequestNumberSearch,
   REQUEST_TYPES,
-  type RequestStatus,
   type RequestType,
   requestStatusLabels,
   requestTypeLabels,
@@ -22,6 +20,7 @@ import {
   wasteRequestKeys,
   wasteRequestsApi,
 } from '@entities/waste-request';
+import { FilterBar } from '@features/filter-bar';
 import { DataTable, DeferredSearchInput } from '@shared/ui';
 import { listQueryOptions } from '@shared/api';
 import { PageTableLayout } from '@shared/ui';
@@ -34,8 +33,6 @@ import { objectFilterOptionLabel, objectRecordsQuery } from '@entities/object';
 import { wasteHistoryCard, wasteHistoryColumns } from './wasteHistoryColumns';
 import { historySummaryItems } from './wasteHistorySummary';
 import { WasteRequestView } from '@widgets/waste-request-view';
-
-const DATE = 'YYYY-MM-DD';
 
 /**
  * Журнал закрытых заявок на вывоз (ADR 0135). Первая вкладка отвечает на «что сейчас везём», эта —
@@ -197,80 +194,24 @@ export function WasteHistoryTab() {
 
   const columns = wasteHistoryColumns(setViewRecord);
 
-  const filters = (
-    <Space size={[12, 8]} wrap>
-      {/* Раскрытый список шире поля: подпись с адресом длиннее любого разумного фильтра, и
-          обрезанная в многоточие она перестаёт отвечать на «та ли это площадка». Ширина задана не
-          здесь — правило одно на портал и живёт в корневом провайдере (ADR 0136). */}
-      <Select
-        allowClear
-        showSearch
-        optionFilterProp="label"
-        placeholder="Все площадки"
-        style={{ width: 240 }}
-        options={objectOptions}
-        value={params.objectId}
-        onChange={(v: string | undefined) => applyFilter({ objectId: v })}
-      />
-      <Select
-        allowClear
-        placeholder="Все типы заявок"
-        style={{ width: 220 }}
-        options={typeOptions}
-        onOpenChange={(open) => open && openTypes()}
-        value={params.requestType as RequestType | undefined}
-        onChange={(v: RequestType | undefined) => applyFilter({ requestType: v })}
-      />
-      <Select
-        allowClear
-        placeholder="Завершённые и отменённые"
-        style={{ width: 215 }}
-        options={CLOSED_WASTE_STATUSES.map((s) => ({ value: s, label: requestStatusLabels[s] }))}
-        value={params.status as RequestStatus | undefined}
-        onChange={(v: RequestStatus | undefined) => applyFilter({ status: v })}
-      />
-      {isOperator ? null : (
-        <Select
-          allowClear
-          showSearch
-          optionFilterProp="label"
-          placeholder="Все исполнители"
-          style={{ width: 220 }}
-          options={operatorOptions}
-          value={params.operatorCounterpartyId}
-          onChange={(v: string | undefined) => applyFilter({ operatorCounterpartyId: v })}
-        />
-      )}
-      {/* Период — по дате подачи: журнал за месяц это «что вывозили в этом месяце», а не «что в
-          нём успели закрыть». */}
-      <DatePicker.RangePicker
-        format="DD.MM.YYYY"
-        style={{ width: 250 }}
-        allowEmpty={[true, true]}
-        placeholder={['Подача с', 'по']}
-        value={[
-          params.deliveryFrom ? dayjs(params.deliveryFrom) : null,
-          params.deliveryTo ? dayjs(params.deliveryTo) : null,
-        ]}
-        onChange={(range) =>
-          applyFilter({
-            deliveryFrom: range?.[0]?.format(DATE),
-            deliveryTo: range?.[1]?.format(DATE),
-          })
-        }
-      />
-      <DeferredSearchInput
-        allowClear
-        style={{ width: 180 }}
-        placeholder="№ заявки"
-        value={numInput}
-        onChange={(value) => applyNumFilter(value ?? '')}
-      />
-    </Space>
-  );
-
-  /** Те же фильтры описаниями — для шита на телефоне (ADR 0030). */
-  const mobileFilters: FilterDefinition[] = [
+  /**
+   * The request number: typed as people say it («М-128»), sent parsed. Both sides show the typed
+   * text and one hint (owner, 07.12.2026).
+   */
+  const numFilter: FilterDefinition = {
+    kind: 'text',
+    key: 'num',
+    label: '№ заявки',
+    value: numInput || undefined,
+    placeholder: 'Например, М-128',
+    onChange: (v) => applyNumFilter(v ?? ''),
+  };
+  /**
+   * One description draws the desktop strip and the phone sheet (ADR 0030, FSD plan §3.3). The
+   * number stands apart in the strip's search slot: a typed number applies after a pause there,
+   * while the strip's own text field would fetch a page on every key.
+   */
+  const strip: FilterDefinition[] = [
     {
       kind: 'select',
       key: 'objectId',
@@ -278,6 +219,10 @@ export function WasteHistoryTab() {
       value: params.objectId,
       options: objectOptions,
       placeholder: 'Все площадки',
+      // The open list is wider than the field: a label with an address cut to an ellipsis no longer
+      // answers «is it that site». The width rule is one for the portal, in the root provider
+      // (ADR 0136).
+      width: 240,
       onChange: (v) => applyFilter({ objectId: v }),
     },
     {
@@ -288,6 +233,8 @@ export function WasteHistoryTab() {
       options: typeOptions,
       onOpen: openTypes,
       placeholder: 'Все типы заявок',
+      width: 220,
+      searchable: false,
       onChange: (v) => applyFilter({ requestType: v }),
     },
     {
@@ -297,6 +244,8 @@ export function WasteHistoryTab() {
       value: params.status,
       options: CLOSED_WASTE_STATUSES.map((s) => ({ value: s, label: requestStatusLabels[s] })),
       placeholder: 'Завершённые и отменённые',
+      width: 215,
+      searchable: false,
       onChange: (v) => applyFilter({ status: v }),
     },
     ...(isOperator
@@ -309,34 +258,63 @@ export function WasteHistoryTab() {
             value: params.operatorCounterpartyId,
             options: operatorOptions,
             placeholder: 'Все исполнители',
+            width: 220,
             onChange: (v: string | undefined) => applyFilter({ operatorCounterpartyId: v }),
           },
         ]),
     {
+      // By the delivery date: a month's journal answers «what was taken away this month», not
+      // «what got closed in it».
       kind: 'dateRange',
       key: 'period',
       label: 'Период подачи',
       from: params.deliveryFrom,
       to: params.deliveryTo,
+      placeholder: ['Подача с', 'по'],
+      width: 250,
       onChange: (deliveryFrom, deliveryTo) => applyFilter({ deliveryFrom, deliveryTo }),
     },
-    {
-      kind: 'text',
-      key: 'num',
-      label: '№ заявки',
-      value: params.num != null ? String(params.num) : undefined,
-      placeholder: 'Например, М-128',
-      onChange: (v) => applyNumFilter(v ?? ''),
-    },
   ];
+  /**
+   * «Сбросить» (owner, 07.12.2026) returns the journal to how it opens: the account's sole site
+   * stays chosen, as the opening default puts it (ADR 0039).
+   */
+  const unfiltered = {
+    objectId: soleObjectId ?? undefined,
+    requestType: undefined,
+    status: undefined,
+    operatorCounterpartyId: undefined,
+    num: undefined,
+    deliveryFrom: undefined,
+    deliveryTo: undefined,
+  };
+  const filtered =
+    numInput !== '' || Object.entries(unfiltered).some(([key, value]) => params[key] !== value);
+  const resetFilters = () => {
+    setNumInput('');
+    applyFilter(unfiltered);
+  };
 
   const card = wasteHistoryCard(setViewRecord);
 
   return (
     <PageTableLayout
-      filters={filters}
+      filters={
+        <FilterBar
+          filters={strip}
+          search={
+            <DeferredSearchInput
+              style={{ width: 180 }}
+              placeholder={numFilter.placeholder}
+              value={numInput}
+              onChange={(value) => applyNumFilter(value ?? '')}
+            />
+          }
+          reset={{ active: filtered, onClick: resetFilters }}
+        />
+      }
       mobile={{
-        filters: mobileFilters,
+        filters: [...strip, numFilter],
         sort: {
           options: sortOptionsFrom(columns, { num: 'Номер заявки', deliveryAt: 'Дата подачи' }),
           sortBy: params.sortBy,
