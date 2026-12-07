@@ -76,13 +76,20 @@ export function ListToolbar({
   );
 }
 
-function SearchField({ value, placeholder, onChange }: NonNullable<MobileListControls['search']>) {
+function SearchField({
+  value,
+  placeholder,
+  onChange,
+  applyOn,
+}: NonNullable<MobileListControls['search']>) {
   return (
     <DeferredSearchInput
       value={value}
-      prefix={<SearchOutlined />}
+      // The submit mode carries its own search button; a magnifier in front of it would say it twice.
+      prefix={applyOn === 'enter' ? undefined : <SearchOutlined />}
       placeholder={placeholder ?? 'Поиск'}
       onChange={onChange}
+      applyOn={applyOn}
     />
   );
 }

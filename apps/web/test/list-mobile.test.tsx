@@ -477,6 +477,48 @@ describe('deferred desktop search', () => {
 });
 
 /**
+ * Search applied on the submit key (owner, 07.12.2026, X4): the typed text waits for Enter or the
+ * search button, never for a pause, and clearing applies at once. The same field serves the
+ * desktop strip and the phone panel, so both are pinned here.
+ */
+describe('search applied on submit', () => {
+  it('waits for Enter, sends the trimmed text once, applies a clear at once, follows the list', async () => {
+    vi.useFakeTimers();
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <DeferredSearchInput value={undefined} onChange={onChange} applyOn="enter" />,
+    );
+    const field = screen.getByRole('searchbox');
+
+    fireEvent.change(field, { target: { value: 'ЕК 123 ' } });
+    await act(async () => vi.advanceTimersByTime(1000));
+    expect(onChange).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(field, { key: 'Enter', keyCode: 13 });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('ЕК 123');
+
+    rerender(<DeferredSearchInput value="ЕК 123" onChange={onChange} applyOn="enter" />);
+    fireEvent.change(field, { target: { value: '' } });
+    expect(onChange).toHaveBeenLastCalledWith(undefined);
+
+    rerender(<DeferredSearchInput value="сброшено списком" onChange={onChange} applyOn="enter" />);
+    expect((field as HTMLInputElement).value).toBe('сброшено списком');
+    vi.useRealTimers();
+  });
+
+  it('the phone panel shows a search button and applies on it', () => {
+    setViewport(MOBILE_VIEWPORT);
+    const onChange = vi.fn();
+    render(<ListToolbar search={{ value: undefined, onChange, applyOn: 'enter' }} />);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'ПТС' } });
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(document.querySelector('.ant-input-search-btn')!);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('ПТС');
+    setViewport(DESKTOP_VIEWPORT);
+  });
+});
+
+/**
  * Шапка списка на телефоне (ADR 0030) — и та её особенность, из-за которой действие пропадает с
  * узкого экрана молча.
  *

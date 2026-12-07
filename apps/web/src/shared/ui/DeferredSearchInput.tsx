@@ -9,10 +9,22 @@ type DeferredSearchInputProps = Omit<
 > & {
   value: string | undefined;
   onChange: (value: string | undefined) => void;
+  /**
+   * When the typed text reaches the list. `pause` (the default) — after a short pause in typing.
+   * `enter` — only on Enter or the search button, which the field then shows (owner, 07.12.2026,
+   * X4: lists searched by a whole number or name, where every pause would fetch a useless page).
+   * Clearing applies at once in both modes: there is nothing left to finish typing.
+   */
+  applyOn?: 'pause' | 'enter';
 };
 
 /** Keep the draft visible while a server list catches up with the submitted search. */
-export function DeferredSearchInput({ value, onChange, ...inputProps }: DeferredSearchInputProps) {
+export function DeferredSearchInput({
+  value,
+  onChange,
+  applyOn = 'pause',
+  ...inputProps
+}: DeferredSearchInputProps) {
   const [text, setText] = useState(value ?? '');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const submitted = useRef<string | undefined>(value);
@@ -33,6 +45,21 @@ export function DeferredSearchInput({ value, onChange, ...inputProps }: Deferred
     submitted.current = next;
     onChange(next);
   };
+
+  if (applyOn === 'enter') {
+    return (
+      <Input.Search
+        {...inputProps}
+        allowClear
+        value={text}
+        onChange={(event) => {
+          setText(event.target.value);
+          if (event.target.value === '') send('');
+        }}
+        onSearch={(typed) => send(typed)}
+      />
+    );
+  }
 
   return (
     <Input
