@@ -10,24 +10,41 @@ import type * as SchemaNs from '../src/db/schema';
 import type * as SessionsNs from '../src/auth/sessions';
 
 /**
- * Lock order `users` → `refresh_sessions` → `portal_sessions` against a scope change (ADR 0261,
- * decision 1), as pairs of real transactions.
+ * Lock order of the session tables (ADR 0261, decision 1), as pairs of real transactions. The
+ * order is `users` → `refresh_sessions` → `portal_sessions`; this file proves two different things
+ * about it, and the pairs of each kind hold a different row.
  *
- * The scope change here is what a department-sites edit does: `auth_version + 1` on the account row
- * and, in the SAME transaction, `revokeAllForUsersTx`. Every path that creates or revokes sessions
- * has to meet it in that order; the opposite order is a deadlock that PostgreSQL breaks by rolling
- * one side back, which the person sees as a random 500. The pairs below are sign-in, reuse
- * detection and logout, each against a scope change, and for sign-in both orders of arrival.
+ * **1. `users` first — pairs on the account row.** The holder keeps the account row; a scope change
+ * (`auth_version + 1` and, in the SAME transaction, `revokeAllForUsersTx`, as a department-sites
+ * edit does) and one session path queue behind it. Sign-in (both orders of arrival), the exchange
+ * (both orders), reuse detection and logout are each paired with the scope change. Every one of
+ * these pairs serializes on the `users` row, so they prove that each path TAKES that lock before
+ * it touches a session table, and that its end state is right. They cannot show the order of the
+ * two session tables: the account lock hides it.
  *
- * **What is asserted.** Per pair: neither side died with `40P01` or any other error, and the end
- * state keeps the promise "after a scope change no session of the account is alive unless it was
- * born after the change". The database-wide deadlock counter is NOT compared — it is shared by every
- * db test file running against the same database.
+ * **2. `refresh_sessions` before `portal_sessions` — pairs on a refresh row.** The holder keeps the
+ * live refresh row of a family, NOT the account row, so `users` is not what the rivals wait for.
+ * Reuse detection and logout are each paired with the post-commit `revokeAllForUser`, in both
+ * orders. A path that updated the portal table first would hold a portal row while it waits for the
+ * refresh row, and the rival, served first, would then need that portal row: a deadlock, which
+ * PostgreSQL breaks by rolling one side back, and which the person sees as a random 500. Both
+ * orders are needed, because each reveals a different path with the wrong order.
  *
- * **How the pair is synchronized — and why not `pg_sleep`.** A third session holds the account row;
- * both rivals park on their first lock; a barrier waits (by `pg_blocking_pids`, so it counts only
- * the waiters of THIS holder) until both queue; the holder is released. The queue is FIFO, so who
- * wins is who was started first, not who was lucky. The technique is the one of
+ * **3. Logout of two accounts.** A refresh cookie of one account with a session cookie of another is
+ * finished account by account, not in one transaction that would lock two `users` rows: the first
+ * account's revoke is committed while the second waits.
+ *
+ * **What is NOT proved.** The post-commit race of `revokeAllForUser` with a sign-in whose password
+ * check ran before it (ADR 0261, decision 1, «One exception, old and unchanged»): that path takes no
+ * `users` lock by design. Neither is the database-wide deadlock counter compared — it is shared by
+ * every db test file running against the same database. Per pair the assertion is that neither side
+ * died with `40P01` or any other error and that the end state keeps the promise "after a scope
+ * change or a family revoke no session is alive unless it was born after it".
+ *
+ * **How a pair is synchronized — and why not `pg_sleep`.** A third session holds the row; both
+ * rivals park on their first lock; a barrier waits (by `pg_blocking_pids`, so it counts only the
+ * waiters of THIS holder) until both queue; the holder is released. The queue is FIFO, so who wins
+ * is who was started first, not who was lucky. The technique is the one of
  * `session-locking.db.test.ts`, which has the full argument.
  *
  * Run (the migrations are applied by the test itself):
@@ -127,18 +144,26 @@ async function changeScope(userId: string): Promise<void> {
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** A third session that holds the account row while the rivals queue behind it. */
-async function openHolder(userId: string): Promise<{ pid: number; release: () => Promise<void> }> {
+/** The row a holder keeps: an account, or a refresh session. A closed list, so it is safe in SQL. */
+interface HolderTarget {
+  table: 'users' | 'refresh_sessions';
+  id: string;
+}
+
+/** A third session that holds a row while the rivals queue behind it. */
+async function openHolder(
+  target: HolderTarget,
+): Promise<{ pid: number; release: () => Promise<void> }> {
   const client = new pg.Client({ connectionString: DB_URL });
   await client.connect();
   const pid = Number(
     (await client.query<{ pid: string }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid,
   );
   await client.query('BEGIN');
-  // `FOR NO KEY UPDATE` is what `UPDATE users SET auth_version` takes: it conflicts with the
-  // `FOR SHARE` of issuing sessions and not with the `FOR KEY SHARE` of the foreign keys, so it
-  // parks the code under test on ITS lock and not on a foreign-key check.
-  await client.query('SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE', [userId]);
+  // `FOR NO KEY UPDATE` is what an `UPDATE` of the row takes: it conflicts with the `FOR SHARE` of
+  // issuing sessions and with the update of a revoke, and not with the `FOR KEY SHARE` of the
+  // foreign keys, so it parks the code under test on ITS lock and not on a foreign-key check.
+  await client.query(`SELECT id FROM ${target.table} WHERE id = $1 FOR NO KEY UPDATE`, [target.id]);
   let closed = false;
   return {
     pid,
@@ -172,9 +197,10 @@ async function waitBlockedBy(pid: number, expected: number, what: string): Promi
     if (seen >= expected) return;
     if (Date.now() > deadline) {
       throw new Error(
-        `${what}: expected ${expected} sessions to queue behind the account row, saw ${seen}. ` +
-          'A path that does not lock the account row (FOR SHARE) does not queue and inserts its ' +
-          'session past the snapshot of the scope change.',
+        `${what}: expected ${expected} sessions to queue behind the held row, saw ${seen}. ` +
+          'A path that does not take that lock does not queue: on the account row it inserts its ' +
+          'session past the snapshot of the scope change (no FOR SHARE), on a refresh row it ' +
+          'revokes without waiting for it.',
       );
     }
     await wait(25);
@@ -203,16 +229,19 @@ function deadlockOf(error: unknown): string | null {
 }
 
 /**
- * Runs two operations against one account: both queue behind the holder in the order given, the
- * holder is released, and both outcomes are returned. `first` queues first and so is served first.
+ * Runs two operations against one held row (an account by default): both queue behind the holder in
+ * the order given, the holder is released, and both outcomes are returned. `first` queues first and
+ * so is served first.
  */
 async function race<A, B>(
-  userId: string,
+  target: string | HolderTarget,
   first: () => Promise<A>,
   second: () => Promise<B>,
   what: string,
 ): Promise<{ first: Outcome<A>; second: Outcome<B> }> {
-  const holder = await openHolder(userId);
+  const holder = await openHolder(
+    typeof target === 'string' ? { table: 'users', id: target } : target,
+  );
   try {
     const a = capture(first());
     await waitBlockedBy(holder.pid, 1, `${what}: first`);
@@ -396,6 +425,113 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
       expect(first.ok, String(!first.ok && first.error)).toBe(true);
       expect(second.ok, String(!second.ok && second.error)).toBe(true);
       expect(await liveCounts(userId)).toEqual({ refresh: 0, portal: 0 });
+    },
+    TEST_TIMEOUT_MS,
+  );
+  /**
+   * A family with a live successor that is old enough for the old token to count as stolen, plus a
+   * session of another family of the same account (what a second browser would hold).
+   */
+  async function familyWithLiveRow(userId: string) {
+    const issued = await ctx.sessions.issueSignInSessions(userId);
+    const live = await ctx.sessions.rotateRefreshSession(issued.refresh.token);
+    // Replayed later than the 30 s window of ADR 0261, or the replay would be a parallel rotation.
+    await ctx.db.execute(
+      sql`UPDATE refresh_sessions SET created_at = now() - interval '2 minutes' WHERE id = ${live.sessionId}`,
+    );
+    await ctx.sessions.issueSignInSessions(userId);
+    return { stolen: issued.refresh.token, liveRefresh: live, portal: issued.portal };
+  }
+
+  type SecondLevelPath = 'reuse' | 'logout' | 'revokeAll';
+  const SECOND_LEVEL_PAIRS: [SecondLevelPath, SecondLevelPath][] = [
+    ['reuse', 'revokeAll'],
+    ['revokeAll', 'reuse'],
+    ['logout', 'revokeAll'],
+    ['revokeAll', 'logout'],
+  ];
+
+  /**
+   * The holder keeps the LIVE REFRESH ROW, not the account: every path below meets it only in the
+   * refresh table (the account lock is shared and free), so what is measured is the order of the
+   * two session tables. Each path then goes on to the portal table; the one served first holds the
+   * refresh row while it takes the portal rows, and the one served second must not hold a portal
+   * row it will need the refresh row after.
+   */
+  it.each(SECOND_LEVEL_PAIRS)(
+    'on the refresh row, %s then %s: no deadlock, nothing left alive',
+    async (firstPath, secondPath) => {
+      const userId = await newUser();
+      const family = await familyWithLiveRow(userId);
+      const run = (path: SecondLevelPath): (() => Promise<unknown>) => {
+        switch (path) {
+          case 'reuse':
+            return () => ctx.sessions.rotateRefreshSession(family.stolen);
+          case 'logout':
+            return () =>
+              ctx.sessions.revokeSessionsOnLogout({
+                refresh: family.liveRefresh.token,
+                portal: family.portal.token,
+              });
+          case 'revokeAll':
+            return () => ctx.sessions.revokeAllForUser(userId);
+        }
+      };
+      const { first, second } = await race(
+        { table: 'refresh_sessions', id: family.liveRefresh.sessionId },
+        run(firstPath),
+        run(secondPath),
+        `${firstPath}, then ${secondPath}`,
+      );
+      for (const [label, path, outcome] of [
+        ['first', firstPath, first],
+        ['second', secondPath, second],
+      ] as const) {
+        expectNoDeadlock(`${label} (${path})`, outcome);
+        if (path === 'reuse') {
+          // Reuse is answered with a 401 by design; the point is that it is not a 500.
+          expect(!outcome.ok && (outcome.error as { statusCode?: number }).statusCode).toBe(401);
+        } else {
+          expect(outcome.ok, String(!outcome.ok && outcome.error)).toBe(true);
+        }
+      }
+      expect(await liveCounts(userId)).toEqual({ refresh: 0, portal: 0 });
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'logout with the refresh cookie of one account and the session cookie of another finishes the first account before the second',
+    async () => {
+      const a = await newUser();
+      const b = await newUser();
+      const ofA = await ctx.sessions.issueSignInSessions(a);
+      const ofB = await ctx.sessions.issueSignInSessions(b);
+      // B's account row is held: B's part of the logout must wait. If both accounts were handled in
+      // one transaction, A's revoke would not be visible while B's part waits — and the two `users`
+      // locks of one transaction are what a scope change on both accounts could turn into a
+      // deadlock.
+      const holder = await openHolder({ table: 'users', id: b });
+      try {
+        const logout = capture(
+          ctx.sessions.revokeSessionsOnLogout({
+            refresh: ofA.refresh.token,
+            portal: ofB.portal.token,
+          }),
+        );
+        await waitBlockedBy(holder.pid, 1, 'logout of two accounts');
+        // A's family and the portal session bound to it are already committed away.
+        expect(await liveCounts(a)).toEqual({ refresh: 0, portal: 0 });
+        expect(await liveCounts(b)).toEqual({ refresh: 1, portal: 1 });
+
+        await holder.release();
+        const outcome = await logout;
+        expect(outcome.ok, String(!outcome.ok && outcome.error)).toBe(true);
+        // B's presented session is gone; B's refresh token was not presented, so it lives.
+        expect(await liveCounts(b)).toEqual({ refresh: 1, portal: 0 });
+      } finally {
+        await holder.release();
+      }
     },
     TEST_TIMEOUT_MS,
   );
