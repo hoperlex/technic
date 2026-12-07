@@ -116,7 +116,10 @@ function renderFilter(filter: FilterDefinition): ReactNode {
  * `search` (a one-off question to the list, not a slice to work in), then the reset of the whole
  * set (ADR 0139; absent — no button, for a list whose filters live one session), then `extra` — an
  * action over the very slice set to its left, such as an export, which away from the fields would
- * read as «everything».
+ * read as «everything». Not only actions: a list may put there a control that a descriptor cannot
+ * draw but the desktop order wants after the fields. The waste feed does: its «Требуют разбора»
+ * button with a tooltip and its request-number search stand in `extra`, while the phone sheet
+ * gets both as descriptors.
  */
 export function FilterBar({
   leading,
