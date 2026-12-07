@@ -6,12 +6,11 @@ import {
   clear as clearSession,
   isMaintenanceModeActive,
   onExpired,
-  onRefreshedUser,
   startSession,
 } from '@shared/api';
 import { apiError, json, mockHttp } from './http';
 import { authUser } from './factories/auth';
-import { noSession, unauthorized } from './session-routes';
+import { noSession, signInTab, unauthorized } from './session-routes';
 
 /**
  * A 401 in the middle of work (ADR 0261, decision 9): before the session is declared over, the
@@ -30,16 +29,8 @@ const OK = () => json({ items: [], total: 0, page: 1, pageSize: 100 });
 
 afterEach(() => __resetMaintenanceModeForTests());
 
-/** Sign the tab in as `user` and count how often the session was declared over. */
-function signedIn(user = USER_A) {
-  startSession(user.id);
-  const state = { expired: 0, published: [] as unknown[] };
-  onExpired(() => {
-    state.expired += 1;
-  });
-  onRefreshedUser((u) => state.published.push(u));
-  return state;
-}
+/** Sign the tab in as the first user and watch how its session is announced. */
+const signedIn = (user = USER_A) => signInTab(user);
 
 describe('the session is alive: only the cookie was replaced', () => {
   it('repeats the request once and publishes the account the check brought', async () => {

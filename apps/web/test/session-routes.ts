@@ -10,6 +10,7 @@
  */
 import { vi } from 'vitest';
 import { PORTAL_CSRF_COOKIE_NAMES, type AuthUser } from '@technic/contracts';
+import { onExpired, onRefreshedUser, startSession } from '@shared/api';
 import { apiError, json, type MockResponse, type RouteMap } from './http';
 
 export const unauthorized = (): MockResponse =>
@@ -71,4 +72,18 @@ export function stubPageReload(): () => void {
 /** Called after each test by `setup.ts`: a stubbed location must not outlive the test that stubbed it. */
 export function restorePageReload(): void {
   restoreLocation?.();
+}
+
+/**
+ * Sign the tab in as `user` the way a sign-in does — the transport then knows whose session it
+ * judges — and watch the two things the session announces: its end and a re-read account.
+ */
+export function signInTab(user: AuthUser) {
+  startSession(user.id);
+  const seen = { expired: 0, published: [] as unknown[] };
+  onExpired(() => {
+    seen.expired += 1;
+  });
+  onRefreshedUser((published) => seen.published.push(published));
+  return seen;
 }
