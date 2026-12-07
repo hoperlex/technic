@@ -74,8 +74,10 @@ export function useWaybillFormFilter({
       mode="multiple"
       allowClear
       placeholder="Все бланки"
-      // Три коротких тега помещаются целиком; поиска у поля нет намеренно — искать в списке из
-      // трёх строк нечего, а строка ввода отняла бы место у самих тегов.
+      // No search on purpose (owner, 07.12.2026): there is nothing to look for among three short
+      // forms, and a typing cursor would only take room from the tags. A multiple antd Select
+      // searches by default, so the flag must be explicit — without it the field searched anyway.
+      showSearch={false}
       style={{ width: 220 }}
       maxTagCount="responsive"
       options={FORM_OPTIONS}
@@ -98,6 +100,8 @@ export function useWaybillFormFilter({
     placeholder: 'Все бланки',
     // The strip's width (`FilterBar`) for the lists that draw this filter from the description.
     width: 220,
+    // The same no-search rule as the hand-drawn field above, for the lists drawn by `FilterBar`.
+    searchable: false,
     onChange: pick,
   };
 

@@ -73,8 +73,9 @@ describe('Гараж, водители: отборы', () => {
       { kind: 'select', placeholder: 'Любое состояние', width: '180px', searchable: false },
       { kind: 'select', placeholder: 'Любые документы', width: '190px', searchable: false },
       { kind: 'multiSelect', placeholder: 'Все объекты', width: '300px', searchable: true },
-      // A multiple select searches unless told not to, and this one never was: X1 keeps it so.
-      { kind: 'multiSelect', placeholder: 'Все бланки', width: '220px', searchable: true },
+      // No search among three forms (owner, 07.12.2026): a multiple select searches by default,
+      // so the descriptor says so explicitly.
+      { kind: 'multiSelect', placeholder: 'Все бланки', width: '220px', searchable: false },
     ]);
 
     await pickInStrip('Любое состояние', 'свободен');
