@@ -54,9 +54,10 @@ export const PERMISSIONS = [
   'directories.read',
   /**
    * The external executor's read of the directories (owner decision O16, answered 04.12.2026):
-   * sites without their waste operators, all departments, and id + name of the counterparties of
-   * the executor's OWN type. The handlers of those three lists shape the answer for whoever holds
-   * this right without `directories.read`; every other directory door stays behind
+   * sites without their waste operators, all departments by code and name only, and the
+   * counterparties of the executor's OWN type without INN, e-mail, comment, synonyms or site
+   * links. The handlers of those three lists shape the answer for whoever holds this right
+   * without `directories.read`; every other directory door stays behind
    * `directories.read`, so a door nobody narrowed answers an executor 403 instead of the whole
    * company. It comes from the counterparty type (`COUNTERPARTY_TYPE_PERMISSIONS`) and never from
    * a set: it is not grantable (`NON_GRANTABLE_PERMISSIONS`, 07.12.2026), and the grant-scope cell

@@ -441,7 +441,7 @@ export const ACCESS_MANIFEST = {
   'GET /api/v1/departments': {
     kind: 'anyOf',
     anyOf: ['directories.read', 'directories.readLimited'],
-    why: 'Every executor filters by department; the rows carry only code and name',
+    why: 'Every executor filters by department; the narrow reader gets code and name only, no heads or sites',
   },
   'POST /api/v1/departments': { kind: 'permissions', allOf: ['directories.write'] },
   'PATCH /api/v1/departments/:id': { kind: 'permissions', allOf: ['directories.write'] },

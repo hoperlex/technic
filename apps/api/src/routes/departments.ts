@@ -20,6 +20,7 @@ import {
 import { err } from '../lib/errors';
 import { writeAudit, writeAuditTx } from '../lib/audit';
 import { requirePrincipal } from '../auth/plugin';
+import { readsDirectoriesNarrowly } from '../lib/access';
 import { orderByFrom, pageParams, searchCondition } from '../lib/pagination';
 import { registerPurgeRoute } from '../services/directory-purge';
 import {
@@ -132,8 +133,10 @@ export default async function departmentsRoutes(app: FastifyInstance): Promise<v
   const canWrite = app.requirePermission('directories.write');
   /*
    * Without the list no department filter and no department name in a request list can be drawn.
-   * The narrow executor read opens it too and gets every department, unshaped (O16, Q3): a
-   * department row carries nothing beyond its code and name.
+   * The narrow executor read opens it too and gets every department by code and name only (O16,
+   * Q3, owner answer of 07.12.2026): a department's heads are named employees and its sites are the
+   * company's own addresses, and no executor screen draws either, so the handler answers a narrow
+   * reader `heads: []` and `objects: []` and does not even load them.
    */
   const canList = app.requireAnyPermission(['directories.read', 'directories.readLimited']);
 
@@ -164,10 +167,12 @@ export default async function departmentsRoutes(app: FastifyInstance): Promise<v
         db.select({ c: count() }).from(departments).where(where),
       ]);
       const ids = rows.map((row) => row.id);
-      const [objects, heads] = await Promise.all([
-        objectsByDepartmentIds(ids),
-        headsByDepartmentIds(ids),
-      ]);
+      // Empty maps, not a filtered copy: a narrow reader must never hold the data to leak, and the
+      // two lookups are the only place a head's name or a site id enters this answer.
+      const narrow = readsDirectoriesNarrowly(requirePrincipal(req));
+      const [objects, heads] = narrow
+        ? [new Map<string, DepartmentObjectRefDto[]>(), new Map<string, DepartmentDto['heads']>()]
+        : await Promise.all([objectsByDepartmentIds(ids), headsByDepartmentIds(ids)]);
       return {
         items: rows.map((row) => toDto(row, objects.get(row.id) ?? [], heads.get(row.id) ?? [])),
         total: Number(totalRows[0]!.c),

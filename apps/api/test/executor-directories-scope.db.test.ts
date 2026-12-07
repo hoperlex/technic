@@ -18,7 +18,7 @@ import type { db as AppDb } from '../src/db/client';
  * - counterparties: id and name of counterparties of ITS OWN TYPE only — no INN, e-mail, internal
  *   comment, synonyms or site links, and no other type at all (Q1);
  * - sites: all of them, but without the waste operators serving each site (Q2);
- * - departments: all, as before (Q3);
+ * - departments: all, by code and name only — no heads, no sites (Q3, owner answer of 07.12.2026);
  * - the vehicle lessor's fleet filter: only its own vehicles (Q4);
  * - waste prices: no price list; the price lookup only for the caller's own operator (Q5);
  * - the mechanization lessor: the same general rule as the others, not a separate closure (Q6);
@@ -83,7 +83,10 @@ interface Ctx {
   foreign: Record<ExecutorKind, SeededCounterparty>;
   /** A site served by both waste operators: its operator links are what Q2 strips. */
   objectId: string;
+  /** A department with one head and the site above: what an executor must not see of it. */
   departmentId: string;
+  departmentHeadId: string;
+  departmentHeadName: string;
   wasteTypeId: string;
   /** The price row of the executor's own waste operator: the one its completion window resolves. */
   ownTariffId: string;
@@ -248,6 +251,16 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
     const departmentRow = await db.execute<{ id: string }>(sql`
       INSERT INTO departments (code, name) VALUES (${`EXD-${RUN}`}, ${`Отдел исполнителей ${RUN}`})
       RETURNING id`);
+    const departmentId = departmentRow.rows[0]!.id;
+    const departmentHead = await makeUser('dept-head', 'department_head', null);
+    await db.execute(sql`
+      INSERT INTO user_departments (user_id, department_id, is_head)
+      VALUES (${departmentHead.id}, ${departmentId}, true)`);
+    await db.execute(sql`
+      INSERT INTO department_construction_objects (department_id, construction_object_id)
+      VALUES (${departmentId}, ${objectId})`);
+    const headNameRow = await db.execute<{ full_name: string }>(sql`
+      SELECT full_name FROM users WHERE id = ${departmentHead.id}`);
     const wasteTypeRow = await db.execute<{ id: string }>(sql`
       INSERT INTO waste_types (code, name) VALUES (${`exd_${RUN}`}, ${`Отходы исполнителей ${RUN}`})
       RETURNING id`);
@@ -306,7 +319,9 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
       setEmployee: { id: setEmployee.id, auth: await login(setEmployee.email) },
       admin: await login(adminUser.email),
       objectId,
-      departmentId: departmentRow.rows[0]!.id,
+      departmentId,
+      departmentHeadId: departmentHead.id,
+      departmentHeadName: headNameRow.rows[0]!.full_name,
       wasteTypeId,
       ownTariffId: await tariff(executors.operator.own.id, '1100.00'),
       foreignTariffId: await tariff(foreign.operator.id, '900.00'),
@@ -474,6 +489,33 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
       expect(res.body).not.toContain(ctx.executors.operator.own.id);
     });
 
+    /*
+     * Q3 (owner answer of 07.12.2026): a department reaches an executor as code and name. The head
+     * is a named employee and the site links are the company's own addresses; no executor screen
+     * draws either, so the lists answer `heads: []` and `objects: []`.
+     */
+    it.each(EXECUTOR_KINDS)('%s receives departments without heads and sites', async (kind) => {
+      const { auth } = ctx.executors[kind];
+      const res = await get(`${API}/departments?page=1&pageSize=500`, auth);
+      expect(res.statusCode, res.body).toBe(200);
+      const row = res.json().items.find((item: { id: string }) => item.id === ctx.departmentId) as
+        Record<string, unknown> | undefined;
+      expect(row).toMatchObject({ code: `EXD-${RUN}`, heads: [], objects: [] });
+      expect(res.body).not.toContain(ctx.departmentHeadId);
+      expect(res.body).not.toContain(ctx.departmentHeadName);
+      expect(res.body).not.toContain(ctx.objectId);
+    });
+
+    // The control of the case above: the same department carries both for the company, so the
+    // seed above is what the executor's answer is stripped of.
+    it('the same department carries its head and its site for the company', async () => {
+      const res = await get(`${API}/departments?page=1&pageSize=500`, ctx.admin);
+      expect(res.statusCode, res.body).toBe(200);
+      const row = res.json().items.find((item: { id: string }) => item.id === ctx.departmentId);
+      expect(row.heads).toEqual([{ id: ctx.departmentHeadId, fullName: ctx.departmentHeadName }]);
+      expect(row.objects.map((o: { id: string }) => o.id)).toEqual([ctx.objectId]);
+    });
+
     // Q4: the vehicle lessor's fleet is its own vehicles only.
     it('vehicle lessor does not receive another lessor’s vehicle', async () => {
       const { auth } = ctx.executors.vehicle_lessor;
@@ -536,6 +578,9 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
       expect(list.body).not.toContain(ctx.foreign.service.name);
       const objects = await get(`${API}/objects?page=1&pageSize=500`, auth);
       expect(objects.body).not.toContain(ctx.foreign.operator.id);
+      const departments = await get(`${API}/departments?page=1&pageSize=500`, auth);
+      expect(departments.statusCode, departments.body).toBe(200);
+      expect(departments.body).not.toContain(ctx.departmentHeadId);
       // A door behind the full read stays closed to him.
       expect((await get(`${API}/waste-tariffs?page=1&pageSize=500`, auth)).statusCode).toBe(403);
     });
