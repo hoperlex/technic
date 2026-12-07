@@ -96,6 +96,8 @@ export function useWaybillFormFilter({
     value,
     options: FORM_OPTIONS,
     placeholder: 'Все бланки',
+    // The strip's width (`FilterBar`) for the lists that draw this filter from the description.
+    width: 220,
     onChange: pick,
   };
 

@@ -83,6 +83,9 @@ export function useObjectsFilter({
     value,
     options: own,
     placeholder: 'Все объекты',
+    // Wider than its strip neighbours: a site names itself by code and name, and the chosen ones
+    // show as tags.
+    width: 300,
     loading: isLoading,
     onOpen: () => setOpened(true),
     // Фиксированные четыре, а не `responsive`: в шите поле во всю ширину, и теги растут вниз —

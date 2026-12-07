@@ -1,24 +1,25 @@
 import type { ReactNode } from 'react';
-import { Select, Space } from 'antd';
 import {
   GARAGE_DRIVER_STATES,
   garageDriverStateLabels,
   type GarageDriverState,
 } from '@technic/contracts';
+import { FilterBar } from '@features/filter-bar';
 import { useWaybillFormFilter } from '@features/waybill-form-filter';
 import { type FilterDefinition } from '@shared/ui';
 import { useObjectsFilter } from './objectsFilter';
 
 /**
- * Отбор вкладки «Водители»: полоса над таблицей и те же четыре фильтра описаниями для шита
- * телефона (`FilterDefinition`). Обе половины собирает одна функция — расходиться им негде: фильтр,
- * появившийся на десктопе и не появившийся в шите, здесь просто не заводится порознь.
+ * The «Водители» tab filters: one description draws the strip above the table and the phone sheet
+ * (ADR 0030, FSD plan §3.3), so a filter cannot appear on one side and be forgotten on the other.
+ * The name search is not here: on the desktop it stays in its column header (19.10 decision), on
+ * the phone it is the panel's search line.
  *
- * Отдельным файлом, а не строками в `GarageDriversTab.tsx`: у вкладки бюджет длины
- * (`quality-budget.json`), и разметка отбора вместе с описаниями в него не помещалась.
+ * A file of its own rather than lines in `GarageDriversTab.tsx`: the tab has a length budget
+ * (`quality-budget.json`) the filters did not fit in.
  *
- * Хук, а не обычная функция: площадки приходят запросом справочника, и звать его вкладка обязана
- * по правилам хуков — на верхнем уровне и всегда.
+ * A hook rather than a plain function: the sites come from a directory query, which the tab must
+ * call by the rules of hooks — at the top level and always.
  */
 
 const STATE_OPTIONS = GARAGE_DRIVER_STATES.map((state) => ({
@@ -58,30 +59,7 @@ export function useDriverFilters({
   const objectsFilter = useObjectsFilter({ objects: params.objects, onChange: applyFilter });
   const formFilter = useWaybillFormFilter({ forms: params.forms, onChange: applyFilter });
 
-  const bar = (
-    <Space size={[12, 8]} wrap>
-      <Select<GarageDriverState>
-        allowClear
-        placeholder="Любое состояние"
-        style={{ width: 180 }}
-        options={STATE_OPTIONS}
-        value={params.state}
-        onChange={(v) => applyFilter({ state: v })}
-      />
-      <Select<'complete' | 'incomplete'>
-        allowClear
-        placeholder="Любые документы"
-        style={{ width: 190 }}
-        options={DOCUMENT_OPTIONS}
-        value={params.documents}
-        onChange={(v) => applyFilter({ documents: v })}
-      />
-      {objectsFilter.controls}
-      {formFilter.controls}
-    </Space>
-  );
-
-  const mobile: FilterDefinition[] = [
+  const filters: FilterDefinition[] = [
     {
       kind: 'select',
       key: 'state',
@@ -89,6 +67,8 @@ export function useDriverFilters({
       value: params.state,
       options: [...STATE_OPTIONS],
       placeholder: 'Любое состояние',
+      width: 180,
+      searchable: false,
       onChange: (v) => applyFilter({ state: v as GarageDriverState | undefined }),
     },
     {
@@ -98,11 +78,13 @@ export function useDriverFilters({
       value: params.documents,
       options: DOCUMENT_OPTIONS,
       placeholder: 'Любые документы',
+      width: 190,
+      searchable: false,
       onChange: (v) => applyFilter({ documents: v as 'complete' | 'incomplete' | undefined }),
     },
     objectsFilter.mobileFilter,
     formFilter.mobileFilter,
   ];
 
-  return { bar, mobile };
+  return { bar: <FilterBar filters={filters} />, mobile: filters };
 }
