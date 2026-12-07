@@ -51,6 +51,23 @@ export type FilterDefinition =
       value: string | undefined;
       options: (FilterOption | FilterOptionGroup)[];
       placeholder?: string;
+      /**
+       * The desktop strip's own hint where it differs from the sheet's (owner, 07.12.2026, X6): the
+       * strip has no caption, so its hint names the field («Вид»), while the sheet captions the
+       * field and its hint names the empty choice («Любой вид»).
+       */
+      desktopPlaceholder?: string;
+      /**
+       * `false` — the strip's field takes no typing (owner, 07.12.2026, X1): a list of a few short
+       * choices gains nothing from a search box. The sheet keeps its own behaviour.
+       */
+      searchable?: boolean;
+      /**
+       * `false` — the strip's field cannot be emptied (X5): its value always names a choice, and
+       * «all» is one of the options rather than an empty field. Set `isActive` with it, or the
+       * phone badge counts the stand-in as a filter. The sheet keeps its clear cross.
+       */
+      clearable?: boolean;
       loading?: boolean;
       onChange: (value: string | undefined) => void;
     })
@@ -64,6 +81,8 @@ export type FilterDefinition =
       value: string[];
       options: (FilterOption | FilterOptionGroup)[];
       placeholder?: string;
+      /** As for `select`: `false` keeps the strip's field free of a search box (X1). */
+      searchable?: boolean;
       loading?: boolean;
       /** Сколько тегов видно до «+N». */
       maxTagCount?: number;
@@ -75,6 +94,8 @@ export type FilterDefinition =
       kind: 'text';
       value: string | undefined;
       placeholder?: string;
+      /** As for `select`: the strip's hint where it differs from the sheet's (X6). */
+      desktopPlaceholder?: string;
       onChange: (value: string | undefined) => void;
     })
   | (FilterBase & {
@@ -134,6 +155,8 @@ export interface MobileSearchControl {
   value: string | undefined;
   placeholder?: string;
   onChange: (value: string | undefined) => void;
+  /** As on the desktop (`DeferredSearchInput`): `enter` applies the search on the submit key only. */
+  applyOn?: 'pause' | 'enter';
 }
 
 export interface MobileListControls {

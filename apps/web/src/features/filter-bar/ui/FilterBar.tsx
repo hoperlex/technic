@@ -22,11 +22,11 @@ function renderFilter(filter: FilterDefinition): ReactNode {
       return (
         <Select
           key={filter.key}
-          allowClear
-          showSearch
+          allowClear={filter.clearable !== false}
+          showSearch={filter.searchable !== false}
           optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
           style={{ width: filter.width ?? WIDTH.select }}
-          placeholder={filter.placeholder ?? filter.label}
+          placeholder={filter.desktopPlaceholder ?? filter.placeholder ?? filter.label}
           options={filter.options}
           loading={filter.loading}
           disabled={filter.disabled}
@@ -41,7 +41,7 @@ function renderFilter(filter: FilterDefinition): ReactNode {
           key={filter.key}
           mode="multiple"
           allowClear
-          showSearch
+          showSearch={filter.searchable !== false}
           optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
           // Wider than a single select: the chosen values show as tags, and `responsive` folds the
           // overflow into «+N» by the room the strip really has instead of a fixed count.
@@ -63,7 +63,7 @@ function renderFilter(filter: FilterDefinition): ReactNode {
           key={filter.key}
           allowClear
           style={{ width: filter.width ?? WIDTH.text }}
-          placeholder={filter.placeholder ?? filter.label}
+          placeholder={filter.desktopPlaceholder ?? filter.placeholder ?? filter.label}
           disabled={filter.disabled}
           value={filter.value}
           onChange={(e) => filter.onChange(e.target.value || undefined)}
@@ -111,18 +111,21 @@ function renderFilter(filter: FilterDefinition): ReactNode {
  * drifted apart in search props, widths and handled kinds, and a list moved between them changed
  * its look without anyone deciding so.
  *
- * The order is fixed, because each slot answers to the one before it: the filters, then `search`
- * (a one-off question to the list, not a slice to work in), then the reset of the whole set
- * (ADR 0139; absent — no button, for a list whose filters live one session), then `extra` — an
+ * The order is fixed, because each slot answers to the one before it: `leading` (a directory's
+ * search, which people reach for before any filter — owner, 07.12.2026, X3), the filters, then
+ * `search` (a one-off question to the list, not a slice to work in), then the reset of the whole
+ * set (ADR 0139; absent — no button, for a list whose filters live one session), then `extra` — an
  * action over the very slice set to its left, such as an export, which away from the fields would
  * read as «everything».
  */
 export function FilterBar({
+  leading,
   filters,
   search,
   reset,
   extra,
 }: {
+  leading?: ReactNode;
   filters: FilterDefinition[];
   search?: ReactNode;
   reset?: { active: boolean; onClick: () => void };
@@ -130,6 +133,7 @@ export function FilterBar({
 }) {
   return (
     <Space wrap>
+      {leading}
       {filters.map(renderFilter)}
       {search}
       {reset ? <FilterReset {...reset} /> : null}
