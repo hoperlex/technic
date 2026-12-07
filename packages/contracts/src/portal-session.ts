@@ -44,6 +44,16 @@ export const CSRF_HEADER = 'X-CSRF-Token';
 export const AUTH_CHANGED_HEADER = 'X-Auth-Changed';
 
 /**
+ * Request header carrying the id of the account the TAB shows. The session cookie is shared by every
+ * tab of a browser, so a sign-in as another account in one tab silently turns every other open tab
+ * into that account: its writes would go as the new one, and no other detector fires (no 401, no
+ * `csrf_failed`, no `X-Auth-Changed`). The tab therefore says whom it believes it is and the server
+ * compares it with the session's user; a mismatch answers `account_mismatch`. Absent means "no
+ * claim" (old clients, and the identity discovery of `/auth/me`) and is not checked.
+ */
+export const EXPECTED_USER_HEADER = 'X-Expected-User';
+
+/**
  * Request header `1` on requests nobody is waiting for (polling, batches, streams). The su10
  * session of stage 3 does not count them as activity, so an abandoned tab cannot keep it alive.
  */
@@ -60,6 +70,12 @@ export const PORTAL_SESSION_ERROR_CODES = {
   csrfFailed: 'csrf_failed',
   /** 403: `Sec-Fetch-Site` is present and is neither `same-origin` nor `none`. */
   crossSiteRefused: 'cross_site_refused',
+  /**
+   * 403: {@link EXPECTED_USER_HEADER} names another account than the session's. Another account
+   * signed in in this browser since the tab loaded; nothing was written. The tab reloads as an
+   * account switch and never retries.
+   */
+  accountMismatch: 'account_mismatch',
   /**
    * The refresh token was replaced less than 30 s ago by another tab of the same browser, which
    * has not stored the successor yet. Nothing is revoked, and the cookie is kept. From the exchange
