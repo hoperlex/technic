@@ -48,6 +48,8 @@ export type AuthzGuard = ((req: FastifyRequest) => Promise<void>) & { authz: str
  */
 export interface RequestPortalSession {
   id: string;
+  /** The version the row had been told about when this request read it. */
+  reportedAuthVersion: number;
   /** The deadline the browser's cookies must carry: moved forward when this request wrote the slide. */
   idleExpiresAt: Date;
 }
@@ -151,7 +153,7 @@ export async function slidePortalSession(
   rawToken: string,
   now: Date,
 ): Promise<Date> {
-  const slid = await touchPortalSession(row.id, now);
+  const slid = await touchPortalSession(row, now);
   if (!slid) return row.idleExpiresAt;
   setPortalSessionCookies(reply, { id: row.id, token: rawToken, idleExpiresAt: slid });
   return slid;
@@ -208,7 +210,7 @@ async function authenticateSession(req: FastifyRequest, reply: FastifyReply): Pr
   // it: with a session read on every request the rights used here are already the fresh ones.
   if (principal.authVersion > row.reportedAuthVersion) reply.header(AUTH_CHANGED_HEADER, '1');
 
-  req.portalSession = { id: row.id, idleExpiresAt };
+  req.portalSession = { id: row.id, idleExpiresAt, reportedAuthVersion: row.reportedAuthVersion };
   req.principal = principal;
 }
 

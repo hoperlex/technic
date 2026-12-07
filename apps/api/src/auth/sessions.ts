@@ -74,7 +74,30 @@ export async function lockUserShared(tx: Tx, userId: string): Promise<LockedUser
     .from(users)
     .where(eq(users.id, userId))
     .for('share');
-  return row ?? null;
+  // The one place a `LockedUser` is made: the brand has no runtime form, so this cast stands right
+  // next to the `FOR SHARE` it vouches for.
+  return row ? (row as LockedUser) : null;
+}
+
+/**
+ * Ends the portal session the request's cookie still names, inside the sign-in or exchange
+ * transaction that is about to replace it: the browser's previous session on login, and on the
+ * exchange the session of ANOTHER account that the new cookies overwrite. Without it the old row
+ * would outlive its cookie as an orphan until its idle deadline, 14 days.
+ *
+ * Runs AFTER the inserts, so the lock order holds (`users`, `refresh_sessions`, `portal_sessions`);
+ * the old row may belong to another account, but it is one single-row update that waits for nothing
+ * else. A dead or unknown cookie is ignored, and so is the session just created.
+ */
+async function revokeReplacedPortalSession(
+  tx: Tx,
+  rawToken: string | null | undefined,
+  created: { id: string },
+): Promise<void> {
+  if (!rawToken) return;
+  const old = await findPortalSessionByToken(rawToken, tx);
+  if (!old || old.id === created.id || old.revokedAt) return;
+  await revokePortalSession(old.id, tx);
 }
 
 async function insertRefreshSession(
@@ -125,10 +148,14 @@ export interface IssuedSignIn {
  * the cookie, in ONE transaction in the lock order — `users`, `refresh_sessions`, `portal_sessions`.
  * The portal session records the new refresh family, so that reuse detection and a logout of an old
  * tab reach it (ADR 0261, decision 6).
+ *
+ * `replacesSessionToken` is the session cookie the sign-in request carried: login passes it, and the
+ * session it names is revoked in the same transaction (see `revokeReplacedPortalSession`).
  */
 export async function issueSignInSessions(
   userId: string,
   ctx: { ip?: string; userAgent?: string } = {},
+  replacesSessionToken?: string | null,
 ): Promise<IssuedSignIn> {
   return db.transaction(async (tx) => {
     const locked = await lockUserShared(tx, userId);
@@ -139,6 +166,7 @@ export async function issueSignInSessions(
       refreshFamilyId: refresh.familyId,
       ...ctx,
     });
+    await revokeReplacedPortalSession(tx, replacesSessionToken, portal);
     return { refresh, portal };
   });
 }
@@ -361,10 +389,15 @@ export type ExchangeOutcome =
  * exchanged a stolen token before the victim's next rotation would otherwise hold a session in a
  * family that no reuse event ever reaches, while with the rotation the victim's later use of the old
  * token is reuse and ends the attacker's session with the family.
+ *
+ * `replacesSessionToken` is the session cookie of the request: when it names a live session (the
+ * route has already ruled out a live one of the same account, which makes the exchange a no-op),
+ * that session is revoked in the same transaction, because the new cookies are about to overwrite it.
  */
 export async function exchangeRefreshForPortalSession(
   rawToken: string,
   ctx: { ip?: string; userAgent?: string } = {},
+  replacesSessionToken?: string | null,
 ): Promise<ExchangeOutcome> {
   return db.transaction<ExchangeOutcome>(async (tx) => {
     const rotation = await rotateInTx(tx, rawToken, ctx);
@@ -377,6 +410,7 @@ export async function exchangeRefreshForPortalSession(
       refreshFamilyId: rotation.familyId,
       ...ctx,
     });
+    await revokeReplacedPortalSession(tx, replacesSessionToken, portal);
     return { kind: 'exchanged', refresh: rotation.result, portal };
   });
 }

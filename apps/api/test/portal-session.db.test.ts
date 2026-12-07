@@ -18,6 +18,7 @@ import type { config as Config } from '../src/config';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
 import type * as SessionsNs from '../src/auth/sessions';
+import type * as StoreNs from '../src/auth/portal-sessions';
 import {
   loginWithCookies,
   nextAddress,
@@ -60,6 +61,7 @@ const NEW_PASSWORD = 'db-session-secret-456';
 const CSRF_SECRET = 'test-csrf-secret-0123456789abcdef';
 
 interface Ctx {
+  store: typeof StoreNs;
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   schema: typeof SchemaNs;
@@ -232,6 +234,7 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
     const { db, closeDb } = await import('../src/db/client');
     const schema = await import('../src/db/schema');
     const sessions = await import('../src/auth/sessions');
+    const store = await import('../src/auth/portal-sessions');
     const { config } = await import('../src/config');
     const { sha256hex } = await import('../src/lib/crypto');
     await cleanup(db);
@@ -239,7 +242,7 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
     const { buildApp } = await import('../src/app');
     const app = await buildApp();
     await app.ready();
-    ctx = { app, db, schema, sessions, config, sha256hex, closeDb };
+    ctx = { store, app, db, schema, sessions, config, sha256hex, closeDb };
     original.isProd = config.isProd;
     original.publicOrigin = config.publicOrigin;
   }, 180_000);
@@ -844,6 +847,149 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
           .filter((r) => r.familyId === bystander.refresh.familyId)
           .some((r) => !r.revokedAt),
       ).toBe(true);
+    });
+  });
+
+  describe('login ends the session its own request carried', () => {
+    /** A login that also sends the cookies the browser already holds. */
+    function loginWithCookiesOf(email: string, held: CookieSession | null, token?: string) {
+      const cookies: Record<string, string> = {};
+      if (held) cookies[portalCookieName(PORTAL_SESSION_COOKIE, false)] = held.sessionToken;
+      if (token) cookies[portalCookieName(PORTAL_SESSION_COOKIE, false)] = token;
+      return ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        remoteAddress: nextAddress(),
+        cookies,
+        payload: { email, password: PASSWORD },
+      });
+    }
+
+    it("revokes the browser's previous session of the same account, in the same answer", async () => {
+      const { id, email } = await newUser();
+      const previous = await signIn(email);
+
+      const res = await loginWithCookiesOf(email, previous);
+      expect(res.statusCode, res.body).toBe(200);
+      const fresh = res.cookies.find((c) => c.name === PORTAL_SESSION_COOKIE)!.value;
+      expect(fresh).not.toBe(previous.sessionToken);
+
+      // The row the cookie named is revoked, not left to idle out for 14 days, and nothing else of
+      // the account was touched: the previous family's refresh session lives.
+      expect((await rowOf(previous)).revokedAt).not.toBeNull();
+      expect((await me(previous)).statusCode).toBe(401);
+      const live = (await portalRowsOf(id)).filter((r) => r.revokedAt === null);
+      expect(live).toHaveLength(1);
+      expect((await refreshRowsOf(id)).filter((r) => r.revokedAt === null)).toHaveLength(2);
+    });
+
+    it('revokes the previous session of ANOTHER account that signs in over it', async () => {
+      const a = await newUser();
+      const b = await newUser();
+      const ofA = await signIn(a.email);
+
+      const res = await loginWithCookiesOf(b.email, ofA);
+      expect(res.statusCode, res.body).toBe(200);
+      expect((await me(ofA)).statusCode).toBe(401);
+      expect((await portalRowsOf(b.id)).filter((r) => r.revokedAt === null)).toHaveLength(1);
+    });
+
+    it('ignores a dead or unknown session cookie', async () => {
+      const { email } = await newUser();
+      const dead = await signIn(email);
+      await ctx.db
+        .update(ctx.schema.portalSessions)
+        .set({ revokedAt: new Date(Date.now() - 1000) })
+        .where(eq(ctx.schema.portalSessions.tokenHash, ctx.sha256hex(dead.sessionToken)));
+      for (const token of [dead.sessionToken, 'no-such-session-token']) {
+        const res = await loginWithCookiesOf(email, null, token);
+        expect(res.statusCode, res.body).toBe(200);
+      }
+    });
+  });
+
+  describe('the slide and the report write only when there is news', () => {
+    const xminOf = async (sessionId: string): Promise<string> => {
+      const res = await ctx.db.execute<{ x: string }>(
+        sql`SELECT xmin::text AS x FROM portal_sessions WHERE id = ${sessionId}`,
+      );
+      return res.rows[0]!.x;
+    };
+
+    it('a request on a session touched within the minute writes nothing at all', async () => {
+      const { email } = await newUser();
+      const session = await signIn(email);
+      const row = await rowOf(session);
+      const before = await xminOf(row.id);
+      // `/auth/me` slides and reports: on a fresh session with an unchanged version it has no news.
+      expect((await me(session)).statusCode).toBe(200);
+      expect((await objects(session)).statusCode).toBe(200);
+      expect(await xminOf(row.id)).toBe(before);
+    });
+
+    it('answers from the row it was given: a recent snapshot costs no query', async () => {
+      const { email } = await newUser();
+      const session = await signIn(email);
+      const row = await rowOf(session);
+      const aged = new Date(Date.now() - 600_000);
+      await ctx.db
+        .update(ctx.schema.portalSessions)
+        .set({ lastActivityAt: aged })
+        .where(eq(ctx.schema.portalSessions.id, row.id));
+
+      // The snapshot says "touched a moment ago", the database says otherwise: the answer follows the
+      // snapshot, so no write can have happened.
+      const skipped = await ctx.store.touchPortalSession(
+        { id: row.id, lastActivityAt: new Date() },
+        new Date(),
+      );
+      expect(skipped).toBeNull();
+      expect((await rowOf(session)).lastActivityAt.getTime()).toBe(aged.getTime());
+    });
+
+    it('slides after the window, and the conditional UPDATE lets only one of two racers write', async () => {
+      const { email } = await newUser();
+      const session = await signIn(email);
+      const row = await rowOf(session);
+      const aged = new Date(Date.now() - 600_000);
+      await ctx.db
+        .update(ctx.schema.portalSessions)
+        .set({ lastActivityAt: aged })
+        .where(eq(ctx.schema.portalSessions.id, row.id));
+
+      // Both racers hold a snapshot that is old enough, as two parallel requests would.
+      const snapshot = { id: row.id, lastActivityAt: aged };
+      const now = new Date();
+      const [one, two] = await Promise.all([
+        ctx.store.touchPortalSession(snapshot, now),
+        ctx.store.touchPortalSession(snapshot, now),
+      ]);
+      expect([one, two].filter((d) => d !== null)).toHaveLength(1);
+      const after = await rowOf(session);
+      expect(after.lastActivityAt.getTime()).toBe(now.getTime());
+
+      // A stale snapshot against a row somebody has just touched: the guard writes nothing.
+      expect(
+        await ctx.store.touchPortalSession(snapshot, new Date(now.getTime() + 1000)),
+      ).toBeNull();
+    });
+
+    it('markReportedAuthVersion writes only a newer version', async () => {
+      const { id, email } = await newUser();
+      const session = await signIn(email);
+      const row = await rowOf(session);
+      const current = row.reportedAuthVersion;
+      expect(current).toBe(await authVersionOf(id));
+      const before = await xminOf(row.id);
+
+      await ctx.store.markReportedAuthVersion(row.id, current);
+      await ctx.store.markReportedAuthVersion(row.id, current - 1);
+      expect(await xminOf(row.id)).toBe(before);
+      expect((await rowOf(session)).reportedAuthVersion).toBe(current);
+
+      await ctx.store.markReportedAuthVersion(row.id, current + 1);
+      expect(await xminOf(row.id)).not.toBe(before);
+      expect((await rowOf(session)).reportedAuthVersion).toBe(current + 1);
     });
   });
 

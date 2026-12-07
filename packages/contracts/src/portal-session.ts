@@ -60,7 +60,14 @@ export const PORTAL_SESSION_ERROR_CODES = {
   csrfFailed: 'csrf_failed',
   /** 403: `Sec-Fetch-Site` is present and is neither `same-origin` nor `none`. */
   crossSiteRefused: 'cross_site_refused',
-  /** 401 from the exchange: the refresh token was replaced a moment ago by another tab; retry once after about a second. */
+  /**
+   * The refresh token was replaced less than 30 s ago by another tab of the same browser, which
+   * has not stored the successor yet. Nothing is revoked, and the cookie is kept. From the exchange
+   * it is a 401: the new client retries with backoff (1, 2, 4, 8, 15 s) until 30 s have passed
+   * since the first such answer, re-reading `/auth/me` before EACH retry and stopping on a 200
+   * (ADR 0261, decision 9). From `/auth/refresh` it is a 503, which an old client survives: it keeps
+   * its session and picks the successor from the cookie jar at its next refresh.
+   */
   refreshInFlight: 'refresh_in_flight',
   /** 401 from the exchange: there is no usable refresh cookie, so there is nothing to exchange. */
   noSession: 'no_session',

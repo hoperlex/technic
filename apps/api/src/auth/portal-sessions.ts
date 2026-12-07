@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lt } from 'drizzle-orm';
 import { config } from '../config';
 import { db } from '../db/client';
 import { portalSessions } from '../db/schema';
@@ -33,11 +33,18 @@ const IDLE_TTL_MS = () => config.auth.refreshTtl * 1000;
 /** The slide is written at most this often per session. */
 export const TOUCH_THROTTLE_MS = 60_000;
 
+declare const lockedUserBrand: unique symbol;
+
 /**
  * The account row, locked `FOR SHARE` in the current transaction. Created only by
  * `lockUserShared`; it carries the one fact creation needs from that row, read under the lock.
+ *
+ * The brand is a type-level proof and exists nowhere at runtime: no object literal is assignable
+ * to this type, so a caller cannot make one up to skip the lock, and the single cast that produces
+ * it stands next to the `FOR SHARE` it vouches for.
  */
 export interface LockedUser {
+  readonly [lockedUserBrand]: true;
   readonly id: string;
   readonly authVersion: number;
 }
@@ -89,10 +96,12 @@ export async function createPortalSession(
 
 export type PortalSessionRow = typeof portalSessions.$inferSelect;
 
+/** `executor` is the caller's transaction when the lookup must be part of it. */
 export async function findPortalSessionByToken(
   rawToken: string,
+  executor: Pick<Tx, 'select'> = db,
 ): Promise<PortalSessionRow | undefined> {
-  const [row] = await db
+  const [row] = await executor
     .select()
     .from(portalSessions)
     .where(eq(portalSessions.tokenHash, sha256hex(rawToken)));
@@ -122,15 +131,24 @@ export function portalSessionRefusal(
  * Slides the idle deadline, at most once a minute (see the header). Returns the new deadline when
  * this call wrote it, `null` when the session was touched recently (or was revoked or expired in
  * the meantime) — the caller re-sets the cookies only when it gets a date back.
+ *
+ * Takes the row the request has already read and answers from it when it was touched within the
+ * throttle: most requests pay no round trip for the slide. The row is a snapshot, so the conditional
+ * UPDATE below stays as the guard against two concurrent requests that both saw an old one — only
+ * one of them matches.
  */
-export async function touchPortalSession(id: string, now: Date): Promise<Date | null> {
+export async function touchPortalSession(
+  session: Pick<PortalSessionRow, 'id' | 'lastActivityAt'>,
+  now: Date,
+): Promise<Date | null> {
+  if (now.getTime() - session.lastActivityAt.getTime() < TOUCH_THROTTLE_MS) return null;
   const idleExpiresAt = new Date(now.getTime() + IDLE_TTL_MS());
   const [row] = await db
     .update(portalSessions)
     .set({ lastActivityAt: now, idleExpiresAt })
     .where(
       and(
-        eq(portalSessions.id, id),
+        eq(portalSessions.id, session.id),
         isNull(portalSessions.revokedAt),
         gt(portalSessions.idleExpiresAt, now),
         lt(portalSessions.lastActivityAt, new Date(now.getTime() - TOUCH_THROTTLE_MS)),
@@ -141,16 +159,15 @@ export async function touchPortalSession(id: string, now: Date): Promise<Date | 
 }
 
 /**
- * Records the rights version the tab was last told about. Monotonic: a slow `/auth/me` that read
- * an older version must not move the mark back and make the header fire again.
+ * Records the rights version the tab was last told about. Monotonic, and a write only when the
+ * version really is newer: a slow `/auth/me` that read an older version must not move the mark back
+ * and make the header fire again, and an unchanged version needs no row update at all.
  */
 export async function markReportedAuthVersion(id: string, authVersion: number): Promise<void> {
   await db
     .update(portalSessions)
-    .set({
-      reportedAuthVersion: sql`greatest(${portalSessions.reportedAuthVersion}, ${authVersion})`,
-    })
-    .where(eq(portalSessions.id, id));
+    .set({ reportedAuthVersion: authVersion })
+    .where(and(eq(portalSessions.id, id), lt(portalSessions.reportedAuthVersion, authVersion)));
 }
 
 /**

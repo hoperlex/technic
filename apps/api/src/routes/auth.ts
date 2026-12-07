@@ -569,7 +569,13 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     // The access token and the refresh cookie are for old tabs, which run the Bearer client until
     // the client floor of stage 1b; the session cookies are for the cookie client (ADR 0261). Both
     // sessions are issued in one transaction, and the portal one records the refresh family.
-    const { refresh, portal } = await issueSignInSessions(u.id, ctx(req));
+    // The session cookie the browser already holds is ended in the same transaction: it is about to be
+    // overwritten, and its row would otherwise live on as an orphan.
+    const { refresh, portal } = await issueSignInSessions(
+      u.id,
+      ctx(req),
+      readPortalSessionCookie(req),
+    );
     setRefreshCookie(reply, refresh.token, refresh.expiresAt);
     setPortalSessionCookies(reply, portal);
     await writeAudit({
@@ -727,7 +733,7 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
       throw err.unauthorized('Сессия недействительна');
     }
 
-    const outcome = await exchangeRefreshForPortalSession(raw, ctx(req));
+    const outcome = await exchangeRefreshForPortalSession(raw, ctx(req), rawSession);
     switch (outcome.kind) {
       case 'exchanged':
         setRefreshCookie(reply, outcome.refresh.token, outcome.refresh.expiresAt);
@@ -774,7 +780,10 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     const session = req.portalSession;
     const rawToken = readPortalSessionCookie(req);
     if (session && rawToken) {
-      await markReportedAuthVersion(session.id, principal.authVersion);
+      // Only when it is news: a request that reports nothing new pays no round trip.
+      if (principal.authVersion > session.reportedAuthVersion) {
+        await markReportedAuthVersion(session.id, principal.authVersion);
+      }
       // This response IS the report; the header would only send the tab here again.
       reply.removeHeader(AUTH_CHANGED_HEADER);
       setPortalSessionCookies(reply, {

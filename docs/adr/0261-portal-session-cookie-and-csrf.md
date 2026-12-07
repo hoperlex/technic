@@ -97,7 +97,9 @@ first.
      `FOR SHARE` first) and sets both cookies; in 1a it still returns the access token and the
      refresh cookie for old tabs, and the new session is bound to the NEW refresh family issued in
      the same transaction, like a login's (so a logout of an old tab reaches it). Password-reset
-     confirm only revokes.
+     confirm only revokes. A login also revokes the session its own request's cookie still names (the
+     browser's previous session, of this or another account), in the same transaction and after the
+     inserts: the new cookies overwrite it, and its row would otherwise live on as an orphan.
 
 2. **Cookie.** Named `technic_session` and, for the CSRF cookie of decision 3, `technic_csrf`
    (constants `PORTAL_SESSION_COOKIE`, `PORTAL_CSRF_COOKIE` in
@@ -209,7 +211,8 @@ first.
    2. a tab with a valid refresh cookie and no live session cookie exchanges it by
       `POST /api/v1/auth/session`. A session cookie that does not resolve to a live row counts as
       absent and does not block the exchange; one that resolves to a live row of another user does
-      not block it either, and the exchange replaces it. One that resolves to a live row of the
+      not block it either, and the exchange replaces it: that row is revoked in the exchange's own
+      transaction, after the inserts, since the new cookies overwrite it. One that resolves to a live row of the
       same user makes the exchange a no-op: it answers 204, rotates nothing and creates no
       session, because a parallel tab has already done the work. Otherwise the exchange **rotates** the presented token within
       its family exactly like `/auth/refresh` — a successor T1 in the same family and a new refresh
@@ -243,9 +246,10 @@ first.
       revokes the refresh family, every portal session of that family and the session of the
       cookie it carries, and clears all three cookies: the session, the CSRF and the refresh one.
 
-   **The 30 s rule, in one place.** It lives in the rotation logic (`rotateRefreshSession` in
-   [sessions.ts](../../apps/api/src/auth/sessions.ts)), which the exchange and `/auth/refresh` both
-   call, and not in the two routes, so that they cannot disagree. A revoked token is reuse: the
+   **The 30 s rule, in one place.** It lives in `rotateInTx` in
+   [sessions.ts](../../apps/api/src/auth/sessions.ts), the rotation inside a transaction, which both
+   `rotateRefreshSession` (for `/auth/refresh`) and `exchangeRefreshForPortalSession` (the exchange)
+   run, and not in the two routes, so that they cannot disagree. A revoked token is reuse: the
    family and its portal sessions are revoked and the answer is 401. The exception is a token
    **replaced** less than 30 s ago: another tab rotated it in parallel, and this browser has not
    stored the successor yet. Such a token answers with the code `refresh_in_flight`, revokes
@@ -478,7 +482,8 @@ first.
       without a lock to learn whose it is. An absent cookie answers 401 `no_session`; an unknown
       one answers the same and is cleared.
     - A session cookie that resolves to a live `password` row of the SAME user makes it a no-op:
-      204, no cookies, nothing written. Any other session cookie is ignored.
+      204, no cookies, nothing written. A dead or unknown one is ignored; a live row of ANOTHER
+      account is revoked by the exchange, in its transaction after the inserts (decision 6, rule 2).
     - The account then passes the checks of `/auth/refresh` (`loadPrincipal`: not archived, active,
       a living driver card) BEFORE anything is rotated, so a dead account costs no state change;
       otherwise 401 and the refresh cookie is cleared.

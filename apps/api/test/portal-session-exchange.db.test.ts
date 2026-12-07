@@ -330,8 +330,23 @@ describe.skipIf(!DB_URL)('exchange and refresh fallbacks (ADR 0261, decision 6)'
       expect(replaced).not.toBe(strangers.sessionToken);
       const asMe = await me(replaced);
       expect(asMe.json<{ id: string }>().id).toBe(mine.id);
-      // The other user's own row is not touched: it is theirs, in another browser, perhaps.
-      expect((await portalRowsOf(stranger.id)).every((r) => r.revokedAt === null)).toBe(true);
+      // The cookies the browser held are overwritten, so the row they named is revoked in the same
+      // transaction instead of living on as an orphan; the other account's refresh sessions and
+      // anything it holds elsewhere are not touched.
+      expect((await portalRowsOf(stranger.id)).every((r) => r.revokedAt !== null)).toBe(true);
+      expect((await me(strangers.sessionToken)).statusCode).toBe(401);
+      expect((await refreshRowsOf(stranger.id)).every((r) => r.revokedAt === null)).toBe(true);
+    });
+
+    it('a live session of the same user is never revoked by the exchange: it is a no-op', async () => {
+      const { id, email } = await newUser();
+      const signedIn = await loginWithCookies(ctx.app, { email, password: PASSWORD });
+      const res = await exchange({
+        refresh: signedIn.refreshToken!,
+        session: signedIn.sessionToken,
+      });
+      expect(res.statusCode).toBe(204);
+      expect((await portalRowsOf(id)).every((r) => r.revokedAt === null)).toBe(true);
     });
 
     it('answers no_session without a usable refresh cookie, and clears a dead one', async () => {
