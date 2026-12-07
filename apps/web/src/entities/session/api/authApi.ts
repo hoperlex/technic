@@ -17,7 +17,15 @@ import {
   confirmSignIn,
   reloadForOlderServer,
   startSession,
+  type ApiError,
 } from '@shared/api';
+
+/** The sign-in was overtaken by another one in this browser; the person signs in again. */
+const SESSION_CHANGED = {
+  code: 'session_changed',
+  message: 'Учётная запись в браузере сменилась. Повторите вход.',
+  status: 409,
+} as ApiError;
 
 export const authApi = {
   /**
@@ -50,11 +58,18 @@ export const authApi = {
     });
     // A sign-in is a new session: its number devalues a re-check begun by the previous one.
     startSession(result.user.id);
-    const confirmed = await confirmSignIn();
+    const confirmed = await confirmSignIn(result.user.id);
     if (confirmed.status === 'denied') {
       clearSession();
       reloadForOlderServer();
       throw confirmed.error;
+    }
+    // Void: another sign-in or sign-out took the session over, or the browser holds another
+    // account. Nothing is announced and nothing adopted; a session of another number is not ours to
+    // end, the other account's reload has begun.
+    if (confirmed.status === 'stale' || confirmed.status === 'switched') {
+      if (confirmed.status === 'switched') clearSession();
+      throw SESSION_CHANGED;
     }
     const user = confirmed.status === 'user' ? (confirmed.user as AuthUser) : result.user;
     // Every other tab of this browser shares the cookie that has just changed hands.

@@ -179,14 +179,33 @@ export function clearOlderServerGuard(): void {
   }
 }
 
+const ACCOUNT_SWITCH_KEY = 'technic.account-switch-reload';
+/** A reload that would follow another within this long is a loop, not a second account switch. */
+const ACCOUNT_SWITCH_LOOP_MS = 10_000;
+
 /**
- * `/auth/me` named another account than the tab shows: somebody signed in in this browser, and
+ * Another account than the tab shows holds the browser: somebody signed in in this browser, and
  * cookies are shared by every tab. The tab cannot tell what is open in it that belongs to the
- * previous account, so it starts over. No guard is needed: after the reload the tab asks for its
- * account anew and nothing is left to disagree with.
+ * previous account, so it starts over. Returns whether a reload was started.
+ *
+ * After the reload the tab asks for its account anew and nothing is left to disagree with — unless
+ * something keeps answering with the wrong account, and then every reload would meet the same
+ * mismatch. So a second reload within ten seconds is refused (kept in `sessionStorage`, which
+ * survives a reload of the tab): the callers that have a refusal in hand throw it, and a tab with
+ * nobody to tell keeps getting `account_mismatch` from the server on every request, which the
+ * transport throws like any refusal. When the storage cannot be written there is no guard, and no
+ * reload either.
  */
-export function reloadForAccountSwitch(): void {
+export function reloadForAccountSwitch(): boolean {
+  try {
+    const age = Date.now() - Number(sessionStorage.getItem(ACCOUNT_SWITCH_KEY));
+    if (age >= 0 && age < ACCOUNT_SWITCH_LOOP_MS) return false;
+    sessionStorage.setItem(ACCOUNT_SWITCH_KEY, String(Date.now()));
+  } catch {
+    return false;
+  }
   window.location.reload();
+  return true;
 }
 
 /** For tests: back to the state «nobody has signed in on this tab». */

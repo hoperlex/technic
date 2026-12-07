@@ -243,7 +243,11 @@ export type SignInConfirmation =
   /** 401 right after a successful sign-in: the cookie did not come back. */
   | { status: 'denied'; error: ApiError }
   /** No verdict: the server could not answer, or answered with something unreadable. */
-  | { status: 'inconclusive' };
+  | { status: 'inconclusive' }
+  /** The session number changed while it was asked: another sign-in or sign-out took over. */
+  | { status: 'stale' }
+  /** `/auth/me` names another account than the sign-in returned; the page is reloading. */
+  | { status: 'switched' };
 
 /** Short pauses: the sign-in has succeeded, and the person is waiting for the portal to open. */
 const CONFIRM_DELAYS_MS = [500, 1_000, 2_000];
@@ -256,12 +260,18 @@ const CONFIRM_DELAYS_MS = [500, 1_000, 2_000];
  * error under the login form would tell the person the opposite. The maintenance gate is the same: the
  * boundary has been told (`readMe` goes through the transport) and takes the screen over.
  */
-export async function confirmSignIn(): Promise<SignInConfirmation> {
+export async function confirmSignIn(accountId: string): Promise<SignInConfirmation> {
   const startedAt = currentGeneration();
   for (let attempt = 0; ; attempt += 1) {
     const me = await readMe();
-    if (startedAt !== currentGeneration()) return { status: 'inconclusive' };
+    if (startedAt !== currentGeneration()) return { status: 'stale' };
     if (me.kind === 'user') {
+      // Cookies are shared: another tab may have signed in as somebody else a moment after this
+      // sign-in. Taking that account in silence would show it under the one the person typed.
+      if (me.id !== accountId) {
+        reloadForAccountSwitch();
+        return { status: 'switched' };
+      }
       clearOlderServerGuard();
       return { status: 'user', user: me.user };
     }
