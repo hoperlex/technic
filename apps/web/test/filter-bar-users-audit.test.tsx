@@ -8,6 +8,7 @@ import { MOBILE_VIEWPORT, type Viewport } from './viewport';
 import {
   panelSearch,
   pickInStrip,
+  sheetOptions,
   sheetShape,
   stripSelectValues,
   stripShape,
@@ -100,6 +101,12 @@ describe('Аудит учётных записей: отборы', () => {
       { label: 'Отдел', kind: 'select', placeholder: 'Любой отдел' },
       { label: 'Контрагент', kind: 'select', placeholder: 'Любой контрагент' },
       { label: 'Архивные учётки', kind: 'select' },
+    ]);
+    // As before the move, the sheet's own list names the stand-in «include» too (X5).
+    expect(await sheetOptions('Архивные учётки')).toEqual([
+      'Любые учётки',
+      'Только действующие',
+      'Только из архива',
     ]);
   });
 });

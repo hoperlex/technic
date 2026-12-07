@@ -22,10 +22,12 @@ export function CounterpartyRegistry(actions: CounterpartyRegistryActions) {
     kind: 'select',
     key: 'type',
     label: 'Тип контрагента',
-    // «Все типы» is a chosen option, not an empty field (owner, 07.12.2026, X5): the type is read
-    // from the list's own parameters, so a reset or a step back never leaves the field behind.
+    // «Все типы» is a chosen option on the strip, not an empty field (owner, 07.12.2026, X5): the
+    // type is read from the list's own parameters, so a reset or a step back never leaves the
+    // field behind. The sheet does not list it — it clears the field instead.
     value: model.params.type ?? '',
-    options: [{ value: '', label: 'Все типы' }, ...counterpartyTypeOptions],
+    options: counterpartyTypeOptions,
+    allOption: { value: '', label: 'Все типы' },
     placeholder: 'Все типы',
     width: 260,
     searchable: false,

@@ -9,6 +9,7 @@ import { MOBILE_VIEWPORT, type Viewport } from './viewport';
 import {
   panelSearch,
   pickInStrip,
+  sheetOptions,
   sheetShape,
   stripSelectValues,
   stripShape,
@@ -100,5 +101,10 @@ describe('Вывоз, заявки: отборы', () => {
       { label: 'Требуют разбора', kind: 'switch' },
       { label: '№ заявки', kind: 'input', placeholder: 'Например, М-128' },
     ]);
+    // The sheet lists the sites only: «Все объекты» is the strip's stand-in (X5), the sheet's way
+    // back to «all» is its clear cross, as before.
+    const options = await sheetOptions('Объект');
+    expect(options).toHaveLength(1);
+    expect(options).not.toContain('Все объекты');
   });
 });

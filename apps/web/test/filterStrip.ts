@@ -213,6 +213,29 @@ export async function sheetShape(): Promise<SheetRow[]> {
   });
 }
 
+/**
+ * The options a phone sheet select offers, by the caption above it, in the order listed. The sheet
+ * must already be open (`sheetShape`). Open one select per render: a dropdown opened earlier stays
+ * in the document in jsdom, so the last one is the one just opened.
+ */
+export async function sheetOptions(caption: string): Promise<string[]> {
+  const row = [...document.querySelectorAll<HTMLElement>('.filter-sheet__row')].find(
+    (el) => el.querySelector('.filter-sheet__label')?.textContent?.trim() === caption,
+  );
+  const field = row?.querySelector('.ant-select');
+  if (!field) throw new Error(`в шите нет поля «${caption}»`);
+  fireEvent.mouseDown(field.querySelector('.ant-select-content') ?? field);
+  return waitFor(() => {
+    const options = [
+      ...document.querySelectorAll<HTMLElement>(
+        '.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option',
+      ),
+    ].map((o) => o.textContent ?? '');
+    if (options.length === 0) throw new Error(`список поля «${caption}» не открылся`);
+    return options;
+  });
+}
+
 /** The phone panel's search field: its hint and whether it waits for the submit button (X4). */
 export function panelSearch(): { placeholder: string | null; submit: boolean } {
   const field = document.querySelector<HTMLInputElement>('.list-toolbar input');

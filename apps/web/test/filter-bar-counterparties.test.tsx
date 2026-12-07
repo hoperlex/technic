@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { waitFor } from '@testing-library/react';
+import { COUNTERPARTY_TYPES, counterpartyTypeLabels } from '@technic/contracts';
 import { json, mockHttp, type HttpMock } from './http';
 import { renderWithUser } from './render';
 import { authUser } from './factories/auth';
@@ -9,6 +10,7 @@ import {
   clickStripCheckbox,
   panelSearch,
   pickInStrip,
+  sheetOptions,
   sheetShape,
   stripSelectValues,
   stripShape,
@@ -73,5 +75,10 @@ describe('Контрагенты: отборы', () => {
       { label: 'Активность', kind: 'select', placeholder: 'Все' },
       { label: 'Показать архив', kind: 'switch' },
     ]);
+    // The sheet lists the types only: «Все типы» is the strip's stand-in (X5), the sheet's way back
+    // to «all» is its clear cross, as before.
+    const options = await sheetOptions('Тип контрагента');
+    expect(options).toEqual(COUNTERPARTY_TYPES.map((type) => counterpartyTypeLabels[type]));
+    expect(options).not.toContain('Все типы');
   });
 });

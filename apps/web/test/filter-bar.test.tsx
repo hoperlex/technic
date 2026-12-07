@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { render } from '@testing-library/react';
+import { fireEvent, render, waitFor } from '@testing-library/react';
 import { Button } from 'antd';
-import type { FilterDefinition } from '../src/shared/ui';
+import { FilterSheet, type FilterDefinition } from '../src/shared/ui';
 import { FilterBar } from '../src/features/filter-bar';
-import { stripShape } from './filterStrip';
+import { stripSelectValues, stripShape } from './filterStrip';
 
 /**
  * The shared desktop strip's own options (owner survey 07.12.2026): what a descriptor can ask of
@@ -76,6 +76,26 @@ describe('FilterBar: options of a descriptor', () => {
     const [clearable, fixed] = [...container.querySelectorAll('.ant-select')];
     expect(clearable!.querySelector('.ant-select-clear')).not.toBeNull();
     expect(fixed!.querySelector('.ant-select-clear')).toBeNull();
+  });
+
+  it('allOption gives a fixed field its «all» choice, which the sheet never reads (X5)', async () => {
+    const all = { value: '', label: 'Все виды' };
+    strip({ filters: [select({ value: '', clearable: false, allOption: all })] });
+    // The chosen option shows its label: the strip's list holds the stand-in although `options`
+    // does not, which is what the sheet reads.
+    expect(stripSelectValues()).toEqual(['Все виды']);
+    render(<FilterSheet open onClose={noop} filters={[select({ allOption: all })]} />);
+    fireEvent.mouseDown(document.querySelector('.filter-sheet .ant-select-content')!);
+    const options = await waitFor(() => {
+      const found = [
+        ...document.querySelectorAll(
+          '.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option',
+        ),
+      ].map((o) => o.textContent);
+      if (found.length === 0) throw new Error('the list is not open');
+      return found;
+    });
+    expect(options).toEqual(['Автокраны', 'Самосвалы']);
   });
 
   it('the desktop hint wins over the sheet hint, which wins over the caption (X6)', () => {

@@ -68,6 +68,13 @@ export type FilterDefinition =
        * phone badge counts the stand-in as a filter. The sheet keeps its clear cross.
        */
       clearable?: boolean;
+      /**
+       * The strip's first option, the «all» choice of a `clearable: false` field whose stand-in the
+       * list's own options do not carry. Kept out of `options` on purpose: the sheet reads those
+       * too, and it has no such choice (X5 = b changes the strip and the badge, nothing else) — its
+       * clear cross is the way back to «all».
+       */
+      allOption?: FilterOption;
       loading?: boolean;
       onChange: (value: string | undefined) => void;
     })

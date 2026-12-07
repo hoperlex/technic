@@ -27,7 +27,7 @@ function renderFilter(filter: FilterDefinition): ReactNode {
           optionFilterProp={FILTER_OPTION_SEARCH_PROPS}
           style={{ width: filter.width ?? WIDTH.select }}
           placeholder={filter.desktopPlaceholder ?? filter.placeholder ?? filter.label}
-          options={filter.options}
+          options={filter.allOption ? [filter.allOption, ...filter.options] : filter.options}
           loading={filter.loading}
           disabled={filter.disabled}
           value={filter.value}

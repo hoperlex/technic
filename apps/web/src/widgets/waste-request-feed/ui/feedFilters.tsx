@@ -23,9 +23,11 @@ function stripFilters(options: WasteFilterOptions): FilterDefinition[] {
       kind: 'select',
       key: 'objectId',
       label: 'Объект',
-      // «Все объекты» is a chosen option, not an empty field (owner, 07.12.2026, X5).
+      // «Все объекты» is a chosen option on the strip, not an empty field (owner, 07.12.2026, X5);
+      // the sheet does not list it — it clears the field instead.
       value: options.objects.value,
-      options: [{ value: '', label: 'Все объекты' }, ...options.objects.options],
+      options: options.objects.options,
+      allOption: { value: '', label: 'Все объекты' },
       placeholder: 'Все объекты',
       // The field stays narrow so the strip does not spread, while the opened list is wider: a
       // site caption with its address is longer than any sensible filter, and cut by an ellipsis it

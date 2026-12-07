@@ -5,7 +5,14 @@ import { renderWithUser } from './render';
 import { authUser } from './factories/auth';
 import { emptyList } from './factories/common';
 import { MOBILE_VIEWPORT, type Viewport } from './viewport';
-import { panelSearch, pickInStrip, sheetShape, stripSelectValues, stripShape } from './filterStrip';
+import {
+  panelSearch,
+  pickInStrip,
+  sheetOptions,
+  sheetShape,
+  stripSelectValues,
+  stripShape,
+} from './filterStrip';
 import { AccessGrantsTab } from '../src/pages/admin/AccessGrantsTab';
 
 /**
@@ -68,5 +75,11 @@ describe('Полномочия: отборы', () => {
     // The stand-in «all» is no filter, so the badge stays empty (X5).
     expect(badge()).toBeNull();
     expect(await sheetShape()).toEqual([{ label: 'Класс набора', kind: 'select' }]);
+    // As before the move, the sheet's own list names «all» too: the same three choices as the strip.
+    expect(await sheetOptions('Класс набора')).toEqual([
+      'Все наборы',
+      'Системные',
+      'Пользовательские',
+    ]);
   });
 });
