@@ -309,6 +309,12 @@ export const ACCESS_MANIFEST = {
     kind: 'public',
     why: 'заявка на регистрацию: учётки у заявителя ещё нет (закрыта капчей и лимитом)',
   },
+  'POST /api/v1/auth/session': {
+    kind: 'public',
+    why:
+      'exchange of a refresh cookie for a portal session (ADR 0261): the caller has no session ' +
+      'yet, the refresh token is the credential, guarded by Origin and Sec-Fetch-Site',
+  },
   'POST /api/v1/auth/verify-email': {
     kind: 'public',
     why: 'ссылка из письма (ADR 0072): по ней ходит тот, кто ещё не вошёл',

@@ -15,6 +15,7 @@ import {
   findPortalSessionByToken,
   portalSessionRefusal,
   touchPortalSession,
+  type PortalSessionRow,
 } from './portal-sessions';
 import { loadPrincipal, type Principal } from './principal';
 import { verifyAccessToken } from './tokens';
@@ -139,6 +140,24 @@ async function authenticateBearer(req: FastifyRequest, header: string): Promise<
 }
 
 /**
+ * The slide of the idle deadline (ADR 0261, decision 1), with its cookies: written at most once a
+ * minute per session, and only then are both cookies set again, because the browser's copies expire
+ * at the old deadline. Returns the deadline the cookies now carry. Shared by `authenticate` and the
+ * access-token mint of `/auth/refresh`, which is a cookie request too.
+ */
+export async function slidePortalSession(
+  reply: FastifyReply,
+  row: PortalSessionRow,
+  rawToken: string,
+  now: Date,
+): Promise<Date> {
+  const slid = await touchPortalSession(row.id, now);
+  if (!slid) return row.idleExpiresAt;
+  setPortalSessionCookies(reply, { id: row.id, token: rawToken, idleExpiresAt: slid });
+  return slid;
+}
+
+/**
  * Authenticates by the session cookie (ADR 0261, decision 5.2), in this order:
  *
  *  1. the checks that need no row — `Sec-Fetch-Site` for every method, the exact `Origin` for unsafe
@@ -183,13 +202,7 @@ async function authenticateSession(req: FastifyRequest, reply: FastifyReply): Pr
   const principal = await loadPrincipal(row.userId);
   if (!principal) throw err.unauthorized('Сессия недействительна');
 
-  let idleExpiresAt = row.idleExpiresAt;
-  const slid = await touchPortalSession(row.id, now);
-  if (slid) {
-    idleExpiresAt = slid;
-    // The browser's copies expire at the old deadline: move them with the row.
-    setPortalSessionCookies(reply, { id: row.id, token: rawToken, idleExpiresAt });
-  }
+  const idleExpiresAt = await slidePortalSession(reply, row, rawToken, now);
 
   // The tab learns of a rights change without waiting for a 401. The request is never refused for
   // it: with a session read on every request the rights used here are already the fresh ones.
