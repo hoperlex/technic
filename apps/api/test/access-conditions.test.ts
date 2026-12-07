@@ -307,6 +307,11 @@ const FIXTURES: Partial<Record<ManifestRouteKey, RouteFixture>> = {
     // тот бы ответил «Требуется авторизация», а вход здесь как раз и не требуется.
     selfRefusal: 'Отсутствует refresh-токен',
   },
+  // The exchange of a refresh cookie (ADR 0261) is public the same way: with no cookie it answers
+  // 401 `no_session` itself, and the guard of a route that needs no login is not the one asking.
+  'POST /api/v1/auth/session': {
+    selfRefusal: 'Отсутствует refresh-токен',
+  },
 
   // ── Внутренние ручки планировщика ──
   'POST /internal/mail/runs': { payload: { scheduleId: RECORD_ID, plannedAt: FUTURE_AT } },
