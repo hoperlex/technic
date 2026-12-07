@@ -29,23 +29,23 @@ export function useObjectsFilter({
   objects,
   onChange,
 }: {
-  /** Набор канонической строкой — ровно тем, что уходит в запрос: разбирать его тут и негде. */
+  /** The set as its canonical string, exactly what goes into the request: nothing here parses it. */
   objects: string | undefined;
-  /** Правка отбора: страницу на первую возвращает вкладка, у неё же живут остальные параметры. */
+  /** Edit the filter: the tab returns to page one, as the other list parameters live there. */
   onChange: (patch: { objects?: string }) => void;
 }): FilterDefinition {
   /*
-   * Закрытые площадки в списке нужны, и это не послабление: день среза выбирается любой, в том
-   * числе прошлогодний, а закрытая площадка при умолчании `activeOnly: true` не пришла бы вовсе —
-   * исторический срез нельзя было бы отобрать по той самой площадке, ради которой его открыли.
+   * Closed sites belong in the list, and this is no leniency: any day may be picked for the slice,
+   * last year's included, and a closed site would not arrive at all under the default
+   * `activeOnly: true` — a historical slice could not be narrowed to the very site it was opened for.
    */
   const [opened, setOpened] = useState(!!objects);
   const { data: options = [], isLoading } = useQuery({
     ...objectOptionsQuery({ activeOnly: false }),
     enabled: opened || !!objects,
   });
-  // Объектной роли чужие площадки и выбирать незачем: сервер их всё равно не покажет, а список
-  // предлагал бы отбор, из которого не возвращается ни одной строки.
+  // A site-scoped role has no reason to pick foreign sites: the server would not show them anyway,
+  // and the list would offer a filter that returns no rows.
   const { limitObjectOptions } = useObjectScope();
   const own = limitObjectOptions(options);
 

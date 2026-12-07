@@ -87,9 +87,9 @@ export function useReceiptFilters({
 
   return [
     {
-      // Период — по дате чека (Р13): «сколько потратили в августе» спрашивают бумагой, а не днём,
-      // когда её внесли в портал. Обе границы необязательны: «за всё время» — законный вопрос к
-      // разделу, который только что завели.
+      // The period is by the receipt's date (Р13): «how much was spent in August» is asked of the
+      // paper, not of the day it was entered into the portal. Both bounds are optional: «all
+      // time» is a legitimate question to a section that was only just opened.
       kind: 'dateRange',
       key: 'period',
       label: 'Период',
@@ -113,9 +113,9 @@ export function useReceiptFilters({
     },
     {
       /*
-       * Отбор сервера, а не подсветка строк: пометка живёт полем записи, и посчитать очередь на
-       * клиенте можно было бы только по приехавшей странице — то есть ответить «помеченных нет»,
-       * пока они на второй.
+       * A server filter, not a row highlight: the mark is a field of the record, and the queue
+       * could be counted on the client only over the page that arrived — answering «nothing is
+       * marked» while the marked rows sit on the second page.
        */
       kind: 'toggle',
       key: 'deletionMarked',

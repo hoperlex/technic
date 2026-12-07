@@ -21,13 +21,13 @@ import { flattenOptions, usePruneMissingFilters } from '@shared/lib';
  * edit. Here the description is one, and the shared desktop strip (`FilterBar`,
  * features/filter-bar) draws from it too, so neither half can be forgotten.
  *
- * Главное здесь — **два независимых фильтра вместо привычного одного** (Р20). У соседних модулей
- * заказчик один, и его пара колонок взаимоисключающа; у механизации площадка заполнена **всегда**
- * (это место эксплуатации), а заявителя различает отдел. Один `objectId` не может быть
- * одновременно фильтром места и половиной фильтра заявителя — поэтому и параметров два:
- * `placeObjectId` возвращает обе заявки площадки, `requester` — по одной. Готовый
- * `useRequestCustomerFilter` соседей сюда не годится ровно по этой причине, и переиспользован из
- * него только подбор опций.
+ * The point here is **two independent filters instead of the usual one** (Р20). Neighbouring modules
+ * have one customer, and its pair of columns is mutually exclusive; in mechanization the site is
+ * **always** filled in (it is the place of operation), while the requester is told apart by a
+ * department. One `objectId` cannot be both the place filter and half of the requester filter —
+ * hence two parameters: `placeObjectId` returns both requests of a site, `requester` one each. The
+ * neighbours' ready-made `useRequestCustomerFilter` does not fit for exactly this reason, and only
+ * its option assembly is reused.
  */
 
 export interface MechListFilters {

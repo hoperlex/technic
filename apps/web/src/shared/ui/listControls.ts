@@ -80,9 +80,9 @@ export type FilterDefinition =
     })
   | (FilterBase & {
       /**
-       * Набор позиций одного справочника, объединяемых по ИЛИ («покажи автокраны и самосвалы»
-       * одной выдачей). Отдельного «не выбрано» у него нет: пустой набор и есть незаданный
-       * фильтр, иначе каждому списку пришлось бы различать «сбросили» и «не выбирали».
+       * A set of entries of one directory, combined by OR («show autocranes and dump trucks» in one
+       * result). It has no separate «not chosen»: an empty set is the unset filter, or every list
+       * would have to tell «was reset» from «was never chosen».
        */
       kind: 'multiSelect';
       value: string[];
@@ -91,9 +91,9 @@ export type FilterDefinition =
       /** As for `select`: `false` keeps the strip's field free of a search box (X1). */
       searchable?: boolean;
       loading?: boolean;
-      /** Сколько тегов видно до «+N». */
+      /** How many tags show before «+N». */
       maxTagCount?: number;
-      /** Потолок набора: строка запроса конечна, и упереться в предел лучше в поле, чем в 400. */
+      /** The set's ceiling: the query string is finite, so the field stops short of a 400. */
       maxCount?: number;
       onChange: (value: string[]) => void;
     })
