@@ -1,5 +1,3 @@
-import { DatePicker, Input, Select, Space } from 'antd';
-import dayjs from 'dayjs';
 import { useQuery } from '@tanstack/react-query';
 import {
   auditActionLabels,
@@ -9,7 +7,8 @@ import {
   roleLabels,
   USER_TARGET_AUDIT_ACTIONS,
 } from '@technic/contracts';
-import type { FilterDefinition } from '@shared/ui';
+import { FilterBar } from '@features/filter-bar';
+import { DeferredSearchInput, type FilterDefinition } from '@shared/ui';
 import { withSavedOption } from '@shared/lib';
 import { objectRecordsQuery } from '@entities/object';
 import { departmentOptionsQuery } from '@entities/department';
@@ -25,8 +24,9 @@ import { userOptionsQuery } from '@entities/user-account';
  * them by. Filtering uses the account's state **now**: the log keeps no snapshot at event time,
  * and a filter bar must not promise a time machine.
  *
- * Kept in a module of its own: there are about ten fields, and each lives twice — as a bar on
- * desktop and as a descriptor for the phone sheet (ADR 0030).
+ * Kept in a module of its own: there are about ten fields. One description draws the desktop strip
+ * and the phone sheet (ADR 0030); the search leads the strip on the desktop (owner, 07.12.2026, X3)
+ * and is the panel's line on the phone.
  */
 
 /** The account narrowing the log: the id for the query, the name for the field label. */
@@ -51,8 +51,6 @@ export interface AuditFilterParams {
   targetCounterpartyId?: string;
   targetArchive?: string;
 }
-
-const DATE = 'YYYY-MM-DD';
 
 /**
  * Action checkboxes cover the actions whose target is an account — the same ones the server's log
@@ -124,134 +122,16 @@ export function useUserAuditFilters({ params, apply, target, onTargetChange }: A
 
   const selectedActions = params.actions ? params.actions.split(',') : [];
 
-  const filters = (
-    <Space wrap size={8}>
-      <Input.Search
-        allowClear
-        placeholder="ФИО или адрес"
-        style={{ width: 220 }}
-        defaultValue={params.search}
-        onSearch={(v) => apply({ search: v || undefined })}
-      />
-      <DatePicker.RangePicker
-        format="DD.MM.YYYY"
-        style={{ width: 250 }}
-        allowEmpty={[true, true]}
-        placeholder={['Действия с', 'по']}
-        value={[params.from ? dayjs(params.from) : null, params.to ? dayjs(params.to) : null]}
-        onChange={(range) =>
-          apply({ from: range?.[0]?.format(DATE), to: range?.[1]?.format(DATE) })
-        }
-      />
-      <Select
-        allowClear
-        mode="multiple"
-        // Selected items collapse into "+N" when they do not fit: a set can hold a dozen actions,
-        // and a stretched field would push the other filters to another line.
-        maxTagCount="responsive"
-        // Search by label: the list holds about twenty actions, and the needed one ("password
-        // reset", "grant issued") would otherwise be found by scrolling. By label, not by action
-        // code: the reader never sees the code, it is not shown even in the log row.
-        showSearch
-        optionFilterProp="label"
-        placeholder="Все действия"
-        style={{ width: 260 }}
-        options={actionOptions}
-        value={selectedActions}
-        onChange={(v: string[]) => apply({ actions: v.length > 0 ? v.join(',') : undefined })}
-      />
-      <Select
-        allowClear
-        showSearch
-        optionFilterProp="label"
-        placeholder="Любой администратор"
-        style={{ width: 220 }}
-        options={personOptions}
-        loading={peopleLoading}
-        value={params.actorUserId}
-        onChange={(v: string | undefined) => apply({ actorUserId: v })}
-      />
-      <Select
-        allowClear
-        showSearch
-        optionFilterProp="label"
-        placeholder="Любая учётная запись"
-        style={{ width: 240 }}
-        options={targetOptions}
-        loading={peopleLoading}
-        value={target?.id}
-        onChange={(id: string | undefined) =>
-          onTargetChange(
-            id ? { id, name: targetOptions.find((o) => o.value === id)?.label ?? id } : null,
-          )
-        }
-      />
-      <Select
-        allowClear
-        placeholder="Любая роль"
-        style={{ width: 180 }}
-        options={roleOptions}
-        value={params.targetRole}
-        onChange={(v: string | undefined) => apply({ targetRole: v })}
-      />
-      <Select
-        allowClear
-        placeholder="Любой доступ"
-        style={{ width: 160 }}
-        options={accessOptions}
-        value={params.targetIsActive}
-        onChange={(v: string | undefined) => apply({ targetIsActive: v })}
-      />
-      <Select
-        allowClear
-        showSearch
-        optionFilterProp="label"
-        placeholder="Любой объект"
-        style={{ width: 220 }}
-        options={objectOptions}
-        loading={objectsLoading}
-        value={params.targetObjectId}
-        onChange={(v: string | undefined) => apply({ targetObjectId: v })}
-      />
-      <Select
-        allowClear
-        showSearch
-        optionFilterProp="label"
-        placeholder="Любой отдел"
-        style={{ width: 200 }}
-        options={departmentOptions ?? []}
-        loading={departmentsLoading}
-        value={params.targetDepartmentId}
-        onChange={(v: string | undefined) => apply({ targetDepartmentId: v })}
-      />
-      <Select
-        allowClear
-        showSearch
-        optionFilterProp="label"
-        placeholder="Любой контрагент"
-        style={{ width: 220 }}
-        options={counterpartyGroups}
-        loading={counterpartiesLoading}
-        value={params.targetCounterpartyId}
-        onChange={(v: string | undefined) => apply({ targetCounterpartyId: v })}
-      />
-      <Select
-        style={{ width: 190 }}
-        options={archiveOptions}
-        value={params.targetArchive ?? 'include'}
-        onChange={(v: string) => apply({ targetArchive: v })}
-      />
-    </Space>
-  );
-
-  /** The same filters as descriptors, for the phone sheet (ADR 0030). */
-  const mobileFilters: FilterDefinition[] = [
+  /** One description draws the desktop strip and the phone sheet (ADR 0030, FSD plan §3.3). */
+  const filters: FilterDefinition[] = [
     {
       kind: 'dateRange',
       key: 'period',
       label: 'Действия за период',
       from: params.from,
       to: params.to,
+      placeholder: ['Действия с', 'по'],
+      width: 250,
       onChange: (from, to) => apply({ from, to }),
     },
     {
@@ -259,6 +139,9 @@ export function useUserAuditFilters({ params, apply, target, onTargetChange }: A
       key: 'actions',
       label: 'Действия',
       value: selectedActions,
+      // Searched by label: the list holds about twenty actions, and the needed one ("password
+      // reset", "grant issued") would otherwise be found by scrolling. Not by action code: the
+      // reader never sees it, not even in the log row.
       options: actionOptions,
       placeholder: 'Все действия',
       onChange: (v) => apply({ actions: v.length > 0 ? v.join(',') : undefined }),
@@ -270,6 +153,7 @@ export function useUserAuditFilters({ params, apply, target, onTargetChange }: A
       value: params.actorUserId,
       options: personOptions,
       placeholder: 'Любой администратор',
+      width: 220,
       loading: peopleLoading,
       onChange: (v) => apply({ actorUserId: v }),
     },
@@ -280,6 +164,7 @@ export function useUserAuditFilters({ params, apply, target, onTargetChange }: A
       value: target?.id,
       options: targetOptions,
       placeholder: 'Любая учётная запись',
+      width: 240,
       loading: peopleLoading,
       onChange: (id) =>
         onTargetChange(
@@ -293,6 +178,8 @@ export function useUserAuditFilters({ params, apply, target, onTargetChange }: A
       value: params.targetRole,
       options: roleOptions,
       placeholder: 'Любая роль',
+      width: 180,
+      searchable: false,
       onChange: (v) => apply({ targetRole: v }),
     },
     {
@@ -302,6 +189,8 @@ export function useUserAuditFilters({ params, apply, target, onTargetChange }: A
       value: params.targetIsActive,
       options: accessOptions,
       placeholder: 'Любой доступ',
+      width: 160,
+      searchable: false,
       onChange: (v) => apply({ targetIsActive: v }),
     },
     {
@@ -311,6 +200,7 @@ export function useUserAuditFilters({ params, apply, target, onTargetChange }: A
       value: params.targetObjectId,
       options: objectOptions,
       placeholder: 'Любой объект',
+      width: 220,
       loading: objectsLoading,
       onChange: (v) => apply({ targetObjectId: v }),
     },
@@ -321,6 +211,7 @@ export function useUserAuditFilters({ params, apply, target, onTargetChange }: A
       value: params.targetDepartmentId,
       options: departmentOptions ?? [],
       placeholder: 'Любой отдел',
+      width: 200,
       loading: departmentsLoading,
       onChange: (v) => apply({ targetDepartmentId: v }),
     },
@@ -331,6 +222,7 @@ export function useUserAuditFilters({ params, apply, target, onTargetChange }: A
       value: params.targetCounterpartyId,
       options: counterpartyGroups,
       placeholder: 'Любой контрагент',
+      width: 220,
       loading: counterpartiesLoading,
       onChange: (v) => apply({ targetCounterpartyId: v }),
     },
@@ -340,9 +232,31 @@ export function useUserAuditFilters({ params, apply, target, onTargetChange }: A
       label: 'Архивные учётки',
       value: params.targetArchive ?? 'include',
       options: archiveOptions,
+      width: 190,
+      searchable: false,
+      // «Любые учётки» is a choice, not an empty field (owner, 07.12.2026, X5): the strip cannot
+      // empty it, and the phone badge does not count it.
+      clearable: false,
+      isActive: (params.targetArchive ?? 'include') !== 'include',
       onChange: (v) => apply({ targetArchive: v ?? 'include' }),
     },
   ];
 
-  return { filters, mobileFilters };
+  return {
+    filters: (
+      <FilterBar
+        leading={
+          <DeferredSearchInput
+            applyOn="enter"
+            placeholder="ФИО или адрес"
+            style={{ width: 220 }}
+            value={params.search}
+            onChange={(search) => apply({ search })}
+          />
+        }
+        filters={filters}
+      />
+    ),
+    mobileFilters: filters,
+  };
 }

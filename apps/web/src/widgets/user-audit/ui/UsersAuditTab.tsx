@@ -185,6 +185,8 @@ export function UsersAuditTab() {
         search: {
           value: params.search,
           placeholder: 'ФИО или адрес',
+          // Enter on both sides (owner, 07.12.2026, X4): a name is searched whole.
+          applyOn: 'enter',
           onChange: (v) => applyFilter({ search: v }),
         },
         filters: mobileFilters,
