@@ -15,8 +15,9 @@ import type { db as AppDb } from '../src/db/client';
  * An executor account (waste operator, vehicle lessor, mechanization lessor, service company) no
  * longer holds the company-wide `directories.read`. What it reads instead:
  *
- * - counterparties: id and name of counterparties of ITS OWN TYPE only — no INN, e-mail, internal
- *   comment, synonyms or site links, and no other type at all (Q1);
+ * - counterparties: the rows of ITS OWN TYPE only — no INN, e-mail, internal comment, synonyms or
+ *   site links, and no other type at all (Q1). The row keeps its shape (id, name, type, `isActive`,
+ *   timestamps); the timestamps are accepted as they are;
  * - sites: all of them, but without the waste operators serving each site (Q2);
  * - departments: all, by code and name only — no heads, no sites (Q3, owner answer of 07.12.2026);
  * - the vehicle lessor's fleet filter: only its own vehicles (Q4);
@@ -96,12 +97,28 @@ interface Ctx {
   ownVehicleId: string;
   foreignVehicleId: string;
   /**
-   * Holders of one legacy set — `directories.read` and `waybills.read`, open to the executor role
+   * Holders of the legacy sets — `directories.read` and `waybills.read`, open to the executor role
    * and to `department` — written by SQL, as an assignment from before the ban would be: a second
    * waste-operator account and a department employee (who lacks `waybills.read` by role).
    */
   setExecutor: { id: string; auth: Auth };
   setEmployee: { id: string; auth: Auth };
+  /** The legacy set above, and its version for an edit. */
+  legacyGrantId: string;
+  legacyGrantVersion: number;
+  /**
+   * A second legacy set held by both: `waybills.cancel` needs `waybills.read`, so it is what makes
+   * an edit of the first set a barrier case — for the employee, who keeps it, and not for the
+   * executor, who must not have it counted.
+   */
+  otherLegacyGrantId: string;
+  /** A synonym of the foreign counterparty of each kind: the company's matching note, hidden. */
+  synonyms: Record<ExecutorKind, string>;
+  /**
+   * Two own-type counterparties of the operator executor whose INN order is the reverse of their
+   * name order, so a list sorted by INN differs from one sorted by name.
+   */
+  sortPair: { search: string; byName: [string, string] };
   admin: Auth;
 }
 
@@ -132,6 +149,10 @@ function nextAddress(): string {
 
 function get(url: string, auth: Auth) {
   return ctx.app.inject({ method: 'GET', url, headers: auth, remoteAddress: nextAddress() });
+}
+
+function send(method: 'POST' | 'PATCH', url: string, auth: Auth, payload: object) {
+  return ctx.app.inject({ method, url, headers: auth, payload, remoteAddress: nextAddress() });
 }
 
 /** A twelve-digit INN unique to the run: the column requires 10 or 12 digits and is unique. */
@@ -304,9 +325,46 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
       await db.execute(sql`
         INSERT INTO grant_roles (grant_id, role) VALUES (${grantId}, ${sql.raw(`'${role}'::role`)})`);
     }
-    for (const holder of [setExecutor, setEmployee]) {
+    const otherGrantRow = await db.execute<{ id: string }>(sql`
+      INSERT INTO grants (code, name)
+      VALUES (${`exd-legacy-cancel-${RUN}`}, ${`Старый набор, отмена ${RUN}`})
+      RETURNING id`);
+    const otherGrantId = otherGrantRow.rows[0]!.id;
+    await db.execute(sql`
+      INSERT INTO grant_permissions (grant_id, permission) VALUES (${otherGrantId}, 'waybills.cancel')`);
+    for (const role of ['operator', 'department']) {
       await db.execute(sql`
-        INSERT INTO user_grants (user_id, grant_id) VALUES (${holder.id}, ${grantId})`);
+        INSERT INTO grant_roles (grant_id, role)
+        VALUES (${otherGrantId}, ${sql.raw(`'${role}'::role`)})`);
+    }
+    for (const holder of [setExecutor, setEmployee]) {
+      for (const heldGrantId of [grantId, otherGrantId]) {
+        await db.execute(sql`
+          INSERT INTO user_grants (user_id, grant_id) VALUES (${holder.id}, ${heldGrantId})`);
+      }
+    }
+    const grantVersionRow = await db.execute<{ version: number }>(sql`
+      SELECT version FROM grants WHERE id = ${grantId}`);
+
+    const synonyms = {} as Record<ExecutorKind, string>;
+    for (const kind of EXECUTOR_KINDS) {
+      synonyms[kind] = `Синоним-${kind}-${RUN}`;
+      await db.execute(sql`
+        INSERT INTO counterparty_synonyms (counterparty_id, name)
+        VALUES (${foreign[kind].id}, ${synonyms[kind]})`);
+    }
+
+    // The larger INN goes to the name that sorts first, so the two orders are opposite.
+    const [innLow, innHigh] = [uniqueInn(), uniqueInn()].sort();
+    const sortSearch = `Сортировка ${RUN}`;
+    const sortNames: [string, string] = [`${sortSearch} А`, `${sortSearch} Я`];
+    for (const [name, inn] of [
+      [sortNames[0], innHigh!],
+      [sortNames[1], innLow!],
+    ] as const) {
+      await db.execute(sql`
+        INSERT INTO counterparties (type, name, inn)
+        VALUES ('operator'::counterparty_type, ${name}, ${inn})`);
     }
 
     ctx = {
@@ -317,6 +375,11 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
       foreign,
       setExecutor: { id: setExecutor.id, auth: await login(setExecutor.email) },
       setEmployee: { id: setEmployee.id, auth: await login(setEmployee.email) },
+      legacyGrantId: grantId,
+      legacyGrantVersion: grantVersionRow.rows[0]!.version,
+      otherLegacyGrantId: otherGrantId,
+      synonyms,
+      sortPair: { search: sortSearch, byName: sortNames },
       admin: await login(adminUser.email),
       objectId,
       departmentId,
@@ -370,7 +433,7 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
      * The names of the executor's own type: the service company's «Сервис» filter
      * (`pages/service/serviceRequestFilters.tsx:279`) and the lessor journal's lessor list
      * (`features/vehicle-request-filters/model/useLessorOptions.ts`) ask exactly this, with the
-     * parameters below. Q1 keeps id and name of the own type for every kind.
+     * parameters below. Q1 keeps the own type's rows, names included, for every kind.
      */
     it.each(EXECUTOR_KINDS)(
       '%s reads the names of counterparties of its own type',
@@ -490,6 +553,85 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
     });
 
     /*
+     * The narrow counterparty row keeps its shape with the hidden fields emptied (`toNarrowDto`).
+     * Each emptied field has its own case: the site links tell a waste operator which competitor
+     * serves which site, and a synonym is the company's matching note for another organization.
+     */
+    it('operator receives no site links of a counterparty', async () => {
+      const { auth } = ctx.executors.operator;
+      const res = await get(`${API}/counterparties?page=1&pageSize=500&type=operator`, auth);
+      expect(res.statusCode, res.body).toBe(200);
+      const foreign = res
+        .json()
+        .items.find((item: { id: string }) => item.id === ctx.foreign.operator.id);
+      expect(foreign).toMatchObject({ objects: [], synonyms: [] });
+      expect(res.body).not.toContain(ctx.objectId);
+    });
+
+    // The control of the case above: the company's own answer carries the site link of the same row.
+    it('the company sees the site link and the synonym of the same counterparty', async () => {
+      const res = await get(`${API}/counterparties?page=1&pageSize=500&type=operator`, ctx.admin);
+      expect(res.statusCode, res.body).toBe(200);
+      const foreign = res
+        .json()
+        .items.find((item: { id: string }) => item.id === ctx.foreign.operator.id);
+      expect(foreign.objects.map((o: { id: string }) => o.id)).toEqual([ctx.objectId]);
+      expect(foreign.synonyms).toContain(ctx.synonyms.operator);
+    });
+
+    it.each(EXECUTOR_KINDS)(
+      '%s receives no synonym of a counterparty, nor finds one by it',
+      async (kind) => {
+        const { auth } = ctx.executors[kind];
+        const listed = await get(`${API}/counterparties?page=1&pageSize=500&type=${kind}`, auth);
+        expect(listed.statusCode, listed.body).toBe(200);
+        expect(listed.body).not.toContain(ctx.synonyms[kind]);
+        // The row itself is listed — only the synonym is hidden.
+        expect(ids(listed)).toContain(ctx.foreign[kind].id);
+
+        const searched = await get(
+          `${API}/counterparties?page=1&pageSize=500&search=${encodeURIComponent(ctx.synonyms[kind])}`,
+          auth,
+        );
+        expect(searched.statusCode, searched.body).toBe(200);
+        expect(ids(searched)).not.toContain(ctx.foreign[kind].id);
+      },
+    );
+
+    // The control of the case above: the company finds the same row by its synonym.
+    it('the company finds a counterparty by its synonym', async () => {
+      const res = await get(
+        `${API}/counterparties?page=1&pageSize=500&search=${encodeURIComponent(ctx.synonyms.operator)}`,
+        ctx.admin,
+      );
+      expect(ids(res)).toContain(ctx.foreign.operator.id);
+    });
+
+    /*
+     * A sort by a hidden field would leak its order. The narrow reader's allow-list has no `inn`,
+     * so the request is not refused but falls back to the name order (`orderByFrom`); the company's
+     * own answer, asked the same, is ordered by INN — the two seeded rows have opposite orders.
+     */
+    it.each(['asc', 'desc'] as const)(
+      'operator does not receive a list ordered by INN (%s)',
+      async (order) => {
+        const { search, byName } = ctx.sortPair;
+        const url = `${API}/counterparties?page=1&pageSize=500&search=${encodeURIComponent(search)}&sortBy=inn&sortOrder=${order}`;
+        const names = (res: { json: () => { items: { name: string }[] } }) =>
+          res.json().items.map((item) => item.name);
+        const byNameOrder = order === 'asc' ? byName : [byName[1], byName[0]];
+        const byInnOrder = [...byNameOrder].reverse();
+
+        const narrow = await get(url, ctx.executors.operator.auth);
+        expect(narrow.statusCode, narrow.body).toBe(200);
+        expect(names(narrow)).toEqual(byNameOrder);
+
+        const company = await get(url, ctx.admin);
+        expect(names(company)).toEqual(byInnOrder);
+      },
+    );
+
+    /*
      * Q3 (owner answer of 07.12.2026): a department reaches an executor as code and name. The head
      * is a named employee and the site links are the company's own addresses; no executor screen
      * draws either, so the lists answer `heads: []` and `objects: []`.
@@ -569,6 +711,7 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
       expect(permissions).toContain('directories.readLimited');
       expect(permissions).not.toContain('directories.read');
       expect(permissions).not.toContain('waybills.read');
+      expect(permissions).not.toContain('waybills.cancel');
 
       const list = await get(`${API}/counterparties?page=1&pageSize=500`, auth);
       expect(list.statusCode, list.body).toBe(200);
@@ -595,6 +738,86 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
       const list = await get(`${API}/counterparties?page=1&pageSize=500`, ctx.setEmployee.auth);
       expect(list.statusCode, list.body).toBe(200);
       expect(list.body).toContain(ctx.foreign.service.inn);
+    });
+
+    /*
+     * The account list and the card read the set permissions through the batch query
+     * (`grantPermissionsByUserIds`), a SQL of its own next to the principal's: an administrator
+     * looking at the executor's account must not be shown rights his session does not have.
+     */
+    it('does not list the dropped permissions in the executor’s account', async () => {
+      const dropped = ['directories.read', 'waybills.read', 'waybills.cancel'];
+      const list = await get(
+        `${API}/users?page=1&pageSize=100&counterpartyId=${ctx.executors.operator.own.id}`,
+        ctx.admin,
+      );
+      expect(list.statusCode, list.body).toBe(200);
+      const row = list.json().items.find((item: { id: string }) => item.id === ctx.setExecutor.id);
+      expect(row, 'the executor is in the list').toBeDefined();
+      const card = await get(`${API}/users/${ctx.setExecutor.id}`, ctx.admin);
+      expect(card.statusCode, card.body).toBe(200);
+      for (const permissions of [row.permissions, card.json().user.permissions] as string[][]) {
+        expect(permissions).toContain('directories.readLimited');
+        for (const permission of dropped) expect(permissions).not.toContain(permission);
+      }
+
+      // The control: the employee holding the same sets is shown every one of them.
+      const employee = await get(`${API}/users/${ctx.setEmployee.id}`, ctx.admin);
+      const shown: string[] = employee.json().user.permissions;
+      for (const permission of dropped) expect(shown).toContain(permission);
+    });
+
+    /*
+     * The preview of a set edit recounts every holder. The edited set's own contribution and the
+     * holder's OTHER sets (`otherGrantPermissions`, its own SQL) both go through the same cut: the
+     * proposal below drops `waybills.read` from the legacy set, which leaves `waybills.cancel` of
+     * the second set without its read for the employee — a barrier case — and is nothing to the
+     * executor, whose copy of both is dropped.
+     */
+    it('counts nothing the matrix forbids for the executor in the preview of a set edit', async () => {
+      const res = await send('POST', `${API}/grants/${ctx.legacyGrantId}/preview`, ctx.admin, {
+        permissions: ['directories.read'],
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      const preview = res.json() as {
+        users: { userId: string; added: string[]; removed: string[] }[];
+        holders: { userId: string; violations: { code: string }[] }[];
+      };
+
+      const executor = preview.users.find((user) => user.userId === ctx.setExecutor.id);
+      expect(executor, 'the executor holds the set').toBeDefined();
+      expect({ added: executor!.added, removed: executor!.removed }).toEqual({
+        added: [],
+        removed: [],
+      });
+      expect(preview.holders.filter((holder) => holder.userId === ctx.setExecutor.id)).toEqual([]);
+
+      // The control: the same edit costs the employee the read and breaks his cancel right.
+      const employee = preview.users.find((user) => user.userId === ctx.setEmployee.id);
+      expect(employee!.removed).toContain('waybills.read');
+      const employeeBarrier = preview.holders.find(
+        (holder) => holder.userId === ctx.setEmployee.id,
+      );
+      expect(employeeBarrier?.violations.map((violation) => violation.code)).toContain(
+        'requirement_missing',
+      );
+    });
+
+    /*
+     * A set from before the ban that mixes the executor role with a forbidden permission cannot be
+     * edited at all — not even renamed — until the administrator removes that role or permission
+     * (barrier 3 of `checkComposition` runs on the stored composition when the body omits it).
+     * Pinned because the runbook tells the operator so (the access section).
+     */
+    it('refuses any edit of the legacy set until its executor role is removed', async () => {
+      const res = await send('PATCH', `${API}/grants/${ctx.legacyGrantId}`, ctx.admin, {
+        expectedVersion: ctx.legacyGrantVersion,
+        expectedImpactHash: 'f'.repeat(64),
+        name: `Переименованный старый набор ${RUN}`,
+      });
+      expect(res.statusCode, res.body).toBe(400);
+      const codes = (res.json().details.violations as { code: string }[]).map((v) => v.code);
+      expect(codes).toContain('module_forbidden_for_axis');
     });
 
     /*
