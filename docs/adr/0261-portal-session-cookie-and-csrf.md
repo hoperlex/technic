@@ -188,6 +188,17 @@ first.
       - the checks that need no row — `Sec-Fetch-Site` for every method and `Origin` for unsafe
         methods (decisions 3 and 4) — before any lookup;
       - token hash → row → expiry and revocation;
+      - `X-Expected-User`, when the request carries it: the id of the account the tab shows,
+        compared with the user of the row. A difference answers 403 `account_mismatch`, before the
+        CSRF check, the principal and the slide, and the log names both ids at info level. An absent
+        header is no claim and is not checked (old clients; the identity discovery of `/auth/me`);
+        the Bearer path ignores it. **Why the server has to ask.** The session and CSRF cookies are
+        shared by every tab of a browser. A sign-in as account B in one tab turns every other open
+        tab still showing account A into B without a word: its writes go as B, it passes the CSRF
+        check with the shared cookie, and none of the other detectors fires — no 401, no
+        `csrf_failed`, no `X-Auth-Changed` (B's version is B's own). What a tab believes about its
+        account cannot be inferred from anything the request carries, so the tab says it and the
+        server, which knows the session's user, checks;
       - for an unsafe method, the `X-CSRF-Token` comparison. It needs the session id, so it runs
         right after the lookup and before anything is written;
       - the principal. The cookie path has no token `av` to match: when the principal's
@@ -329,6 +340,16 @@ first.
      client. Stage 1a adds the same line to the runbook's rollback, and a web test
      (`flow-session-server-older`, written with 1a) pins the path: an exchange 404 during a
      re-check leads to exactly one reload.
+   - **Whose tab is it.** Because the cookies are shared (decision 5), every request of a tab sends
+     `X-Expected-User` with the id of the account the tab shows, EXCEPT the requests that discover
+     or change the identity: `/auth/me` in the bootstrap and in the re-check, login, the exchange
+     and logout. A 403 `account_mismatch` is never retried: the tab treats it as an account switch
+     and reloads, as for a different user in the re-check above, and nothing was written. Two more
+     signals shorten the window in which a tab shows the wrong account: a `BroadcastChannel` named
+     `technic-session` (a `storage` event as the fallback where it does not exist) announces the
+     account on login, logout and change-password, and a tab that hears another account than its
+     own reloads; and a tab that becomes visible again re-reads `/auth/me` and does the same on a
+     different user id. They are a convenience; the header is what makes the answer safe.
    - **A lost CSRF cookie.** On 403 `csrf_failed` the transport reads `/auth/me` once, which
      re-issues the CSRF cookie. That is `/auth/me` alone, not the bootstrap sequence of the re-check
      above: the session is live, so there is no exchange and no rotation. It retries the request
@@ -461,6 +482,7 @@ first.
     | session cookie                  | `technic_session`, production `__Host-technic_session` (httpOnly)  |
     | CSRF cookie                     | `technic_csrf`, production `__Host-technic_csrf` (script-readable) |
     | CSRF header, request            | `X-CSRF-Token`                                                     |
+    | account header, request         | `X-Expected-User` (id of the account the tab shows)                |
     | rights-changed header, response | `X-Auth-Changed: 1`                                                |
     | background mark, request        | `X-Background: 1` (the server does not read it before stage 3)     |
 
@@ -469,6 +491,7 @@ first.
     | `origin_mismatch`    | 403                                             | the exact `Origin` check, production only; also `/auth/refresh`, `/auth/logout`, the exchange |
     | `csrf_failed`        | 403                                             | missing or wrong `X-CSRF-Token` of a cookie-authenticated unsafe request                      |
     | `cross_site_refused` | 403                                             | `Sec-Fetch-Site` neither `same-origin` nor `none`; any method                                 |
+    | `account_mismatch`   | 403                                             | `X-Expected-User` names another account than the session's; another account signed in here    |
     | `refresh_in_flight`  | 401 from the exchange, 503 from `/auth/refresh` | a token replaced less than 30 s ago                                                           |
     | `no_session`         | 401                                             | the exchange has no usable refresh cookie (absent, unknown, expired)                          |
 
