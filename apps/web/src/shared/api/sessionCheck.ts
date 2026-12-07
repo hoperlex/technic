@@ -85,7 +85,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 async function exchangeSession(): Promise<ExchangeAnswer> {
   try {
     // A background request like every other one the portal makes to look after its own session.
-    await sendRequest('/auth/session', { method: 'POST', background: true });
+    await sendRequest('/auth/session', { method: 'POST', background: true, identity: true });
     return 'created';
   } catch (error) {
     const kind = failureKind(error);

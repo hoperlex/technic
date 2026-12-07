@@ -93,6 +93,21 @@ async function retryAfterCsrfRefusal(
   throw refusal;
 }
 
+/**
+ * 403 `account_mismatch`: the request named the account this tab shows (`X-Expected-User`), and the
+ * session of the browser belongs to another — somebody signed in as another account in another tab,
+ * and cookies are shared. Nothing was written. The tab starts over under the account that is really
+ * there and never repeats the request: repeating it under the other person's cookie is exactly what
+ * the claim exists to prevent.
+ *
+ * Only for the session the request was sent in: a refusal that comes back after this tab itself
+ * signed out and in belongs to the previous session, and nothing is left to disagree with.
+ */
+function refuseAfterAccountMismatch(refusal: ApiError, startedAt: number): never {
+  if (currentGeneration() === startedAt) reloadForAccountSwitch();
+  throw refusal;
+}
+
 /** A request with the session's recoveries and the reading of its refusal; callers read the body. */
 async function request(path: string, options: RequestOptions): Promise<Response> {
   // Taken BEFORE the request: during it the person may sign out and somebody else may sign in, and
@@ -106,6 +121,9 @@ async function request(path: string, options: RequestOptions): Promise<Response>
     if (!isApiError(error) || expectedUser === null) throw error;
     if (error.status === 401 && !options.noRecheck) {
       return retryAfterUnauthorized(path, options, error, startedAt, expectedUser);
+    }
+    if (error.status === 403 && error.code === PORTAL_SESSION_ERROR_CODES.accountMismatch) {
+      return refuseAfterAccountMismatch(error, startedAt);
     }
     if (error.status === 403 && error.code === PORTAL_SESSION_ERROR_CODES.csrfFailed) {
       return retryAfterCsrfRefusal(path, options, error, startedAt, expectedUser);

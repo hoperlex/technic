@@ -27,7 +27,12 @@ import {
   MAINTENANCE_MODE_MESSAGE,
   MAINTENANCE_MODE_STATUS,
 } from './maintenance';
-import { AUTH_CHANGED_HEADER, BACKGROUND_HEADER, CSRF_HEADER } from './portalSession';
+import {
+  AUTH_CHANGED_HEADER,
+  BACKGROUND_HEADER,
+  CSRF_HEADER,
+  EXPECTED_USER_HEADER,
+} from './portalSession';
 import {
   currentGeneration,
   currentUserId,
@@ -84,6 +89,15 @@ export interface RequestOptions {
    */
   noRecheck?: boolean;
   /**
+   * The request asks the server WHO is signed in (or signs in, or out), so it must not claim to
+   * know: the transport sends the account the tab shows in `X-Expected-User` on everything else, and
+   * the server refuses a request whose claim differs from the session's account. An identity
+   * request that carried the claim could never discover that the account has changed — it would be
+   * refused for asking. Set by `/auth/me` of the bootstrap, the re-checks and the looks, by the
+   * exchange, by the sign-in and the sign-out.
+   */
+  identity?: boolean;
+  /**
    * Nobody is waiting for this request: polling, batches, anything a tab sends by itself. The
    * header it adds lets the server tell activity from a tab left open (ADR 0261, decision 9: the
    * single sign-on session of stage 3 does not count it, so an abandoned tab cannot keep it alive).
@@ -127,6 +141,15 @@ async function doFetch(url: string, options: RequestOptions): Promise<Response> 
   const headers: Record<string, string> = { ...options.headers, ...clientRequestHeaders() };
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
   if (options.background) headers[BACKGROUND_HEADER] = '1';
+  /*
+   * The tab says whom it believes it is (ADR 0261, decision 9). The cookie is shared by every tab of
+   * the browser, so a sign-in as another account in one tab turns every other tab into that account
+   * without any of them noticing; the server compares this claim with the session's account and
+   * refuses a mismatch before anything is read or written. Never sent empty — the server counts an
+   * empty claim as a mismatch — so a tab that holds no account sends nothing.
+   */
+  const claimed = currentUserId();
+  if (!options.identity && claimed) headers[EXPECTED_USER_HEADER] = claimed;
   if (!SAFE_METHODS.has(method.toUpperCase())) {
     // Read now, not at startup: the server re-issues the cookie, and a copy would go stale.
     const csrf = readCsrfToken();
@@ -279,7 +302,7 @@ export type MeAnswer =
  */
 export async function readMe(): Promise<MeAnswer> {
   try {
-    const res = await sendUnwatched(ME_PATH, { background: true });
+    const res = await sendUnwatched(ME_PATH, { background: true, identity: true });
     const user: unknown = await res.json();
     const id = userIdOf(user);
     return id === null ? { kind: 'failed' } : { kind: 'user', user, id };

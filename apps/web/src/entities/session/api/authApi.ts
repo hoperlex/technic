@@ -46,6 +46,7 @@ export const authApi = {
       method: 'POST',
       body: input,
       noRecheck: true,
+      identity: true,
     });
     // A sign-in is a new session: its number devalues a re-check begun by the previous one.
     startSession(result.user.id);
@@ -94,8 +95,9 @@ export const authApi = {
     });
   },
 
+  /** Who the browser is signed in as, whoever this tab believes it is: no claim goes with it. */
   me(): Promise<AuthUser> {
-    return apiFetch('/auth/me');
+    return apiFetch('/auth/me', { identity: true });
   },
 
   /**
@@ -103,7 +105,7 @@ export const authApi = {
    * the session is already gone, which is what the person asked for.
    */
   async logout(): Promise<void> {
-    await apiFetch('/auth/logout', { method: 'POST', noRecheck: true });
+    await apiFetch('/auth/logout', { method: 'POST', noRecheck: true, identity: true });
     clearSession();
     // Only after the server has revoked the session: other tabs end theirs on this word, and a
     // sign-out that did not reach the server would end them while the cookie is still good.
