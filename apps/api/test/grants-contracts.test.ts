@@ -121,17 +121,20 @@ const EXPECTED_NON_GRANTABLE: readonly Permission[] = [
   // не выдано ни одной, но одного этого мало — состав набора произволен, и без строки в запрете
   // «удаляет только администратор» держалось бы на том, что никто такого набора не собрал.
   'autoParts.delete',
+  // The seventh (owner decision O16, 07.12.2026): the executor's narrow directory read comes from
+  // the counterparty type only — no set may carry it.
+  'directories.readLimited',
 ];
 
-describe('невыдаваемые права: шесть, и именно эти', () => {
+describe('невыдаваемые права: семь, и именно эти', () => {
   /**
    * Число и состав вместе. Число ловит седьмое право, потихоньку добавленное в запрет (оно сузило
    * бы конструктор молча), состав — подмену: список той же длины, где вместо `driverCabinet.submit`
    * стоит что-то безобидное, прошёл бы проверку на длину и открыл бы приём показаний от чужого
    * имени.
    */
-  it('список ровно из шести прав и совпадает с решением 6 ADR 0106', () => {
-    expect(NON_GRANTABLE_PERMISSIONS).toHaveLength(6);
+  it('список ровно из семи прав и совпадает с решением 6 ADR 0106 и решением O16', () => {
+    expect(NON_GRANTABLE_PERMISSIONS).toHaveLength(7);
     expect([...NON_GRANTABLE_PERMISSIONS]).toEqual([...EXPECTED_NON_GRANTABLE]);
     // Оба права кабинета, а не одно: кабинет показывает задание конкретного работника и принимает
     // показания от его имени (ADR 0102), и достаться «заодно с пакетом» он не должен ни на чтение,
@@ -170,7 +173,7 @@ describe('невыдаваемые права: шесть, и именно эт�
   });
 });
 
-describe('назначаемые права: 82 из 88', () => {
+describe('назначаемые права: 81 из 88', () => {
   /**
    * То самое число из ADR. Считается вычитанием, а не записано «50»: право, добавленное в словарь,
    * обязано пополнить назначаемые — и одновременно оба слагаемых закреплены явно, иначе тест
@@ -326,13 +329,12 @@ describe('назначаемые права: 82 из 88', () => {
     // Both numbers grew by one: eighty-one of eighty-seven.
     //
     // The eighty-eighth is the executor's narrow directory read (`directories.readLimited`, owner
-    // decision O16, 04.12.2026). Grantable like its module neighbours: the grant-scope cell keeps it
-    // off the executor role, and to any other role it adds nothing over `directories.read`. Both
-    // numbers grew by one again: eighty-two of eighty-eight.
+    // decision O16). It came straight into the ban (07.12.2026: it comes from the counterparty type
+    // only), so, like `autoParts.delete`, it grew the right number alone: eighty-one of eighty-eight.
     expect(PERMISSIONS).toHaveLength(88);
     const grantable = PERMISSIONS.filter(isGrantable);
     expect(grantable).toHaveLength(PERMISSIONS.length - NON_GRANTABLE_PERMISSIONS.length);
-    expect(grantable).toHaveLength(82);
+    expect(grantable).toHaveLength(81);
   });
 
   /**
@@ -2000,30 +2002,25 @@ describe('матрица «ось роли × модуль»', () => {
   });
 
   /**
-   * The sanctioned exceptions to the check below: a type list holding a permission of a module
-   * whose `counterparty` cell is `forbidden`. The cell decides about sets, and refusing a set there
-   * is the point, not a refusal that "closes nothing": these permissions come from the type past
-   * every set, and nothing may be added to them.
+   * The one sanctioned exception to the check below (lessor receipt plan, P10): the mechanization
+   * lessor's own type list holds `mechRequests.read` and `.lessorReceipt`, while the `mech ×
+   * counterparty` cell stays `forbidden`. The cell decides about sets, and refusing a set here is
+   * the point, not a refusal that "closes nothing": his two permissions come from his type past
+   * every set, and nothing may be added to them. Named by type and module, so a second exception
+   * has to come through this file.
    *
-   * - `mech` for the mechanization lessor (lessor receipt plan, P10): `mechRequests.read` and
-   *   `.lessorReceipt`;
-   * - `directories` for every type with accounts (owner decision O16, 04.12.2026): the narrow
-   *   `directories.readLimited`, while a set must not hand an executor the full `directories.read`.
-   *
-   * Named by type and module, so a further exception has to come through this file.
+   * The executors' `directories.readLimited` sits over the forbidden `directories × counterparty`
+   * cell too (O16) but needs no line here: it is not grantable, and the check skips what barrier 1
+   * removes before the matrix is asked.
    */
-  const TYPE_LIST_OVER_FORBIDDEN_CELL: Partial<
-    Record<CounterpartyType, readonly PermissionModule[]>
-  > = {
-    operator: ['directories'],
-    vehicle_lessor: ['directories'],
-    service: ['directories'],
-    mech_lessor: ['mech', 'directories'],
+  const TYPE_LIST_OVER_FORBIDDEN_CELL: Partial<Record<CounterpartyType, PermissionModule>> = {
+    mech_lessor: 'mech',
   };
   const isTypeListOverForbiddenCell = (profile: AccessSubject, permission: Permission): boolean => {
     const type = profile.counterpartyType;
-    const modules = type ? TYPE_LIST_OVER_FORBIDDEN_CELL[type] : undefined;
-    if (!type || !modules?.includes(PERMISSION_CATALOG[permission].module)) return false;
+    if (!type || TYPE_LIST_OVER_FORBIDDEN_CELL[type] !== PERMISSION_CATALOG[permission].module) {
+      return false;
+    }
     return COUNTERPARTY_TYPE_PERMISSIONS[type].includes(permission);
   };
 
@@ -2061,6 +2058,8 @@ describe('матрица «ось роли × модуль»', () => {
   // give it any directory permission back, the full read least of all.
   it('no set gives the executor role a directory permission (O16)', () => {
     expect(grantScopeRule('operator', 'directories')).toBe('forbidden');
+    // The narrow read comes from the type only: no set carries it, for any role.
+    expect(isGrantable('directories.readLimited')).toBe(false);
     const directories = PERMISSIONS.filter(
       (permission) =>
         PERMISSION_CATALOG[permission].module === 'directories' && isGrantable(permission),

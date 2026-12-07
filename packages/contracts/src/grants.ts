@@ -788,7 +788,7 @@ export const ALL_SYSTEM_GRANT_CODES = [
  * Права, которые не попадают ни в один назначаемый набор — ни в системный, ни в собранный
  * администратором, ни в будущую точечную выдачу (ADR 0106, решение 6, инвариант 1).
  *
- * Шесть, и каждое стоит здесь по своей причине:
+ * Seven, each here for its own reason:
  *
  * - `records.purge` — удаление записи насовсем, мимо пометки «удалена»: восстановить её уже нечем,
  *   и ошибка держателя набора не лечится ничем, кроме резервной копии;
@@ -808,6 +808,11 @@ export const ALL_SYSTEM_GRANT_CODES = [
  *   держалось бы на том, что никто такого набора не собрал, — то есть ни на чём. Пометку на
  *   удаление ставит и снимает `autoParts.manage`, и она назначаемая: помечать чек — работа
  *   механика, уничтожать — нет.
+ * - `directories.readLimited` — the external executor's narrow directory read (owner decision O16,
+ *   answered 04.12 and 07.12.2026). It comes from the counterparty type and from nothing else: to an
+ *   internal role a set with it adds nothing over `directories.read`, and to the executor role every
+ *   directory cell is `forbidden`. Grantable, it would be a checkbox that never means anything —
+ *   the seventh line, kept off the set builder for that reason.
  *
  * Назначаемых прав поэтому 70 из 76 — в ADR 0106 было 50 из 55, и расходятся числа ровно так, как
  * задумано: словарь с тех пор вырос в чистом остатке на двадцать одно право — пришло на одно
@@ -833,6 +838,7 @@ export const NON_GRANTABLE_PERMISSIONS = [
   'driverCabinet.read',
   'driverCabinet.submit',
   'autoParts.delete',
+  'directories.readLimited',
 ] as const satisfies readonly Permission[];
 
 const NON_GRANTABLE_SET: ReadonlySet<Permission> = new Set(NON_GRANTABLE_PERMISSIONS);

@@ -46,6 +46,7 @@ import {
   users,
 } from '../../db/schema';
 import { loadPrincipal } from '../../auth/principal';
+import { setPermissionAppliesSql } from '../user-scopes';
 import type { MailBlock, MailContent } from '../mail-templates';
 import type { DigestContext } from './digest-context';
 import { digestOnsiteTable, digestTripsDays, type DigestTable } from './digest-waybills';
@@ -197,6 +198,12 @@ export function permissionAudienceWhere(permissions: readonly Permission[]): SQL
             // Мягко удалённый набор не действует ни у кого — тем же правилом, что в `grantCodesExpr`.
             isNull(grants.deletedAt),
             inArray(grantPermissions.permission, [...permissions]),
+            /*
+             * A set permission the matrix forbids the holder's role does not count here either
+             * (O16, 07.12.2026): an executor holding a set with `directories.read` is not in that
+             * permission's audience, as he does not hold it for `can`.
+             */
+            setPermissionAppliesSql(sql`${grantRoles}.role`, sql`${grantPermissions}.permission`),
           ),
         ),
     ),

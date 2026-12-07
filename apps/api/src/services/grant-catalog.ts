@@ -40,7 +40,7 @@ import {
   userGrants,
   users,
 } from '../db/schema';
-import { grantCodesByUserIds, systemAddonsOf } from './user-scopes';
+import { grantCodesByUserIds, setPermissionAppliesSql, systemAddonsOf } from './user-scopes';
 
 /**
  * Каталог назначаемых полномочий со стороны сервера (ADR 0106, этап 3): чтение состава, реестр
@@ -319,6 +319,8 @@ async function otherGrantPermissions(
         inArray(userGrants.userId, [...userIds]),
         isNull(grants.deletedAt),
         ne(userGrants.grantId, grantId),
+        // The same answer the principal will give on the next request (O16, 07.12.2026).
+        setPermissionAppliesSql(sql`${grantRoles}.role`, sql`${grantPermissions}.permission`),
       ),
     );
   for (const row of rows) {

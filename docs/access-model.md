@@ -388,7 +388,11 @@ operator), the vehicle classification and the fleet by `vehicleRequests.read` (t
 lessor's own vehicles). Every other directory door — counterparty by id and name resolution,
 warehouses, waste types, the price list, vehicle kinds, types, specs, categories, models,
 trailers, mechanization models, fuel norms — answers an executor 403: no executor screen calls it.
-The grant matrix keeps `directories × counterparty` `forbidden`, so no set gives it back.
+The narrow read is not grantable: it comes from the type only. The grant matrix keeps
+`directories × counterparty` `forbidden`, so no new set gives an executor the full read, and since
+07.12.2026 a set assigned before the ban does not either: for counterparty-scoped roles a set
+permission whose cell is `forbidden` is dropped where the account's permissions are computed
+(`setPermissionApplies`), so the session, `can` and mailing audiences agree.
 
 У генподрядчика и подрядчика набор пуст: за них в портале работают сотрудники под собственными
 ролями, и учётку на такого контрагента завести нельзя (`COUNTERPARTY_TYPES_WITH_ACCOUNTS`

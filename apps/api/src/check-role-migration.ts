@@ -13,7 +13,12 @@ import {
 } from '@technic/contracts';
 import { closeDb, db } from './db/client';
 import { users } from './db/schema';
-import { grantCodesExpr, grantPermissionsExpr, systemAddonsOf } from './services/user-scopes';
+import {
+  grantCodesExpr,
+  grantPermissionsExpr,
+  setPermissionAppliesSql,
+  systemAddonsOf,
+} from './services/user-scopes';
 
 /**
  * Сверка эквивалентности перевода ролей на живых данных (план реструктуризации §13.2 и §14,
@@ -86,6 +91,7 @@ const targetGrantPermissionsExpr = sql<string[]>`(
   JOIN grant_roles gr ON gr.grant_id = ug.grant_id AND gr.role::text = t.role_after
   JOIN grant_permissions gp ON gp.grant_id = ug.grant_id
   WHERE ug.user_id = ${users}.id AND g.deleted_at IS NULL
+    AND ${setPermissionAppliesSql(sql.raw('gr.role'), sql.raw('gp.permission'))}
 )`;
 
 /** Снимок учётки: есть ли он и что в нём записано. Подзапросами — по одному на колонку. */

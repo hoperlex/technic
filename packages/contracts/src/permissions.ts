@@ -58,8 +58,9 @@ export const PERMISSIONS = [
    * the executor's OWN type. The handlers of those three lists shape the answer for whoever holds
    * this right without `directories.read`; every other directory door stays behind
    * `directories.read`, so a door nobody narrowed answers an executor 403 instead of the whole
-   * company. It comes from the counterparty type (`COUNTERPARTY_TYPE_PERMISSIONS`), never from a
-   * set: the grant-scope cell `directories × counterparty` is `forbidden`.
+   * company. It comes from the counterparty type (`COUNTERPARTY_TYPE_PERMISSIONS`) and never from
+   * a set: it is not grantable (`NON_GRANTABLE_PERMISSIONS`, 07.12.2026), and the grant-scope cell
+   * `directories × counterparty` is `forbidden`, so no set gives an executor the full read either.
    */
   'directories.readLimited',
   'directories.write',
@@ -1882,10 +1883,11 @@ export function can(subject: AccessSubject | null | undefined, permission: Permi
    * переключением чтения и стал бы 1c+1d одним релизом, без возможности откатиться на версию,
    * читающую надстройки.
    *
-   * Роль здесь не проверяется намеренно: список уже посчитан сервером с гейтом совместимости
-   * (`grantPermissionsExpr`, соединение с `grant_roles`), и второй гейт в матрице означал бы два
-   * ответа на один вопрос. Отсутствие поля — «наборов у субъекта нет»: `?? []` ниже, а не приведение
-   * к пустому массиву на каждом вызове.
+   * The role is deliberately not checked here: the server computed the list with the compatibility
+   * gate (`grantPermissionsExpr`, the join with `grant_roles`) and, for counterparty-scoped roles,
+   * without the permissions the grant-scope matrix forbids (`setPermissionApplies`, O16), and a
+   * second gate here would be two answers to one question. An absent field means "the subject has
+   * no sets": `?? []` below rather than an empty array built on every call.
    *
    * `includes` по короткому массиву, а не `Set` на каждый вызов: множество здесь пришлось бы
    * собирать заново при каждом `can` (список приходит на субъекте, а не лежит константой), и это

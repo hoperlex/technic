@@ -21,7 +21,10 @@ import type { db as AppDb } from '../src/db/client';
  * - departments: all, as before (Q3);
  * - the vehicle lessor's fleet filter: only its own vehicles (Q4);
  * - waste prices: no price list; the price lookup only for the caller's own operator (Q5);
- * - the mechanization lessor: the same general rule as the others, not a separate closure (Q6).
+ * - the mechanization lessor: the same general rule as the others, not a separate closure (Q6);
+ * - a permission set the matrix forbids the executor role (left over from before the ban) does not
+ *   bring the full read back: it is dropped when the account's permissions are computed, while an
+ *   employee holding the same set keeps it (owner decision of 07.12.2026).
  *
  * Two kinds of case live here, and the difference matters when one of them goes red:
  *
@@ -89,6 +92,14 @@ interface Ctx {
   /** A rental vehicle of the executor vehicle lessor, and one of the foreign lessor (Q4). */
   ownVehicleId: string;
   foreignVehicleId: string;
+  /**
+   * Holders of one legacy set — `directories.read` and `waybills.read`, open to the executor role
+   * and to `department` — written by SQL, as an assignment from before the ban would be: a second
+   * waste-operator account and a department employee (who lacks `waybills.read` by role).
+   */
+  setExecutor: { id: string; auth: Auth };
+  setEmployee: { id: string; auth: Auth };
+  admin: Auth;
 }
 
 let ctx: Ctx;
@@ -181,15 +192,22 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
       return { id: row.rows[0]!.id, ...seeded };
     }
 
-    async function makeExecutor(own: SeededCounterparty): Promise<string> {
-      const email = `db-exdir-${own.type}-${RUN}@example.invalid`;
-      await db.execute(sql`
+    async function makeUser(
+      tag: string,
+      role: string,
+      counterpartyId: string | null,
+    ): Promise<{ id: string; email: string }> {
+      const email = `db-exdir-${tag}-${RUN}@example.invalid`;
+      const row = await db.execute<{ id: string }>(sql`
         INSERT INTO users (email, last_name, first_name, middle_name, password_hash, role,
                            is_active, email_verified_at, counterparty_id)
-        VALUES (${email}, 'Исполнитель', 'Тестовый', ${own.type}, ${passwordHash},
-                'operator'::role, true, now(), ${own.id})`);
-      return email;
+        VALUES (${email}, 'Исполнитель', 'Тестовый', ${tag}, ${passwordHash},
+                ${sql.raw(`'${role}'::role`)}, true, now(), ${counterpartyId})
+        RETURNING id`);
+      return { id: row.rows[0]!.id, email };
     }
+    const makeExecutor = async (own: SeededCounterparty): Promise<string> =>
+      (await makeUser(own.type, 'operator', own.id)).email;
 
     const app = await import('../src/app').then(async ({ buildApp: build }) => {
       const built = await build();
@@ -258,12 +276,35 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
       return row.rows[0]!.id;
     };
 
+    const setExecutor = await makeUser('set-operator', 'operator', executors.operator.own.id);
+    const setEmployee = await makeUser('set-department', 'department', null);
+    const adminUser = await makeUser('admin', 'admin', null);
+    const grantRow = await db.execute<{ id: string }>(sql`
+      INSERT INTO grants (code, name) VALUES (${`exd-legacy-${RUN}`}, ${`Старый набор ${RUN}`})
+      RETURNING id`);
+    const grantId = grantRow.rows[0]!.id;
+    for (const permission of ['directories.read', 'waybills.read']) {
+      await db.execute(sql`
+        INSERT INTO grant_permissions (grant_id, permission) VALUES (${grantId}, ${permission})`);
+    }
+    for (const role of ['operator', 'department']) {
+      await db.execute(sql`
+        INSERT INTO grant_roles (grant_id, role) VALUES (${grantId}, ${sql.raw(`'${role}'::role`)})`);
+    }
+    for (const holder of [setExecutor, setEmployee]) {
+      await db.execute(sql`
+        INSERT INTO user_grants (user_id, grant_id) VALUES (${holder.id}, ${grantId})`);
+    }
+
     ctx = {
       app,
       db,
       closeDb,
       executors,
       foreign,
+      setExecutor: { id: setExecutor.id, auth: await login(setExecutor.email) },
+      setEmployee: { id: setEmployee.id, auth: await login(setEmployee.email) },
+      admin: await login(adminUser.email),
       objectId,
       departmentId: departmentRow.rows[0]!.id,
       wasteTypeId,
@@ -316,18 +357,21 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
      * (`features/vehicle-request-filters/model/useLessorOptions.ts`) ask exactly this, with the
      * parameters below. Q1 keeps id and name of the own type for every kind.
      */
-    it.each(EXECUTOR_KINDS)('%s reads the names of counterparties of its own type', async (kind) => {
-      const { auth } = ctx.executors[kind];
-      const res = await get(
-        `${API}/counterparties?page=1&pageSize=500&type=${kind}&isActive=true` +
-          `&sortBy=name&sortOrder=asc`,
-        auth,
-      );
-      expect(res.statusCode, res.body).toBe(200);
-      const names = res.json().items.map((c: { name: string }) => c.name);
-      expect(names).toContain(ctx.foreign[kind].name);
-      expect(names).toContain(ctx.executors[kind].own.name);
-    });
+    it.each(EXECUTOR_KINDS)(
+      '%s reads the names of counterparties of its own type',
+      async (kind) => {
+        const { auth } = ctx.executors[kind];
+        const res = await get(
+          `${API}/counterparties?page=1&pageSize=500&type=${kind}&isActive=true` +
+            `&sortBy=name&sortOrder=asc`,
+          auth,
+        );
+        expect(res.statusCode, res.body).toBe(200);
+        const names = res.json().items.map((c: { name: string }) => c.name);
+        expect(names).toContain(ctx.foreign[kind].name);
+        expect(names).toContain(ctx.executors[kind].own.name);
+      },
+    );
 
     /*
      * Waste operator: the feed's container-type filter
@@ -465,6 +509,63 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
         }
       }
       expect(leaks).toEqual([]);
+    });
+  });
+  // ── 3. A legacy set the matrix forbids the executor (owner decision of 07.12.2026) ──
+
+  describe('a set holding directories.read', () => {
+    /*
+     * The executor holding the set still gets the narrow answers: the set's `directories.read` and
+     * `waybills.read` are dropped where the account's permissions are computed, so the session's
+     * list, the doors and the shaping all agree.
+     */
+    it('does not give the executor the full read back', async () => {
+      const { auth } = ctx.setExecutor;
+      const me = await get(`${API}/auth/me`, auth);
+      expect(me.statusCode, me.body).toBe(200);
+      const permissions: string[] = me.json().permissions;
+      expect(permissions).toContain('directories.readLimited');
+      expect(permissions).not.toContain('directories.read');
+      expect(permissions).not.toContain('waybills.read');
+
+      const list = await get(`${API}/counterparties?page=1&pageSize=500`, auth);
+      expect(list.statusCode, list.body).toBe(200);
+      for (const other of EXECUTOR_KINDS.map((type) => ctx.foreign[type])) {
+        for (const value of privateValues(other)) expect(list.body).not.toContain(value);
+      }
+      expect(list.body).not.toContain(ctx.foreign.service.name);
+      const objects = await get(`${API}/objects?page=1&pageSize=500`, auth);
+      expect(objects.body).not.toContain(ctx.foreign.operator.id);
+      // A door behind the full read stays closed to him.
+      expect((await get(`${API}/waste-tariffs?page=1&pageSize=500`, auth)).statusCode).toBe(403);
+    });
+
+    // The same set keeps working for an employee: the rule drops nothing for internal roles.
+    it('keeps the set working for an employee', async () => {
+      const me = await get(`${API}/auth/me`, ctx.setEmployee.auth);
+      expect(me.statusCode, me.body).toBe(200);
+      const permissions: string[] = me.json().permissions;
+      expect(permissions).toContain('directories.read');
+      expect(permissions).toContain('waybills.read');
+      const list = await get(`${API}/counterparties?page=1&pageSize=500`, ctx.setEmployee.auth);
+      expect(list.statusCode, list.body).toBe(200);
+      expect(list.body).toContain(ctx.foreign.service.inn);
+    });
+
+    /*
+     * The mailing audience asks the same rule: a schedule addressed by `directories.read` reaches
+     * the employee holding the set and not the executor holding it, and the form's candidate list
+     * is that audience (`permissionAudienceWhere`, the scheduler's function).
+     */
+    it('leaves the executor out of a directories.read audience', async () => {
+      const res = await get(
+        `${API}/admin/mail/recipient-candidates?permissions=directories.read`,
+        ctx.admin,
+      );
+      expect(res.statusCode, res.body).toBe(200);
+      const userIds = res.json().map((c: { userId: string }) => c.userId);
+      expect(userIds).toContain(ctx.setEmployee.id);
+      expect(userIds).not.toContain(ctx.setExecutor.id);
     });
   });
 });

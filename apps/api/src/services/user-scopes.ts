@@ -1,9 +1,11 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import {
+  COUNTERPARTY_SCOPED_ROLES,
   DEPARTMENT_SCOPED_ROLES,
   isDepartmentScopedRole,
   isPermission,
   roleLabels,
+  setPermissionsDroppedFor,
   SYSTEM_GRANT_CODES,
   type DepartmentHeadRefDto,
   type GrantOrigin,
@@ -442,6 +444,36 @@ export const grantCodesExpr = sql<string[]>`(
 )`;
 
 /**
+ * The condition "this set permission applies to its holder's role" — `setPermissionApplies` of the
+ * contracts written as SQL (owner decision of 07.12.2026 on O16). Every query that computes the
+ * permissions a set gives an account carries it: the principal (`grantPermissionsExpr`), the
+ * account list, the recount after a set edit and the mailing audience. One list from the contracts,
+ * so `can`, the session's permission list, the access fingerprint and the audience of a schedule
+ * cannot disagree about an executor holding a set the matrix forbids him.
+ *
+ * Both references are passed in as qualified SQL — `${table}.column` or an alias — never as a
+ * drizzle column: drizzle prints a column unqualified when the outer query reads one table, and a
+ * bare `"role"` or `"permission"` inside these subqueries could resolve to another table's column.
+ *
+ * The role is compared as text: a role the code knows before the database enum does would otherwise
+ * fail the whole query with "invalid input value for enum role" (the reason given in
+ * `services/mailings/role-digest.ts`).
+ */
+export function setPermissionAppliesSql(role: SQL, permission: SQL): SQL {
+  const dropped = COUNTERPARTY_SCOPED_ROLES.flatMap((scoped) => {
+    const list = setPermissionsDroppedFor(scoped);
+    if (list.length === 0) return [];
+    return [
+      sql`(${role}::text = ${scoped} AND ${permission} IN (${sql.join(
+        list.map((permissionCode) => sql`${permissionCode}`),
+        sql`, `,
+      )}))`,
+    ];
+  });
+  return dropped.length === 0 ? sql`true` : sql`NOT (${sql.join(dropped, sql` OR `)})`;
+}
+
+/**
  * Права, которые дают учётке её наборы, — то, чем на шаге переключения заменится перебор надстроек
  * внутри `can`.
  *
@@ -481,6 +513,7 @@ export const grantPermissionsExpr = sql<string[]>`(
   JOIN grant_roles gr ON gr.grant_id = ug.grant_id AND gr.role = ${users}.role
   JOIN grant_permissions gp ON gp.grant_id = ug.grant_id
   WHERE ug.user_id = ${users}.id AND g.deleted_at IS NULL
+    AND ${setPermissionAppliesSql(sql.raw('gr.role'), sql.raw('gp.permission'))}
 )`;
 
 /**
@@ -625,7 +658,13 @@ export async function grantPermissionsByUserIds(
     )
     .innerJoin(grantPermissions, eq(grantPermissions.grantId, userGrants.grantId))
     // Мягко удалённый набор не действует ни у кого — тем же правилом, что в `grantCodesExpr`.
-    .where(and(inArray(userGrants.userId, userIds), isNull(grants.deletedAt)));
+    .where(
+      and(
+        inArray(userGrants.userId, userIds),
+        isNull(grants.deletedAt),
+        setPermissionAppliesSql(sql`${grantRoles}.role`, sql`${grantPermissions}.permission`),
+      ),
+    );
   for (const row of rows) {
     if (!isPermission(row.permission)) continue;
     const list = map.get(row.userId) ?? [];

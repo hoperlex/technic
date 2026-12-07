@@ -1,5 +1,6 @@
-import type { Role } from './enums';
-import { scopeAxisOf, type PermissionModule } from './permission-catalog';
+import { isCounterpartyScopedRole, type Role } from './enums';
+import { PERMISSION_CATALOG, scopeAxisOf, type PermissionModule } from './permission-catalog';
+import { PERMISSIONS, type Permission } from './permissions';
 
 /**
  * Матрица «ось роли × модуль» (план §8, инвариант 4; ADR 0106, решение 6, инвариант 5) — барьер
@@ -123,10 +124,9 @@ export const GRANT_SCOPE_MATRIX: Record<PermissionModule, Record<RoleScopeAxis, 
      * `directories.read` would give back all counterparties with INN and e-mail, the waste price
      * list and the whole fleet — the very thing the decision took away, and silently.
      *
-     * The ban guards new assignments only: `can` reads set permissions as the server computed them
-     * (`grantPermissionsExpr`), without this matrix. A set that already gave an executor
-     * `directories.read` before the ban keeps working until it is revoked — the release checks prod
-     * for such sets first (ADR on narrowing executor directories).
+     * The ban bars new assignments (barrier 3), and a set assigned before it is dropped at runtime:
+     * for counterparty-scoped roles the server computes set permissions without those the matrix
+     * forbids (`setPermissionApplies` below), whatever the data holds.
      */
     counterparty: 'forbidden',
     // A deliberate ban: the driver has no `directories.read` on purpose — the cabinet is
@@ -447,4 +447,35 @@ export const GRANT_SCOPE_MATRIX: Record<PermissionModule, Record<RoleScopeAxis, 
  */
 export function grantScopeRule(role: Role, module: PermissionModule): GrantScopeRule {
   return GRANT_SCOPE_MATRIX[module][roleScopeAxis(role)];
+}
+
+/**
+ * Whether a permission given by a SET still applies to a holder of this role — the runtime side of
+ * the matrix (owner decision of 07.12.2026 on O16).
+ *
+ * The matrix bars new assignments (barrier 3 of `validateGrantAssignment`), but a set assigned
+ * before a cell turned `forbidden` stays in the database. For an external executor such a leftover
+ * would silently undo the narrowing: a set with `directories.read` would hand it all counterparties
+ * with INN and e-mail again. So for counterparty-scoped roles a set permission whose cell is
+ * `forbidden` is dropped when the account's permissions are computed — whatever the data, with no
+ * prod probe and no data migration. Internal roles keep every set permission: their cells were
+ * never tightened under live assignments, and dropping would take away work they do.
+ *
+ * Every cell of the counterparty axis is covered, not only the directories one: a `forbidden` cell
+ * means the module has no counterparty predicate, and a set permission there opens company-wide
+ * data to an outside organization — the same leak in another module. A permission the type itself
+ * grants is unaffected: the type is a source of its own (`can`).
+ *
+ * The one rule; the server computes every set-permission list with it (`setPermissionAppliesSql`
+ * in `apps/api/src/services/user-scopes.ts`), so `can`, the session's permission list, the access
+ * fingerprint and mailing audiences agree.
+ */
+export function setPermissionApplies(role: Role, permission: Permission): boolean {
+  if (!isCounterpartyScopedRole(role)) return true;
+  return grantScopeRule(role, PERMISSION_CATALOG[permission].module) !== 'forbidden';
+}
+
+/** The permissions a set cannot give a holder of this role: what the server's SQL filters out. */
+export function setPermissionsDroppedFor(role: Role): Permission[] {
+  return PERMISSIONS.filter((permission) => !setPermissionApplies(role, permission));
 }
