@@ -185,33 +185,48 @@ first.
    out. So in 1a:
    1. a Bearer request is authenticated by the token alone; the session cookie is ignored for it,
       and CSRF does not apply (decision 5.1);
-   2. a tab with a valid refresh cookie and no session cookie exchanges it once, by
-      `POST /api/v1/auth/session`, for a session **without** revoking the refresh family, so the
-      old tab keeps rotating it; the new session records the family. The exchange validates the
-      refresh token through the same logic as rotation: a token that is revoked is reuse — the
-      family and its sessions are revoked and the answer is 401. There is one exception. A token
-      that was **replaced** less than 30 s ago is not reuse: an old tab rotated it in parallel and
-      this browser has not stored the successor yet. The exchange then answers 401 with its own
-      code `refresh_in_flight`, revokes nothing and issues nothing, and the web retries the
-      exchange once after about a second (decision 9). The age is the `created_at` of the
-      successor row that `replaced_by` names, which is the time of the rotation; a token replaced
-      longer ago, or revoked without a successor (a logout, a scope change), stays reuse. The
-      price is that a replay of a stolen token within those 30 s is refused but not detected.
-      The exchange does **not** revoke the family's earlier live sessions: a tab still holding the
-      cookie it superseded would get a 401. Orphans left by parallel bootstraps are bounded by the
-      family binding below: they die with their family or idle out. The exchange creates
-      `method = password` only and carries no CSRF token, because the session does not exist yet:
-      it is guarded as `/auth/refresh` is, by the exact `Origin` check and by decision 4;
+   2. a tab with a valid refresh cookie and no live session cookie exchanges it by
+      `POST /api/v1/auth/session`. A session cookie that does not resolve to a live row counts as
+      absent and does not block the exchange. The exchange **rotates** the presented token within
+      its family exactly like `/auth/refresh` — a successor T1 in the same family and a new refresh
+      cookie on the same path `/api/v1/auth`, so the old tabs of the same browser pick T1 from the
+      cookie jar at their next refresh — and creates the portal session bound to that family.
+      Rotating is what keeps reuse detection whole. Were T0 only read, an attacker who exchanged
+      a stolen T0 before the victim's next rotation would hold a session bound to a family that no
+      reuse event ever reaches, because the victim rotates T0 to T1 normally. With the rotation,
+      the victim's later use of T0 is reuse and revokes the family and its sessions, the
+      attacker's included. The exchange does **not** revoke the family's earlier live sessions:
+      a tab still holding the cookie it superseded would get a 401. Orphans left by parallel
+      bootstraps are bounded by the family binding below: they die with their family or idle out.
+      The exchange creates `method = password` only and carries no CSRF token, because the
+      session does not exist yet: it is guarded as `/auth/refresh` is, by the exact `Origin` check
+      and by decision 4;
    3. `/auth/refresh` mints an access token from a live session cookie only as a fallback. With both
       cookies present it uses the refresh cookie first, which is today's rotation; it mints from
       the session only when there is no refresh cookie or the token is unknown or expired — never
-      after reuse detection;
+      after reuse detection. A token replaced less than 30 s ago (the rule below) is not reuse
+      here either: if the request carries a live portal session cookie bound to the same family,
+      the access token is minted from it; otherwise the answer is 401 `refresh_in_flight`, and
+      nothing is revoked. A token replaced longer ago stays reuse: the family and its portal
+      sessions are revoked;
    4. `/auth/login` returns the access token, the refresh cookie and the session cookie (an old
       login page needs the first two); the session records the family of the refresh session that
       login just created;
-   5. `/auth/logout` passes on the `Origin` check alone (an old tab sends no CSRF header) and
+   5. `/auth/logout` passes on the `Origin` check alone (an old tab sends no CSRF header),
       revokes the refresh family, every portal session of that family and the session of the
-      cookie it carries.
+      cookie it carries, and clears all three cookies: the session, the CSRF and the refresh one.
+
+   **The 30 s rule, in one place.** It lives in the rotation logic (`rotateRefreshSession` in
+   [sessions.ts](../../apps/api/src/auth/sessions.ts)), which the exchange and `/auth/refresh` both
+   call, and not in the two routes, so that they cannot disagree. A revoked token is reuse: the
+   family and its portal sessions are revoked and the answer is 401. The exception is a token
+   **replaced** less than 30 s ago: another tab rotated it in parallel, and this browser has not
+   stored the successor yet. Such a token answers `refresh_in_flight`, revokes nothing and issues
+   nothing (`/auth/refresh` may still mint from a bound session, rule 3). The age is the
+   `created_at` of the successor row that `replaced_by` names, which is the time of the rotation.
+   A token replaced longer ago, or revoked without a successor (a logout, a scope change), stays
+   reuse. **The price:** a replay of a stolen token within 30 s of a rotation is refused but not
+   detected.
 
    **The refresh family binding.** A session created by login or by the exchange records the refresh
    family. Reuse detection and every revocation of a family — an old tab's logout included — also
@@ -250,27 +265,35 @@ first.
    - No token in script. `session.ts` and `http.ts` drop it, use same-origin credentials and add
      the CSRF header on unsafe methods. A 401 ends the session after the re-check below, with no
      refresh dance; 502, 503 and 504 do not (ADR 0233).
-   - **The re-check.** Before the transport ends the session on ANY 401, it reads `/auth/me` once
-     with the browser's current cookies. A 200 with the same user id, while the session generation
-     is unchanged, means the request left with a cookie that another tab has replaced since
-     (change-password in another tab, an exchange): the original request is retried once. A 401 is
-     refused before the handler (decision 5), so the retry never repeats a write. Any other
-     answer ends the session. The 401 of the `/auth/me` that is itself the re-check is not
-     re-checked again. In the bootstrap the flow `/auth/me` → exchange → `/auth/me` already is the
-     re-check.
+   - **The re-check is the bootstrap sequence.** Before the transport ends the session on ANY 401,
+     it runs the bootstrap sequence once with the browser's current cookies: `/auth/me`; on a
+     non-maintenance 401 one exchange; then `/auth/me` again. If it ends in a 200 with the same
+     user id while the session generation is unchanged, the request left with a cookie that
+     another tab has replaced since (change-password in another tab, an exchange): the original
+     request is retried once. A 401 is refused before the handler (decision 5), so the retry never
+     repeats a write. Only a 401 from the sequence ends the session. An exchange 404 (before 1c)
+     inside the sequence is the «server older than the client» signal below and triggers its one
+     reload; making the re-check a plain `/auth/me` would throw every loaded tab to the form after
+     the rollback of decision 11, because the old API answers that `/auth/me` with a 401 before
+     that rule could fire. The `/auth/me` calls of the sequence are not re-checked again.
    - **Bootstrap:** `/auth/me`; on a 401 that is not `maintenance_mode`, one
      `POST /auth/session` (the exchange) and `/auth/me` again — without it every reload after the
      1a deploy would land on the form. Until 1c; afterwards a 404 from the exchange means «signed
      out». An unreachable server keeps the retry of ADR 0233, except 503 `sso_unavailable`
      (stage 3), which is special-cased like `maintenance_mode`, or the bootstrap would retry it
-     forever. On 401 `refresh_in_flight` from the exchange the bootstrap waits about a second and
-     repeats the exchange once; a second such answer is an ordinary 401.
+     forever. On 401 `refresh_in_flight` from the exchange the bootstrap does not give up: it
+     retries with backoff (1 s, 2 s, 4 s, 8 s, 15 s) until 30 s have passed since the first such
+     answer, which is the whole window of the rule in decision 6. After any 401 from the exchange it
+     re-reads `/auth/me` once before ending the session, because a parallel tab may have stored a
+     session meanwhile.
    - **A server older than the client** (a stage 1 rollback while tabs run the new client): the
      old server reads only Bearer, so every request is a 401, a sign-in returns a token the new
      client discards, and the exchange answers 404. So before 1c a 404 from the exchange, or a 401
      right after a successful `/auth/login`, means «the server is older than this client» and
      triggers one hard reload, guarded by a `sessionStorage` flag; the reload fetches the old
-     client. Stage 1a adds the same line to the runbook's rollback.
+     client. Stage 1a adds the same line to the runbook's rollback, and a web test
+     (`flow-session-server-older`, written with 1a) pins the path: an exchange 404 during a
+     re-check leads to exactly one reload.
    - **A lost CSRF cookie.** On 403 `csrf_failed` the transport runs the same re-check: `/auth/me`
      once, which re-issues the CSRF cookie. It retries the request once only when the answer is
      200 with the same user id and the session generation is unchanged. A different user means
@@ -278,6 +301,8 @@ first.
      and reloads. The retry is safe because the refusal is decided before the handler runs
      (decision 5), so nothing was written; a second refusal is an error. `origin_mismatch` is not
      retried.
+   - **Logout** clears the session, the CSRF and the refresh cookie on the server, and the tab
+     clears its own state; a session cookie that no longer resolves to a live row is simply absent.
    - Background requests — polling of chat unread counts, OCR batches, ticket health, and the
      server-sent stream of ADR 0229 when it lands — carry `X-Background: 1`. Stage 3 uses it so
      that an abandoned tab does not keep an su10 session alive.
@@ -290,9 +315,12 @@ first.
     - **1b** raises `MIN_CLIENT_CONTRACT` in `prod.env` to 9 (ADR 0226 procedure), so stale tabs
       reload into the cookie client. From then on the server refuses Bearer, `/auth/refresh`
       answers 401, logout requires CSRF, and refresh tokens are no longer issued or rotated. Only
-      the exchange stays: a browser that did not visit during 1a still holds a refresh cookie, and
-      the exchange revokes the family it consumes — under the same 30 s rule for a token replaced
-      a moment ago (`refresh_in_flight`, decision 6).
+      the exchange stays: a browser that did not visit during 1a still holds a refresh cookie. The
+      exchange no longer rotates; it **consumes** the token: it marks it revoked with `replaced_by`
+      set to the id of the new portal session, and the new session keeps `refresh_family_id` equal
+      to the token's family. This needs no migration: `replaced_by` is a bare uuid with no foreign
+      key, and the family column exists since 1s. The 30 s rule of decision 6 then measures from
+      the token's `revoked_at`, because the successor is a portal session and not a refresh row.
     - **1c**, no earlier than 14 days after the 1b deploy (rotation slid the expiry until then),
       removes the exchange, the Bearer guard, the access token and their configuration.
     - **1d**, a later release, drops the refresh table. Its migration runs while 1c serves, and 1c
@@ -309,16 +337,26 @@ first.
     code-only `--previous`») nor `--previous --restore-db` works: `restore_gate` check 3 refuses
     the pre-migration dump once the migration is applied. There are two exits.
 
-    **The precondition of exit (a), checked before the push.** `--previous` returns to the image
-    deployed before, so a second migration brought by the same deploy would stay in `_migrations`
-    and the old image would still refuse to start. The command
+    **The precondition of exit (a), checked twice.** `--previous` returns to the image deployed
+    before, so a second migration brought by the same deploy would stay in `_migrations` and the
+    old image would still refuse to start. The command
     `git diff --name-only <deployed>..<candidate> -- apps/api/drizzle` must list exactly
     `apps/api/drizzle/0441_portal_sessions.sql`. The deployed commit is the `buildId` of
-    `https://auto.su10.ru/version.json`, or what `deploy-auto --status` shows. `deploy-auto`
-    deploys only the tip of origin/main, so the precondition has to hold at the moment of the push:
-    no other stream's migration may lie between the deployed commit and our tip. On 07.12.2026
-    production serves `31244dff`, which is origin/main, so it holds today. If another stream's
-    migration lands in between, exit (a) is gone and the rollback is PITR alone.
+    `https://auto.su10.ru/version.json`, or what `deploy-auto --status` shows. It is checked
+    **before the push** and again **right before `deploy-auto`**, comparing that `buildId` with the
+    tip of origin/main, because other streams may push migrations after ours and before the
+    deploy. `deploy-auto` deploys only the tip of origin/main, so «deploy the other stream first»
+    is not possible once ours is pushed. If the check fails at deploy time, exit (a) is gone: the
+    choice is to deploy anyway, accepting that the rollback is PITR alone, or to hold the deploy
+    and let the owner decide. On 07.12.2026 production serves `31244dff`, which is origin/main, so
+    the precondition holds today.
+
+    **What else the deploy carries.** Unless it was deployed earlier, the same deploy brings
+    `49a7c461`, the web image on nginx 1.30.8
+    ([ADR 0260](0260-web-container-nginx-1-30-8.md)). A rollback by exit (a) rolls the web image
+    back too, which is harmless. A fault right after the deploy has to be told apart between the
+    two: nginx shows as static files, headers or the maintenance stub, and 1a as 401 or 403 on API
+    calls.
 
     - **(a) A manual teardown of the one migration, then `deploy-auto --previous`.**
       1. Stop the services that use the table, in the form the runbook uses for the worker.

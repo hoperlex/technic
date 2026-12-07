@@ -20,13 +20,15 @@
 -- for an ordinary additive table. The exits are a manual teardown followed by `deploy-auto
 -- --previous`, or PITR.
 --
--- PRECONDITION OF THE TEARDOWN, checked before the push: `git diff --name-only <deployed>..<candidate>
--- -- apps/api/drizzle` lists exactly this file (the deployed commit is the `buildId` of
--- `https://auto.su10.ru/version.json`, or what `deploy-auto --status` shows). `--previous` returns to
--- the image deployed before, so any other migration brought by the same deploy would stay in
--- `_migrations` and the old image would still refuse to start. `deploy-auto` deploys only the tip of
--- origin/main, so the condition must hold at the moment of the push: if another stream's migration
--- lands between the deployed commit and our tip, the teardown is gone and the rollback is PITR alone.
+-- PRECONDITION OF THE TEARDOWN, checked twice: before the push, and again right before
+-- `deploy-auto` (the `buildId` of `https://auto.su10.ru/version.json` against the tip of origin/main,
+-- since other streams may push migrations after ours and before the deploy). `git diff --name-only
+-- <deployed>..<candidate> -- apps/api/drizzle` must list exactly this file; `deploy-auto --status`
+-- also shows the deployed commit. `--previous` returns to the image deployed before, so any other
+-- migration brought by the same deploy would stay in `_migrations` and the old image would still
+-- refuse to start. `deploy-auto` deploys only the tip of origin/main, so «deploy the other stream
+-- first» is not possible once ours is pushed. If the check fails at deploy time, the teardown is
+-- gone: deploy anyway and accept that the rollback is PITR alone, or hold the deploy.
 --
 -- THE TEARDOWN. First stop the services that use the table (the form the runbook uses for the
 -- worker; `--previous` starts them again on the old image):
