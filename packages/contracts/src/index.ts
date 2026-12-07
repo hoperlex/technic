@@ -21,6 +21,9 @@ export * from './registration-request';
  * `docs/office-equipment-request-subject-plan.md`, Р10). */
 export * from './feature-flags';
 export * from './auth';
+/* Cookie session of the portal (ADR 0261): cookie and header names and refusal codes, shared by the
+ * server and the portal. */
+export * from './portal-session';
 export * from './users';
 export * from './objects';
 export * from './departments';

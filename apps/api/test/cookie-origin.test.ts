@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyRequest } from 'fastify';
 
 /**
- * Origin guard of the cookie endpoints (`/auth/refresh`, `/auth/logout`).
+ * Exact `Origin` guard of the cookie endpoints (`/auth/refresh`, `/auth/logout`) and, since ADR 0261,
+ * of every unsafe request authenticated by the session cookie. A refusal answers 403
+ * `origin_mismatch`, a code of its own so that a drifted `PUBLIC_ORIGIN` is recognized at once.
  *
  * The case worth a test is the quiet one: after a server move `PUBLIC_ORIGIN` kept a host nobody
  * opens (a nip.io name of the new IP), so every refresh answered 403 while login, which has no such
@@ -36,7 +38,7 @@ describe('assertCookieOrigin', () => {
   it('rejects a foreign origin and logs what it got and what it expected', () => {
     const { req, warn } = request('https://evil.example');
     expect(() => assertCookieOrigin(req)).toThrow(
-      expect.objectContaining({ statusCode: 403, code: 'forbidden' }),
+      expect.objectContaining({ statusCode: 403, code: 'origin_mismatch' }),
     );
     expect(warn).toHaveBeenCalledWith(
       { origin: 'https://evil.example', expected: 'https://auto.su10.ru' },

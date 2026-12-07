@@ -5,33 +5,52 @@ import { db } from '../db/client';
 import { refreshSessions, users } from '../db/schema';
 import { err } from '../lib/errors';
 import { randomToken, sha256hex } from '../lib/crypto';
+import {
+  createPortalSession,
+  findPortalSessionByToken,
+  revokePortalSession,
+  revokePortalSessionsOfFamilyTx,
+  revokePortalSessionsOfUsersTx,
+  type IssuedPortalSession,
+  type LockedUser,
+} from './portal-sessions';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
- * Refresh-сессии: выдача, ротация и отзыв.
+ * Refresh sessions and the paths that touch both session tables: issue, rotate, revoke.
  *
- * **Единый порядок блокировок — `users`, потом `refresh_sessions`** (план «Площадки отдела
- * набором», Р12). Смена области доступа поднимает `auth_version` в строке учётки и в той же
- * транзакции гасит её сессии (`revokeAllForUsersTx`), то есть блокирует сначала `users`, потом
- * `refresh_sessions`. Пути выдачи токенов обязаны идти тем же порядком, и вот почему:
+ * **One lock order: `users`, then `refresh_sessions`, then `portal_sessions`** (department sites
+ * plan, R12; ADR 0261 for the third table). A scope change bumps `auth_version` in the account row
+ * and, in the same transaction, revokes the account's sessions (`revokeAllForUsersTx`), so it locks
+ * `users` first and the session tables after. Every path that issues or revokes sessions has to go
+ * the same way, and this is why:
  *
- * - **зачем вообще трогать `users`.** Без блокировки учётки ротация и вход не сериализованы со
- *   сменой области: они работают по снимку, в котором учётка ещё старая, и вставляют новую живую
- *   сессию рядом с `UPDATE ... SET revoked_at`, который этой строки уже не видел. Отзыв
- *   отрапортовал бы «все сессии погашены», а человек продолжал бы обновлять токен по сессии,
- *   выданной уже после смены области;
- * - **чем плох обратный порядок.** Взять `FOR SHARE` на учётке «одной строкой», не трогая
- *   остального, нельзя: блокировка легла бы **после** `FOR UPDATE` на строке сессии, то есть в
- *   порядке «сессия → учётка», встречном к порядку смены области. Две транзакции, идущие навстречу,
- *   дожидаются друг друга, PostgreSQL распознаёт взаимную блокировку и снимает её откатом одной из
- *   них — это случайные 500 на входе и обновлении токена вместо честного ожидания. Порядок обязан
- *   быть один на весь модуль, поэтому владелец токена ищется **без** блокировки, учётка берётся
- *   `FOR SHARE` и только затем сессия перечитывается `FOR UPDATE`.
+ * - **Why touch `users` at all.** Without a lock on the account, rotation and sign-in are not
+ *   serialized with a scope change: they work from a snapshot in which the account is still the old
+ *   one and insert a new live session next to an `UPDATE ... SET revoked_at` that never saw that
+ *   row. The revoke would report "all sessions revoked" while the person kept refreshing a session
+ *   issued after the scope change;
+ * - **Why the opposite order is bad.** A `FOR SHARE` on the account taken "as a single row" without
+ *   touching anything else would land AFTER the `FOR UPDATE` on the session row, that is in the
+ *   order "session, account", opposite to the scope change. Two transactions going toward each
+ *   other wait for one another, PostgreSQL detects the mutual wait and breaks it by rolling one of
+ *   them back — random 500s on sign-in and token refresh instead of an honest wait. The order has
+ *   to be one for the whole module, so the owner of a token is looked up WITHOUT a lock, the
+ *   account is taken `FOR SHARE`, and only then is the session re-read `FOR UPDATE`;
+ * - **The same for the two session tables.** A path that updates both takes `refresh_sessions`
+ *   first, then `portal_sessions`: sign-in inserts in that order, reuse detection and logout revoke
+ *   in it, and the revoke-all helpers revoke in it. A path that went the other way would deadlock
+ *   with them.
  *
- * `FOR SHARE`, а не `FOR UPDATE`: выдача токенов строку учётки не меняет, ей нужно лишь не дать
- * смене области пройти «сквозь» себя. Разделяемая блокировка пропускает параллельные входы и
- * ротации разных сессий одной учётки и ждёт только того, кто действительно правит учётку.
+ * `FOR SHARE` and not `FOR UPDATE`: issuing a session does not change the account row, it only must
+ * not let a scope change pass "through" it. A shared lock lets parallel sign-ins and rotations of
+ * different sessions of one account run together and waits only for whoever really edits the
+ * account.
+ *
+ * **One exception, old and unchanged.** `revokeAllForUser` runs after its caller's commit and does
+ * not lock `users`: a sign-in whose password check ran before an administrator's password reset can
+ * commit its session after that revoke. The cookie session inherits the race (ADR 0261, decision 1).
  */
 
 export interface IssuedRefresh {
@@ -42,45 +61,82 @@ export interface IssuedRefresh {
 }
 
 /**
- * Первый шаг обоих путей: разделяемая блокировка строки учётки.
- *
- * Строку не читают ради данных — её читают ради блокировки, поэтому в выборке только `id`.
- * Отсутствие строки здесь не отдельная ошибка: учётка либо есть, либо вставка в
- * `refresh_sessions` всё равно упадёт по внешнему ключу — заводить второй ответ на одно и то же
- * состояние незачем.
+ * The first step of every issuing path: a shared lock on the account row. The row is read for the
+ * lock, not for its data — except the `auth_version` a new portal session starts from, which only
+ * has a meaning when read under the lock. A missing row is not a separate error here: the account
+ * either exists or the insert into the session table fails on the foreign key anyway, and a second
+ * answer for the same state is not needed.
  */
-async function lockUserShared(tx: Tx, userId: string): Promise<void> {
-  await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('share');
+export async function lockUserShared(tx: Tx, userId: string): Promise<LockedUser | null> {
+  const [row] = await tx
+    .select({ id: users.id, authVersion: users.authVersion })
+    .from(users)
+    .where(eq(users.id, userId))
+    .for('share');
+  return row ?? null;
 }
 
-/**
- * Выдача новой сессии — вход и смена пароля.
- *
- * **Зачем здесь транзакция и блокировка учётки, если пишется одна строка.** Вставка сама по себе
- * атомарна, но она конкурирует не с другой вставкой, а со сменой области доступа: та считает
- * список сессий учётки и гасит его. Вход, не бравший строку учётки, вставляет свою сессию мимо
- * этого снимка — и остаётся жить с прежней областью на клиенте. С `FOR SHARE` вход, начавшийся
- * раньше, успевает закоммититься до смены области (и будет ею погашен), а начавшийся позже — ждёт
- * её коммита и создаёт сессию уже после изменения, то есть операция становится линейной. Это
- * не «лишний запрос»: он держит обещание «все refresh-сессии погашены» (Р12 п. 5).
- */
-export async function createRefreshSession(
+async function insertRefreshSession(
+  tx: Tx,
   userId: string,
-  ctx: { familyId?: string; ip?: string; userAgent?: string } = {},
+  ctx: { familyId?: string; ip?: string; userAgent?: string },
 ): Promise<IssuedRefresh> {
   const token = randomToken(32);
   const tokenHash = sha256hex(token);
   const familyId = ctx.familyId ?? randomUUID();
   const expiresAt = new Date(Date.now() + config.auth.refreshTtl * 1000);
-  const sessionId = await db.transaction(async (tx) => {
+  const [row] = await tx
+    .insert(refreshSessions)
+    .values({ userId, tokenHash, familyId, expiresAt, ip: ctx.ip, userAgent: ctx.userAgent })
+    .returning({ id: refreshSessions.id });
+  return { token, sessionId: row!.id, familyId, expiresAt };
+}
+
+/**
+ * Issues a new refresh session (a rotation inserts its own).
+ *
+ * **Why a transaction and a lock on the account for a single inserted row.** The insert is atomic
+ * by itself, but it competes not with another insert: it competes with a scope change, which counts
+ * the account's sessions and revokes them. A sign-in that does not take the account row inserts its
+ * session past that snapshot and stays alive with the old scope on the client. With `FOR SHARE` a
+ * sign-in that started earlier commits before the scope change (and is revoked by it), and one that
+ * started later waits for its commit and creates the session after the change, so the operation
+ * becomes linear. This is not a redundant query: it keeps the promise "all refresh sessions are
+ * revoked" (R12, point 5).
+ */
+export async function createRefreshSession(
+  userId: string,
+  ctx: { familyId?: string; ip?: string; userAgent?: string } = {},
+): Promise<IssuedRefresh> {
+  return db.transaction(async (tx) => {
     await lockUserShared(tx, userId);
-    const [row] = await tx
-      .insert(refreshSessions)
-      .values({ userId, tokenHash, familyId, expiresAt, ip: ctx.ip, userAgent: ctx.userAgent })
-      .returning({ id: refreshSessions.id });
-    return row!.id;
+    return insertRefreshSession(tx, userId, ctx);
   });
-  return { token, sessionId, familyId, expiresAt };
+}
+
+export interface IssuedSignIn {
+  refresh: IssuedRefresh;
+  portal: IssuedPortalSession;
+}
+
+/**
+ * Sign-in (login and change-password): the refresh session for old tabs and the portal session for
+ * the cookie, in ONE transaction in the lock order — `users`, `refresh_sessions`, `portal_sessions`.
+ * The portal session records the new refresh family, so that reuse detection and a logout of an old
+ * tab reach it (ADR 0261, decision 6).
+ */
+export async function issueSignInSessions(
+  userId: string,
+  ctx: { ip?: string; userAgent?: string } = {},
+): Promise<IssuedSignIn> {
+  return db.transaction(async (tx) => {
+    const locked = await lockUserShared(tx, userId);
+    // The caller has just read the account, so only a deletion in between can get here.
+    if (!locked) throw err.unauthorized('Сессия недействительна');
+    const refresh = await insertRefreshSession(tx, userId, ctx);
+    const portal = await createPortalSession(tx, locked, { refreshFamilyId: refresh.familyId, ...ctx });
+    return { refresh, portal };
+  });
 }
 
 export interface RotationResult {
@@ -91,16 +147,17 @@ export interface RotationResult {
 }
 
 /**
- * Чем закончилась транзакция ротации. Отдельный тип нужен ровно ради одной ветки — reuse: её
- * результат обязан **закоммититься**, а наружу всё равно уходит 401.
+ * How the rotation transaction ended. A separate type exists for exactly one branch — reuse: its
+ * result must COMMIT, while the answer going out is still a 401.
  */
 type RotationOutcome = { kind: 'rotated'; result: RotationResult } | { kind: 'reused' };
 
 /**
- * Ротация refresh-токена с детекцией повторного использования:
- * если предъявлен уже отозванный токен — отзываем всю семью сессий (§13).
+ * Rotates a refresh token with reuse detection: a token that is already revoked is presented, so the
+ * whole family is revoked (§13) — its refresh sessions and the portal sessions born with it.
  *
- * Порядок блокировок — `users` → `refresh_sessions` (Р12), см. комментарий в начале файла.
+ * Lock order `users` → `refresh_sessions` → `portal_sessions` (R12), see the comment at the top of
+ * the file.
  */
 export async function rotateRefreshSession(
   rawToken: string,
@@ -108,10 +165,10 @@ export async function rotateRefreshSession(
 ): Promise<RotationResult> {
   const tokenHash = sha256hex(rawToken);
   const outcome = await db.transaction<RotationOutcome>(async (tx) => {
-    // Шаг 1 и 2 одним запросом: владелец токена ищется без блокировки сессии, а `of users`
-    // оставляет разделяемую блокировку только на строке учётки. Именно поэтому здесь join, а не
-    // чтение сессии с последующим чтением учётки: строку сессии на этом шаге брать нельзя — она
-    // блокируется третьим шагом, после учётки.
+    // Steps 1 and 2 in one query: the owner of the token is found without locking the session, and
+    // `of users` leaves a shared lock on the account row only. That is why this is a join and not a
+    // read of the session followed by a read of the account: the session row must not be taken at
+    // this step — it is locked at the third step, after the account.
     const [owner] = await tx
       .select({ sessionId: refreshSessions.id, userId: users.id })
       .from(refreshSessions)
@@ -121,10 +178,11 @@ export async function rotateRefreshSession(
 
     if (!owner) throw err.unauthorized('Недействительный refresh-токен');
 
-    // Шаг 3: перечитать сессию **свежим** запросом под `FOR UPDATE`. Строку из join'а брать нельзя:
-    // пока мы ждали блокировку учётки, смена области (или reuse-защита соседнего запроса) могла
-    // проставить `revoked_at`, и старый снимок сказал бы, что сессия жива. Ждали мы ровно ради
-    // этого — читать после ожидания то, что прочитали до него, значит не брать блокировку вовсе.
+    // Step 3: re-read the session with a FRESH query under `FOR UPDATE`. The row from the join must
+    // not be used: while we waited for the account lock, a scope change (or the reuse protection of
+    // a neighbouring request) could have set `revoked_at`, and the old snapshot would say the session
+    // is alive. That is exactly what we waited for — reading after the wait what was read before it
+    // is not taking the lock at all.
     const [session] = await tx
       .select()
       .from(refreshSessions)
@@ -134,23 +192,28 @@ export async function rotateRefreshSession(
     if (!session) throw err.unauthorized('Недействительный refresh-токен');
 
     if (session.revokedAt) {
-      // reuse detected — компрометация: отзываем всю семью
+      // Reuse detected — a compromise: revoke the whole family, refresh sessions first and then the
+      // portal sessions born with it (lock order). Without the second half a stolen refresh token,
+      // caught as reused, would end the refresh path and leave alive a cookie session exchanged from
+      // the same family.
       await tx
         .update(refreshSessions)
         .set({ revokedAt: new Date() })
         .where(
           and(eq(refreshSessions.familyId, session.familyId), isNull(refreshSessions.revokedAt)),
         );
-      // 401 бросается **снаружи** транзакции. Раньше он стоял здесь, и исключение откатывало
-      // отзыв, который сам же и сделал: обещание «предъявили украденный токен — погасили всю
-      // семью» не выполнялось ни разу, а по ответу это неотличимо — 401 приходил в обоих случаях.
-      // Поэтому ветка возвращает исход, транзакция коммитится, и отказ рождается уже над ней.
+      await revokePortalSessionsOfFamilyTx(tx, session.familyId);
+      // The 401 is thrown OUTSIDE the transaction. It used to stand here, and the exception rolled
+      // back the revoke it had just made: the promise "a stolen token was presented — the whole
+      // family is revoked" was never kept once, and the answer cannot tell the difference — the 401
+      // came in both cases. So the branch returns an outcome, the transaction commits, and the
+      // refusal is born above it.
       return { kind: 'reused' };
     }
 
     if (session.expiresAt.getTime() < Date.now()) {
-      // Здесь и в отказах выше `throw` внутри транзакции безвреден: они ничего не пишут, и
-      // откатывать им нечего — откат лишь снимает разделяемую блокировку учётки.
+      // Here and in the refusals above, a `throw` inside the transaction is harmless: they write
+      // nothing, so there is nothing to roll back — the rollback only releases the shared lock.
       throw err.unauthorized('refresh-токен истёк');
     }
 
@@ -188,6 +251,58 @@ export async function rotateRefreshSession(
   return outcome.result;
 }
 
+/**
+ * Logout: ends what the browser presented — the refresh family of the refresh cookie (and the
+ * portal sessions born with it, so an old tab's logout also ends the cookie session of the same
+ * browser) and the portal session of the session cookie. Unknown tokens are ignored: the cookies are
+ * cleared anyway.
+ *
+ * One transaction per ACCOUNT, `users` first, then the refresh table, then the portal table. The
+ * two cookies normally belong to one account; when they do not (two accounts signed in one after
+ * the other in the same browser), the accounts are handled one at a time rather than locking two
+ * `users` rows in one transaction, which a scope change could turn into a deadlock.
+ */
+export async function revokeSessionsOnLogout(tokens: {
+  refresh: string | null;
+  portal: string | null;
+}): Promise<void> {
+  const targets = new Map<string, { familyIds: Set<string>; portalIds: Set<string> }>();
+  const targetOf = (userId: string) => {
+    let t = targets.get(userId);
+    if (!t) {
+      t = { familyIds: new Set(), portalIds: new Set() };
+      targets.set(userId, t);
+    }
+    return t;
+  };
+
+  if (tokens.refresh) {
+    const [row] = await db
+      .select({ userId: refreshSessions.userId, familyId: refreshSessions.familyId })
+      .from(refreshSessions)
+      .where(eq(refreshSessions.tokenHash, sha256hex(tokens.refresh)));
+    if (row) targetOf(row.userId).familyIds.add(row.familyId);
+  }
+  if (tokens.portal) {
+    const row = await findPortalSessionByToken(tokens.portal);
+    if (row) targetOf(row.userId).portalIds.add(row.id);
+  }
+
+  for (const [userId, target] of targets) {
+    await db.transaction(async (tx) => {
+      await lockUserShared(tx, userId);
+      for (const familyId of target.familyIds) {
+        await tx
+          .update(refreshSessions)
+          .set({ revokedAt: new Date() })
+          .where(and(eq(refreshSessions.familyId, familyId), isNull(refreshSessions.revokedAt)));
+        await revokePortalSessionsOfFamilyTx(tx, familyId);
+      }
+      for (const id of target.portalIds) await revokePortalSession(id, tx);
+    });
+  }
+}
+
 export async function revokeRefreshByToken(rawToken: string): Promise<void> {
   const tokenHash = sha256hex(rawToken);
   await db
@@ -196,37 +311,45 @@ export async function revokeRefreshByToken(rawToken: string): Promise<void> {
     .where(and(eq(refreshSessions.tokenHash, tokenHash), isNull(refreshSessions.revokedAt)));
 }
 
-/**
- * Отзыв всех сессий учётки **мимо** транзакции — прежний путь: правка учётки, выдача полномочий,
- * смена пароля. Строку учётки он не блокирует, поэтому со входом не сериализован; переводить
- * этих вызывающих на транзакционный отзыв — отдельная работа (Р6 ограничен путём отделов).
- */
-export async function revokeAllForUser(userId: string): Promise<void> {
-  await db
-    .update(refreshSessions)
-    .set({ revokedAt: new Date() })
-    .where(and(eq(refreshSessions.userId, userId), isNull(refreshSessions.revokedAt)));
-}
-
-/**
- * Отзыв всех сессий сразу нескольким учёткам **внутри переданной транзакции** (Р6).
- *
- * **Почему в транзакции, а не после коммита.** Отзыв после коммита негарантирован: правка области
- * уже записана, а `UPDATE` по сессиям упал — и живые сессии остались, причём повторный прогон
- * (импорт справочника) изменений больше не увидит и гасить не станет. Обратная сторона верна и
- * желательна: откат транзакции откатывает и отзыв — если правка не состоялась, гасить нечего.
- *
- * **Порядок вызова.** Строки учёток к этому моменту уже должны быть заблокированы правкой
- * (`auth_version + 1`) — сначала `users`, потом `refresh_sessions`, см. комментарий в начале файла.
- * Ротация и вход идут тем же порядком, поэтому встречных блокировок между ними нет.
- *
- * Пустой список — не запрос: `inArray` по пустому набору осмысленного условия не даёт, а гасить
- * нечего.
- */
-export async function revokeAllForUsersTx(tx: Tx, userIds: string[]): Promise<void> {
+/** Both session tables of the accounts, in the lock order; the caller owns the transaction. */
+async function revokeSessionsOfUsersTx(tx: Tx, userIds: string[]): Promise<void> {
   if (userIds.length === 0) return;
   await tx
     .update(refreshSessions)
     .set({ revokedAt: new Date() })
     .where(and(inArray(refreshSessions.userId, userIds), isNull(refreshSessions.revokedAt)));
+  await revokePortalSessionsOfUsersTx(tx, userIds);
+}
+
+/**
+ * Revokes all sessions of an account OUTSIDE the caller's transaction — the old path: an account
+ * edit, a grant, a password change. It does not lock the account row, so it is not serialized with
+ * sign-in (the exception in the comment at the top of the file); moving these callers onto the
+ * transactional revoke is separate work (R6 is limited to the department path).
+ *
+ * The two tables go in one transaction so that a failure in between cannot leave the cookie session
+ * alive after the refresh sessions were revoked.
+ */
+export async function revokeAllForUser(userId: string): Promise<void> {
+  await db.transaction((tx) => revokeSessionsOfUsersTx(tx, [userId]));
+}
+
+/**
+ * Revokes all sessions of several accounts INSIDE the caller's transaction (R6).
+ *
+ * **Why in the transaction and not after the commit.** A revoke after the commit is not guaranteed:
+ * the scope edit is already written, the `UPDATE` of the sessions failed, and the live sessions
+ * stayed — and a repeated run (a directory import) would see no change and revoke nothing. The
+ * other side is true and desirable: rolling the transaction back rolls the revoke back, so if the
+ * edit did not happen there is nothing to revoke.
+ *
+ * **Call order.** The account rows must already be locked by the edit (`auth_version + 1`) — `users`
+ * first, then the session tables, see the comment at the top of the file. Rotation and sign-in go
+ * the same way, so there are no counter-locks between them.
+ *
+ * An empty list is not a query: `inArray` over an empty set has no meaningful condition, and there
+ * is nothing to revoke.
+ */
+export async function revokeAllForUsersTx(tx: Tx, userIds: string[]): Promise<void> {
+  await revokeSessionsOfUsersTx(tx, userIds);
 }

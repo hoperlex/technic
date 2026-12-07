@@ -1,3 +1,5 @@
+import { PORTAL_SESSION_ERROR_CODES } from '@technic/contracts';
+
 export class AppError extends Error {
   constructor(
     public readonly statusCode: number,
@@ -82,4 +84,20 @@ export const err = {
   unavailable: (m = 'Сервис временно недоступен') => new AppError(503, 'service_unavailable', m),
   invalidCredentials: (m = 'Неверный логин или пароль') =>
     new AppError(401, 'invalid_credentials', m),
+  /*
+   * Refusals of the cookie session (ADR 0261). Each has a code of its own because the portal reacts
+   * to each differently (retry after `/auth/me`, wait a second, never retry), and a drifted
+   * `PUBLIC_ORIGIN` must be recognizable at once instead of reading as a lost CSRF cookie. The text
+   * is for people, the code is the contract.
+   */
+  originMismatch: (m = 'Недопустимый источник запроса') =>
+    new AppError(403, PORTAL_SESSION_ERROR_CODES.originMismatch, m),
+  csrfFailed: (m = 'Не подтверждён источник запроса — обновите страницу') =>
+    new AppError(403, PORTAL_SESSION_ERROR_CODES.csrfFailed, m),
+  crossSiteRefused: (m = 'Запрос с другого сайта отклонён') =>
+    new AppError(403, PORTAL_SESSION_ERROR_CODES.crossSiteRefused, m),
+  refreshInFlight: (m = 'Сессия обновляется в другой вкладке — повторите') =>
+    new AppError(401, PORTAL_SESSION_ERROR_CODES.refreshInFlight, m),
+  noSession: (m = 'Требуется авторизация') =>
+    new AppError(401, PORTAL_SESSION_ERROR_CODES.noSession, m),
 };
