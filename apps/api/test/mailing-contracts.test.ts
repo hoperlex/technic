@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  COUNTERPARTY_TYPES_WITH_ACCOUNTS,
   createMailingScheduleSchema,
+  isMailingAddressable,
+  MAILING_NON_ADDRESSABLE_PERMISSIONS,
   MAILING_WINDOW_MAX_DAYS,
   MAILING_WINDOW_MAX_FROM,
+  mailingRecipientCandidatesQuerySchema,
+  PERMISSIONS,
+  permissionsFor,
   updateMailingScheduleSchema,
 } from '@technic/contracts';
 
@@ -285,5 +291,49 @@ describe('updateMailingScheduleSchema', () => {
 
   it('версия обязательна: правка расписания идёт с проверкой на одновременность', () => {
     expect(badFields(updateMailingScheduleSchema, digest)).toEqual(['version']);
+  });
+});
+
+/**
+ * The one permission a mailing is not addressed by (owner decision of 07.12.2026, O16): the
+ * executor's narrow directory read is held by every external executor account, so one address would
+ * reach them all at once. The form is offered the same predicate (`PERMISSION_MODULE_GROUPS` in the
+ * portal), and the server refuses it in both bodies that carry addresses.
+ */
+describe('адресат рассылки: узкое чтение справочников — не адрес (O16)', () => {
+  it('исключение одно, и это право исполнителей', () => {
+    expect([...MAILING_NON_ADDRESSABLE_PERMISSIONS]).toEqual(['directories.readLimited']);
+    expect(PERMISSIONS.filter((p) => !isMailingAddressable(p))).toEqual([
+      'directories.readLimited',
+    ]);
+    // The reason, pinned: every type with accounts holds it.
+    for (const type of COUNTERPARTY_TYPES_WITH_ACCOUNTS) {
+      expect(permissionsFor({ role: 'operator', counterpartyType: type }), type).toContain(
+        'directories.readLimited',
+      );
+    }
+  });
+
+  it('расписание с этим адресом сервер отклоняет — и при заведении, и при правке', () => {
+    const body = { ...digest, permissions: ['directories.readLimited'] };
+    expect(badFields(createMailingScheduleSchema, body)).toEqual(['permissions.0']);
+    expect(badFields(updateMailingScheduleSchema, { ...body, version: 1 })).toEqual([
+      'permissions.0',
+    ]);
+    // The full read stays an address, as every other permission does (ADR 0111).
+    expect(
+      badFields(createMailingScheduleSchema, { ...digest, permissions: ['directories.read'] }),
+    ).toEqual([]);
+  });
+
+  it('счётчик кандидатов этот адрес тоже не принимает', () => {
+    expect(
+      mailingRecipientCandidatesQuerySchema.safeParse({
+        permissions: 'vehicleRequests.read,directories.readLimited',
+      }).success,
+    ).toBe(false);
+    expect(
+      mailingRecipientCandidatesQuerySchema.safeParse({ permissions: 'directories.read' }).success,
+    ).toBe(true);
   });
 });

@@ -1,5 +1,6 @@
 import {
   isGrantable,
+  isMailingAddressable,
   PERMISSION_CATALOG,
   PERMISSION_MODULES,
   PERMISSIONS_BY_MODULE,
@@ -62,18 +63,22 @@ export const GRANTABLE_PERMISSIONS: Permission[] = GRANT_MODULE_GROUPS.flatMap(
 );
 
 /**
- * The same list, but the **whole dictionary** — without filtering to grantable ones.
+ * The same list, but the **whole dictionary** — without filtering to grantable ones — minus the
+ * permissions a mailing may not be addressed by (`isMailingAddressable`, contracts).
  *
  * Needed by mailing addressing (ADR 0111): a schedule does not grant a permission, it asks "who has
  * it", and `NON_GRANTABLE_PERMISSIONS` has nothing to do with that question. Hiding `users.manage`
  * here would give the non-grantable list a second meaning — and, worse, hide from the form a
  * permission a migration may have assigned to a schedule: on opening such a schedule the
  * administrator would silently drop its addressing without touching anything in the form.
+ *
+ * The one exception, `directories.readLimited` (O16), is asked of the contracts, not listed here:
+ * the server refuses it in a schedule by the same predicate, so no stored schedule holds it.
  */
 export const PERMISSION_MODULE_GROUPS: GrantModuleGroup[] = PERMISSION_MODULES.map((module) => ({
   module,
   label: permissionModuleLabels[module],
-  permissions: [...PERMISSIONS_BY_MODULE[module]],
+  permissions: PERMISSIONS_BY_MODULE[module].filter(isMailingAddressable),
 })).filter((group) => group.permissions.length > 0);
 
 /**

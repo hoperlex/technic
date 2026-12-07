@@ -642,6 +642,12 @@ land in the garage; every other role with both sections starts at «Вывоз �
 роль, набор с тем же гейтом совместимости, тип контрагента, — поэтому держатель полномочия попадает
 в рассылку, ради которой полномочие и выдали, а перевод ролей аудиторию не обнуляет.
 
+Two limits since 07.12.2026 (owner decision O16). For an external executor a set permission the
+grant-scope matrix forbids does not count, in a mailing audience as everywhere else
+(`setPermissionApplies`). And one permission is not an address at all: `directories.readLimited`,
+held by every external executor account — the form does not offer it and the server refuses it in
+a schedule (`isMailingAddressable`).
+
 ## 4. Статусы заявки
 
 Рабочий цикл линейный: **Новая → В работе → Выполнена**. Отменить можно только незакрытую заявку;

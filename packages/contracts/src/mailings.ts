@@ -444,6 +444,37 @@ export interface MailingRunDto {
   createdAt: string;
 }
 
+/**
+ * Permissions a mailing may NOT be addressed by — the one exception to ADR 0111's rule that a
+ * schedule may ask for every permission of the dictionary (owner decision of 07.12.2026, O16).
+ *
+ * `directories.readLimited` is held by every external executor account through its counterparty
+ * type and by no internal role but the administrator: one address would reach every waste operator,
+ * lessor and service company at once. A digest is written for the company's own people, so such an
+ * address is a mistake waiting to be clicked, not an audience.
+ *
+ * One list for the form and the server: the picker offers only addressable permissions
+ * (`isMailingAddressable`), and the schedule body and the candidates query refuse the rest by the
+ * same predicate, so an older or hand-made request cannot address what the form never shows.
+ */
+export const MAILING_NON_ADDRESSABLE_PERMISSIONS = [
+  'directories.readLimited',
+] as const satisfies readonly Permission[];
+
+const MAILING_NON_ADDRESSABLE_SET: ReadonlySet<Permission> = new Set(
+  MAILING_NON_ADDRESSABLE_PERMISSIONS,
+);
+
+/** Whether a schedule may be addressed by this permission. */
+export function isMailingAddressable(permission: Permission): boolean {
+  return !MAILING_NON_ADDRESSABLE_SET.has(permission);
+}
+
+/** A permission a schedule may be addressed by: the dictionary, minus the exception above. */
+const mailingAddressSchema = z
+  .enum(PERMISSIONS)
+  .refine(isMailingAddressable, { message: 'Этим правом рассылку не адресуют' });
+
 const mailingScheduleObject = z
   .object({
     type: z.enum(MAILING_TYPES),
@@ -467,7 +498,7 @@ const mailingScheduleObject = z
     excludedPersonIds: z.array(uuidSchema).optional().default([]),
     // Настройки сводки. Умолчание — пустой набор и «все»: у задания водителям их не бывает вовсе,
     // и требовать от формы присылать пустые массивы ради чужого типа рассылки незачем.
-    permissions: z.array(z.enum(PERMISSIONS)).optional().default([]),
+    permissions: z.array(mailingAddressSchema).optional().default([]),
     requestScope: z.enum(DIGEST_REQUEST_SCOPES).optional().default('scope'),
     showTrips: z.boolean().optional().default(true),
     showOnsite: z.boolean().optional().default(true),
@@ -643,7 +674,7 @@ export const mailingRecipientCandidatesQuerySchema = z
           .map((s) => s.trim())
           .filter((s) => s !== ''),
       )
-      .pipe(z.array(z.enum(PERMISSIONS)).min(1).max(PERMISSIONS.length)),
+      .pipe(z.array(mailingAddressSchema).min(1).max(PERMISSIONS.length)),
     /** Отмеченные области; пусто — «все», и тогда ось в отборе не участвует. */
     objectIds: idListSchema.optional(),
     departmentIds: idListSchema.optional(),
