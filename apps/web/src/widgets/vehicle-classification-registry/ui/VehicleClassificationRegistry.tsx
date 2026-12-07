@@ -1,6 +1,7 @@
-import { Button, Select, Space } from 'antd';
+import { Button } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import type { VehicleClassificationDto, VehicleTypeDto } from '@technic/contracts';
+import { FilterBar } from '@features/filter-bar';
 import {
   DataTable,
   DeferredSearchInput,
@@ -48,37 +49,10 @@ export function VehicleClassificationRegistry({
     onOpenCard,
   });
 
-  const filters = (
-    <Space wrap>
-      <DeferredSearchInput
-        allowClear
-        placeholder="Поиск (код, тип, категория)"
-        style={{ width: 220 }}
-        value={registry.params.search}
-        onChange={(search) => registry.patchParams({ search })}
-      />
-      <Select
-        allowClear
-        placeholder="Вид"
-        style={{ width: 200 }}
-        options={registry.kindOptions}
-        value={registry.params.kindId}
-        onChange={(kindId) => registry.patchParams({ kindId })}
-      />
-      <Select
-        allowClear
-        placeholder="Активность"
-        style={{ width: 150 }}
-        options={activityOptions}
-        value={registry.params.isActive}
-        onChange={(isActive) => registry.patchParams({ isActive })}
-      />
-    </Space>
-  );
-
-  // The same filters as descriptions for the phone sheet (ADR 0030). No search here: it is a line
-  // in the list panel (ADR 0042), and a second field in the sheet would ask the same thing.
-  const mobileFilters: FilterDefinition[] = [
+  // One description draws the desktop strip and the phone sheet (ADR 0030, FSD plan §3.3): two
+  // descriptions of the same filters drifted apart silently. No search here: on the phone it is a
+  // line in the list panel (ADR 0042), and a field in the sheet would ask the same thing twice.
+  const filters: FilterDefinition[] = [
     {
       kind: 'select',
       key: 'kindId',
@@ -86,6 +60,9 @@ export function VehicleClassificationRegistry({
       value: registry.params.kindId,
       options: registry.kindOptions,
       placeholder: 'Любой вид',
+      desktopPlaceholder: 'Вид',
+      width: 200,
+      searchable: false,
       onChange: (kindId) => registry.patchParams({ kindId }),
     },
     {
@@ -95,13 +72,32 @@ export function VehicleClassificationRegistry({
       value: registry.params.isActive,
       options: activityOptions,
       placeholder: 'Все',
+      desktopPlaceholder: 'Активность',
+      width: 150,
+      searchable: false,
       onChange: (isActive) => registry.patchParams({ isActive }),
     },
   ];
 
+  // Enter on both sides (owner, 07.12.2026, X4): a pause in typing a code fetched a useless page.
+  const applySearch = (search: string | undefined) => registry.patchParams({ search });
+
   return (
     <PageTableLayout
-      filters={filters}
+      filters={
+        <FilterBar
+          filters={filters}
+          leading={
+            <DeferredSearchInput
+              applyOn="enter"
+              placeholder="Поиск (код, тип, категория)"
+              style={{ width: 220 }}
+              value={registry.params.search}
+              onChange={applySearch}
+            />
+          }
+        />
+      }
       extra={
         <Button type="primary" icon={<PlusOutlined />} onClick={onCreate}>
           Добавить
@@ -113,9 +109,10 @@ export function VehicleClassificationRegistry({
         search: {
           value: registry.params.search,
           placeholder: 'Код, тип, категория',
-          onChange: (search) => registry.patchParams({ search }),
+          applyOn: 'enter',
+          onChange: applySearch,
         },
-        filters: mobileFilters,
+        filters,
         sort: {
           options: sortOptionsFrom(columns, { label: 'Тип/категория' }),
           sortBy: registry.params.sortBy,
