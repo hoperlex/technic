@@ -128,9 +128,15 @@ export const serviceRequestsApi = {
    * Обсуждение заявки (ADR 0141). Лента страничная и курсорная: `beforeSeq` — подгрузка вверх,
    * `afterSeq` — инкрементальный опрос открытого окна. Смещения у ленты нет и быть не может — она
    * только растёт, и номер страницы съезжал бы на каждую пришедшую реплику.
+   *
+   * `background` — для опроса: его никто не ждёт, и сервер не должен считать его действием человека
+   * (ADR 0261, решение 9). Загрузка окна и подгрузка вверх — действия человека, они без пометки.
    */
-  chatPage: (id: string, query: { beforeSeq?: number; afterSeq?: number; limit?: number } = {}) =>
-    apiFetch<ServiceChatPageDto>(`${PATH}/${id}/messages`, { query }),
+  chatPage: (
+    id: string,
+    query: { beforeSeq?: number; afterSeq?: number; limit?: number } = {},
+    options: { background?: boolean } = {},
+  ) => apiFetch<ServiceChatPageDto>(`${PATH}/${id}/messages`, { query, ...options }),
   /** Ответ — только созданная реплика и новый `lastSeq`: возвращать полсотни ради одной незачем. */
   sendChatMessage: (id: string, body: SendServiceChatMessageInput) =>
     apiFetch<{ message: ServiceChatMessageDto; lastSeq: number }>(`${PATH}/${id}/messages`, {
@@ -156,8 +162,9 @@ export const serviceRequestsApi = {
   /**
    * Сколько заявок несут непрочитанное, адресованное мне, — число для синего бейджа раздела.
    * Отдельно от «ждут меня» (`waitingCount`): вопросы разные, и сумма не отвечает ни на один.
+   * Число опрашивается по таймеру, поэтому запрос фоновый: ADR 0261, решение 9.
    */
-  chatUnreadCount: () => apiFetch<{ count: number }>(`${PATH}/unread-count`),
+  chatUnreadCount: () => apiFetch<{ count: number }>(`${PATH}/unread-count`, { background: true }),
   /**
    * Строки под колокольчиком (ADR 0255): заявки с непрочитанным, адресованным мне. Спрашивается
    * только при открытии выпадающего списка — число на самом колокольчике приходит ручкой выше.

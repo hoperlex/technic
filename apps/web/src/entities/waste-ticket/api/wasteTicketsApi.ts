@@ -156,7 +156,11 @@ export const wasteTicketsApi = {
       `/waste-requests/ticket-blind-checks?limit=${limit}`,
     ),
 
-  health: () => apiFetch<TicketRecognitionHealth>('/waste-requests/ticket-recognition/health'),
+  /** Polled while the banner is visible, so a background request (ADR 0261, decision 9). */
+  health: () =>
+    apiFetch<TicketRecognitionHealth>('/waste-requests/ticket-recognition/health', {
+      background: true,
+    }),
 
   /**
    * Сводка аудита распознавания (ADR 0137, §5.1 плана). Ручка только читает: инструмент
@@ -226,9 +230,13 @@ export const wasteTicketsApi = {
    * хоть `from`, хоть `to` — кончается 400 с объяснением. Периода здесь нет ни в вопросе, ни в
    * ответе: очередь — снимок «сейчас», а вызовы считаются фиксированным окном по времени вызова
    * (§1.3). Пришли клиент период — он попросил бы посчитать отрезком то, что отрезком не считается.
+   *
+   * Опрашивается раз в минуту открытой вкладкой, поэтому запрос фоновый (ADR 0261, решение 9).
    */
   auditOperations: () =>
-    apiFetch<TicketAuditOperationsDto>('/waste-requests/ticket-audit/operations'),
+    apiFetch<TicketAuditOperationsDto>('/waste-requests/ticket-audit/operations', {
+      background: true,
+    }),
 
   /**
    * Та же выборка файлом (§4.3 плана).
@@ -237,9 +245,10 @@ export const wasteTicketsApi = {
    * отчётом, а содержит полсотни строк. Предел строк ставит сервер и отказывает 400-м, если по
    * отбору их больше, — экран показывает этот отказ словами, а не молча отдаёт обрезанный файл.
    *
-   * Скачивается через `apiDownload`, а не ссылкой в разметке: переход по `href` браузер делает без
-   * заголовка `Authorization` (токен живёт в памяти вкладки), и вместо файла человек получил бы
-   * 401 в новой вкладке. Имя файла присылает сервер; здесь стоит только запасное.
+   * Downloaded through `apiDownload`, not by a link in the markup: the session cookie would
+   * authenticate a link too, but a refusal would open as raw JSON in a new tab, outside the
+   * portal's error handling (the session check, the maintenance screen). The server sends the file
+   * name; only a fallback stands here.
    */
   auditEventsCsv: ({ page: _page, pageSize: _pageSize, ...filters }: TicketAuditEventsQuery) => {
     // Страница названа и выброшена здесь, а не оставлена вызывающему: экран зовёт выгрузку тем же

@@ -134,7 +134,7 @@ export function useServiceChatFeed(requestId: string): ServiceChatFeedState {
   useEffect(() => {
     const timer = setInterval(() => {
       void serviceRequestsApi
-        .chatPage(requestId, { afterSeq: lastSeqRef.current || undefined })
+        .chatPage(requestId, { afterSeq: lastSeqRef.current || undefined }, { background: true })
         .then((fresh) => {
           if (fresh.items.length > 0) setNewer((prev) => mergeBySeq(prev, fresh.items));
           setLastSeq((prev) => Math.max(prev, fresh.lastSeq));

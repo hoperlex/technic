@@ -54,9 +54,14 @@ export const autoPartReceiptApi = {
       method: 'POST',
       body: { forced },
     }),
-  /** Состояние чтения и черновик формы; окно опрашивает её, пока статус `pending`. */
+  /**
+   * Состояние чтения и черновик формы; окно опрашивает её, пока статус `pending`. Опрос никто не
+   * ждёт как действия, поэтому запрос фоновый (ADR 0261, решение 9).
+   */
   recognition: (fileId: string) =>
-    apiFetch<ReceiptRecognitionStateDto>(`${BASE}/scans/${fileId}/recognition`),
+    apiFetch<ReceiptRecognitionStateDto>(`${BASE}/scans/${fileId}/recognition`, {
+      background: true,
+    }),
   /**
    * Состояние подсистемы: спрашивается ТОЛЬКО когда чтение не удалось. Отказ на одном скане и
    * нездоровье сервиса — разные вещи, и объяснять первое вторым имеет смысл лишь тогда, когда
