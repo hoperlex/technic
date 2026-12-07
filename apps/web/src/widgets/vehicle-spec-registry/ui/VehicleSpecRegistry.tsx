@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { Button, Select, Space, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
+import { Button, Space, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
 import { DeleteFilled, EditOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { DEFAULT_PAGE_SIZE, type VehicleSpecDto } from '@technic/contracts';
 import { vehicleSpecKeys, vehicleSpecsApi } from '@entities/vehicle-type';
+import { FilterBar } from '@features/filter-bar';
 import {
   actionsColumn,
   DataTable,
@@ -137,31 +138,10 @@ export function VehicleSpecRegistry({ create, edit, toggle, togglePending, purge
     )),
   ];
 
-  const filters = (
-    <Space wrap>
-      <DeferredSearchInput
-        allowClear
-        placeholder="Поиск (код/название/ед.)"
-        style={{ width: 240 }}
-        value={params.search}
-        onChange={(search) => patchParams({ search })}
-      />
-      <Select
-        allowClear
-        placeholder="Активность"
-        style={{ width: 150 }}
-        options={[
-          { value: 'true', label: 'Активные' },
-          { value: 'false', label: 'Неактивные' },
-        ]}
-        value={params.isActive}
-        onChange={(isActive) => patchParams({ isActive })}
-      />
-    </Space>
-  );
-  // The same filters as descriptions for the phone sheet (ADR 0030). No search here: it is a line
-  // in the list panel (ADR 0042), and a second field would ask the same thing.
-  const mobileFilters: FilterDefinition[] = [
+  // One description draws the desktop strip and the phone sheet (ADR 0030, FSD plan §3.3): two
+  // descriptions of the same filters drifted apart silently. No search here: on the phone it is a
+  // line in the list panel (ADR 0042), and a field in the sheet would ask the same thing twice.
+  const filters: FilterDefinition[] = [
     {
       kind: 'select',
       key: 'isActive',
@@ -172,9 +152,14 @@ export function VehicleSpecRegistry({ create, edit, toggle, togglePending, purge
         { value: 'false', label: 'Неактивные' },
       ],
       placeholder: 'Все',
+      desktopPlaceholder: 'Активность',
+      width: 150,
+      searchable: false,
       onChange: (isActive) => patchParams({ isActive }),
     },
   ];
+  // Enter on both sides (owner, 07.12.2026, X4): a pause in typing a code fetched a useless page.
+  const applySearch = (search: string | undefined) => patchParams({ search });
   // Spec card on a phone (ADR 0042): the name with its unit is how the characteristic is called,
   // followed by value bounds and the number of types it is already attached to.
   const card: CardConfig<VehicleSpecDto> = {
@@ -217,7 +202,20 @@ export function VehicleSpecRegistry({ create, edit, toggle, togglePending, purge
 
   return (
     <PageTableLayout
-      filters={filters}
+      filters={
+        <FilterBar
+          filters={filters}
+          leading={
+            <DeferredSearchInput
+              applyOn="enter"
+              placeholder="Поиск (код/название/ед.)"
+              style={{ width: 240 }}
+              value={params.search}
+              onChange={applySearch}
+            />
+          }
+        />
+      }
       extra={
         <Button type="primary" icon={<PlusOutlined />} onClick={create}>
           Добавить
@@ -227,9 +225,10 @@ export function VehicleSpecRegistry({ create, edit, toggle, togglePending, purge
         search: {
           value: params.search,
           placeholder: 'Код, название, единица',
-          onChange: (search) => patchParams({ search }),
+          applyOn: 'enter',
+          onChange: applySearch,
         },
-        filters: mobileFilters,
+        filters,
         sort: {
           options: sortOptionsFrom(columns),
           sortBy: params.sortBy,
