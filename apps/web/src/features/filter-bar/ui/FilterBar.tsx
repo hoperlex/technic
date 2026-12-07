@@ -112,9 +112,11 @@ function renderFilter(filter: FilterDefinition): ReactNode {
  * its look without anyone deciding so.
  *
  * The order is fixed, because each slot answers to the one before it: `leading` (a directory's
- * search, which people reach for before any filter — owner, 07.12.2026, X3), the filters, then
+ * search, which people reach for before any filter — ADR 0262, decision 4), the filters, then
  * `search` (a one-off question to the list, not a slice to work in), then the reset of the whole
- * set (ADR 0139; absent — no button, for a list whose filters live one session), then `extra` — an
+ * set (ADR 0139; a list passes `reset` when it wants the button, and without it there is none —
+ * trailers and the waste journal keep their filters for one session and still carry it, ADR 0262,
+ * decision 11), then `extra` — an
  * action over the very slice set to its left, such as an export, which away from the fields would
  * read as «everything». Not only actions: a list may put there a control that a descriptor cannot
  * draw but the desktop order wants after the fields. The waste feed does: its «Требуют разбора»

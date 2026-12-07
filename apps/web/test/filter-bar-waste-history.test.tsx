@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { json, mockHttp, type HttpMock } from './http';
 import { renderWithUser } from './render';
 import { authUser } from './factories/auth';
@@ -34,6 +34,38 @@ function renderTab(viewport?: Viewport): HttpMock {
 }
 
 const query = (http: HttpMock) => http.lastCall(ROUTE)?.query;
+
+/** An account with exactly one site: the journal opens with that site chosen (ADR 0039). */
+function renderSoleSite(viewport?: Viewport): HttpMock {
+  const http = mockHttp({
+    [ROUTE]: () => json(emptyList()),
+    'GET /waste-requests/history/summary': () =>
+      json({ total: 0, completed: 0, cancelled: 0, totalCost: 0, volumeM3: 0, weightTons: 0 }),
+    'GET /waste-requests/capabilities': () => json({ capabilities: [] }),
+    'GET /objects': () => json(list([objectDto()])),
+    'GET /counterparties': () => json(list([operator()])),
+  });
+  renderWithUser(<WasteHistoryTab />, {
+    user: authUser({ role: 'shtab', constructionObjectIds: ['obj-1'] }),
+    viewport,
+  });
+  return http;
+}
+
+/** The filter keys of the last journal request; page size and sorting differ by device. */
+function filterParams(http: HttpMock): Record<string, string> {
+  const keys = [
+    'objectId',
+    'requestType',
+    'status',
+    'operatorCounterpartyId',
+    'num',
+    'deliveryFrom',
+    'deliveryTo',
+  ];
+  const q = query(http)!;
+  return Object.fromEntries(keys.filter((key) => q.has(key)).map((key) => [key, q.get(key)!]));
+}
 
 beforeEach(() => localStorage.clear());
 
@@ -103,5 +135,38 @@ describe('Вывоз, журнал: отборы', () => {
     // The sheet shows the number as typed, as the desktop does (owner, 07.12.2026).
     fireEvent.click(screen.getByRole('button', { name: /Фильтры/ }));
     await waitFor(() => expect(num().value).toBe('М-128'));
+  });
+  it('«Сбросить» десктопа и шита телефона шлют один запрос у учётки с одной площадкой', async () => {
+    // Opening: the sole site is chosen for the account, and it is no filter yet — no reset button.
+    const desktop = renderSoleSite();
+    await waitFor(() => expect(filterParams(desktop)).toEqual({ objectId: 'obj-1' }));
+    expect(stripShape().at(-1)).toMatchObject({ kind: 'input' });
+
+    const typed = document.querySelector<HTMLInputElement>('input[placeholder="Например, М-128"]')!;
+    fireEvent.change(typed, { target: { value: 'М-128' } });
+    await waitFor(() => expect(filterParams(desktop)).toEqual({ objectId: 'obj-1', num: '128' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сбросить' }));
+    await waitFor(() => expect(filterParams(desktop)).toEqual({}));
+    // Nothing left to reset: the button is gone again, and a clear on the phone leaves it hidden too.
+    expect(stripShape().at(-1)).toMatchObject({ kind: 'input' });
+    const afterDesktopReset = filterParams(desktop);
+    cleanup();
+
+    const phone = renderSoleSite(MOBILE_VIEWPORT);
+    await waitFor(() => expect(filterParams(phone)).toEqual({ objectId: 'obj-1' }));
+    await sheetShape();
+    fireEvent.change(
+      document.querySelector<HTMLInputElement>(
+        '.filter-sheet input[placeholder="Например, М-128"]',
+      )!,
+      { target: { value: 'М-128' } },
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Применить' }));
+    await waitFor(() => expect(filterParams(phone)).toEqual({ objectId: 'obj-1', num: '128' }));
+    fireEvent.click(screen.getByRole('button', { name: /Фильтры/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Сбросить' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Применить' }));
+    await waitFor(() => expect(filterParams(phone)).toEqual({}));
+    expect(filterParams(phone)).toEqual(afterDesktopReset);
   });
 });

@@ -196,7 +196,7 @@ export function WasteHistoryTab() {
 
   /**
    * The request number: typed as people say it («М-128»), sent parsed. Both sides show the typed
-   * text and one hint (owner, 07.12.2026).
+   * text and one hint (ADR 0262, decision 13).
    */
   const numFilter: FilterDefinition = {
     kind: 'text',
@@ -276,11 +276,14 @@ export function WasteHistoryTab() {
     },
   ];
   /**
-   * «Сбросить» (owner, 07.12.2026) returns the journal to how it opens: the account's sole site
-   * stays chosen, as the opening default puts it (ADR 0039).
+   * «Сбросить» empties every filter, exactly as the sheet's reset does (ADR 0262, ADR 0139): the two
+   * must send the same request, or one action would show two different lists and the button would
+   * stay lit after a clear on the phone. That includes the site: an account with a sole site opens
+   * with it chosen (ADR 0039), but the server returns only its own requests either way, so the
+   * chosen default is not counted as a filter and clearing it changes no row.
    */
   const unfiltered = {
-    objectId: soleObjectId ?? undefined,
+    objectId: undefined,
     requestType: undefined,
     status: undefined,
     operatorCounterpartyId: undefined,
@@ -289,7 +292,11 @@ export function WasteHistoryTab() {
     deliveryTo: undefined,
   };
   const filtered =
-    numInput !== '' || Object.entries(unfiltered).some(([key, value]) => params[key] !== value);
+    numInput !== '' ||
+    Object.keys(unfiltered).some((key) => {
+      const value = params[key as keyof typeof unfiltered];
+      return value !== undefined && !(key === 'objectId' && value === soleObjectId);
+    });
   const resetFilters = () => {
     setNumInput('');
     applyFilter(unfiltered);
