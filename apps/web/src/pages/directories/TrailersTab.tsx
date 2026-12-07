@@ -1,6 +1,6 @@
 import { listQueryOptions } from '@shared/api';
 import { useState } from 'react';
-import { App, Button, Checkbox, Form, Input, Select, Space } from 'antd';
+import { App, Button, Form } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -10,11 +10,12 @@ import {
   type VehicleTrailerDto,
 } from '@technic/contracts';
 import { trailerKeys, vehicleTrailersApi, trailerListQuery } from '@entities/vehicle-trailer';
-import { DataTable, PageTableLayout, sortOptionsFrom } from '@shared/ui';
+import { DataTable, DeferredSearchInput, PageTableLayout, sortOptionsFrom } from '@shared/ui';
 import type { FilterDefinition } from '@shared/ui';
 import { useListParams } from '@shared/lib';
 import { useAuth } from '@entities/session';
 import { vehicleTrailerErrorMessage as errorMessage } from '@entities/vehicle-trailer';
+import { FilterBar } from '@features/filter-bar';
 import { usePurgeAction } from '@features/purge-record';
 import { TrailerFormModal, type TrailerFormValues } from './TrailerFormModal';
 import { type HitchFormValues, TrailerHitchModal } from './TrailerHitchModal';
@@ -43,13 +44,13 @@ export function TrailersTab() {
   const { can } = useAuth();
   const canRestore = can('archive.restore');
 
-  const { params, setParams, setSort, onTableChange } = useListParams<{
+  const { params, setParams, setSort, onTableChange, filtersActive, resetFilters } = useListParams<{
     kind?: TrailerKind;
     status?: VehicleStatus;
     includeDeleted?: string;
-    // Отборы и поиск задаются только панелью над таблицей: продублируй их выпадашкой столбца —
-    // и любая сортировка сбрасывала бы выбранное (в onChange таблицы приходит пустой фильтр).
-  }>({}, { searchKeys: [] });
+    // Filters and the search live only in the strip above the table: a column drop-down copy of
+    // them would be reset by any sort, since the table's onChange brings an empty filter.
+  }>({}, { searchKeys: [], filterKeys: ['kind', 'status', 'includeDeleted'] });
 
   const { data, isFetching } = useQuery(
     listQueryOptions({
@@ -182,47 +183,11 @@ export function TrailersTab() {
   const columns = trailerColumns(rowActions);
   const card = trailerCard(rowActions);
 
-  const filters = (
-    <Space wrap>
-      <Select<TrailerKind | undefined>
-        allowClear
-        placeholder="Все типы"
-        style={{ width: 170 }}
-        options={kindOptions}
-        value={params.kind}
-        onChange={(v) => setParams((p) => ({ ...p, kind: v, page: 1 }))}
-      />
-      <Select<VehicleStatus | undefined>
-        allowClear
-        placeholder="Все состояния"
-        style={{ width: 180 }}
-        options={statusOptions}
-        value={params.status}
-        onChange={(v) => setParams((p) => ({ ...p, status: v, page: 1 }))}
-      />
-      <Input.Search
-        allowClear
-        placeholder="Госномер / марка / VIN / ПТС"
-        style={{ width: 280 }}
-        onSearch={(val) => setParams((p) => ({ ...p, search: val || undefined, page: 1 }))}
-      />
-      <Checkbox
-        checked={params.includeDeleted === 'true'}
-        onChange={(e) =>
-          setParams((p) => ({
-            ...p,
-            includeDeleted: e.target.checked ? 'true' : undefined,
-            page: 1,
-          }))
-        }
-      >
-        Показать архив
-      </Checkbox>
-    </Space>
-  );
-
-  /** Те же отборы описаниями — для шита на телефоне (ADR 0030). */
-  const mobileFilters: FilterDefinition[] = [
+  /**
+   * One description draws the desktop strip and the phone sheet (ADR 0030, FSD plan §3.3): two
+   * descriptions of the same filters drifted apart silently.
+   */
+  const filters: FilterDefinition[] = [
     {
       kind: 'select',
       key: 'kind',
@@ -230,6 +195,8 @@ export function TrailersTab() {
       value: params.kind,
       options: kindOptions,
       placeholder: 'Все типы',
+      width: 170,
+      searchable: false,
       onChange: (v) => setParams((p) => ({ ...p, kind: v as TrailerKind | undefined, page: 1 })),
     },
     {
@@ -239,22 +206,41 @@ export function TrailersTab() {
       value: params.status,
       options: statusOptions,
       placeholder: 'Все состояния',
+      width: 180,
+      searchable: false,
       onChange: (v) =>
         setParams((p) => ({ ...p, status: v as VehicleStatus | undefined, page: 1 })),
     },
     {
       kind: 'toggle',
       key: 'includeDeleted',
-      label: 'Показывать архив',
+      label: 'Показать архив',
       value: params.includeDeleted === 'true',
       onChange: (checked) =>
         setParams((p) => ({ ...p, includeDeleted: checked ? 'true' : undefined, page: 1 })),
     },
   ];
 
+  // Enter on both sides (owner, 07.12.2026, X4): a plate or a VIN is searched whole.
+  const applySearch = (search: string | undefined) => setParams((p) => ({ ...p, search, page: 1 }));
+
   return (
     <PageTableLayout
-      filters={filters}
+      filters={
+        <FilterBar
+          filters={filters}
+          search={
+            <DeferredSearchInput
+              applyOn="enter"
+              placeholder="Госномер / марка / VIN / ПТС"
+              style={{ width: 280 }}
+              value={params.search}
+              onChange={applySearch}
+            />
+          }
+          reset={{ active: filtersActive, onClick: resetFilters }}
+        />
+      }
       extra={
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
           Добавить прицеп
@@ -264,9 +250,10 @@ export function TrailersTab() {
         search: {
           value: params.search,
           placeholder: 'Госномер, марка, ПТС',
-          onChange: (v) => setParams((p) => ({ ...p, search: v, page: 1 })),
+          applyOn: 'enter',
+          onChange: applySearch,
         },
-        filters: mobileFilters,
+        filters,
         sort: {
           options: sortOptionsFrom(columns),
           sortBy: params.sortBy,

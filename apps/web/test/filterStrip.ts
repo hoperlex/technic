@@ -83,11 +83,14 @@ function shapeOf(root: Element): StripControl {
   return { kind: 'other', text: root.textContent?.trim() };
 }
 
-/** The strip's controls in their order on screen, undefined fields dropped. */
+/**
+ * The strip's controls in their order on screen, undefined fields dropped. A select that holds the
+ * focus puts its screen-reader announcer (`aria-live`) in front of itself, so that one is skipped.
+ */
 export function stripShape(): StripControl[] {
   const items = strip().querySelectorAll(':scope .ant-space-item');
   return [...items]
-    .map((item) => item.firstElementChild)
+    .map((item) => [...item.children].find((el) => !el.matches('[aria-live]')))
     .filter((el): el is Element => el != null)
     .map(shapeOf)
     .map(
@@ -207,4 +210,15 @@ export function panelSearch(): { placeholder: string | null; submit: boolean } {
     placeholder: field.getAttribute('placeholder'),
     submit: !!document.querySelector('.list-toolbar .ant-input-search-btn'),
   };
+}
+
+/**
+ * Type into a strip text field found by its hint and press Enter: a field that applies on Enter
+ * sends on the key, a field that applies after a pause sends at once on it too.
+ */
+export function typeInStrip(placeholder: string, text: string): void {
+  const input = strip().querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`);
+  if (!input) throw new Error(`в полосе нет поля ввода с подсказкой «${placeholder}»`);
+  fireEvent.change(input, { target: { value: text } });
+  fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', charCode: 13 });
 }
