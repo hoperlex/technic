@@ -360,6 +360,64 @@ describe('тело запроса: обе стороны перехода (§6, 
   });
 });
 
+describe('набор, выданный исполнителю до запрета матрицы (O16)', () => {
+  /*
+   * The catalog is filtered by `grant_roles` alone, so a set from before the ban offers itself to
+   * an executor. The form closes ticking it ANEW with the server's own reason (barrier 3 of the
+   * assignment check) and keeps an already assigned one tickable, so it can still be taken off.
+   */
+  const LEGACY: GrantDto = {
+    ...CUSTOM,
+    id: ORDERING_ID,
+    code: 'legacy-directories',
+    name: 'Старые справочники',
+    permissions: ['directories.read', 'wasteRequests.update'],
+    roles: ['operator'],
+  };
+  const EXECUTOR_RECORD = {
+    role: 'operator' as const,
+    counterpartyId: 'c-1',
+    counterpartyName: 'Оператор вывоза',
+    counterpartyType: 'operator' as const,
+  };
+  const legacyCatalog: RouteMap = { [CATALOG]: () => json(list([LEGACY])) };
+
+  it('закрывает такой набор для новой выдачи и называет причину словами сервера', async () => {
+    renderTab([account(EXECUTOR_RECORD)], legacyCatalog);
+    await openCard(account().email);
+
+    const box = await waitFor(() => {
+      const found = grantBox(LEGACY.name);
+      if (!found) throw new Error('набора нет в списке полномочий');
+      return found;
+    });
+    expect(box.checked).toBe(false);
+    expect(box.disabled).toBe(true);
+    expect(screen.getByText(/нет фильтрации по её области/)).toBeTruthy();
+  });
+
+  it('уже выданный остаётся доступным: его можно снять', async () => {
+    renderTab(
+      [
+        account({
+          ...EXECUTOR_RECORD,
+          grants: [grantRef({ id: LEGACY.id, code: LEGACY.code, name: LEGACY.name })],
+        }),
+      ],
+      legacyCatalog,
+    );
+    await openCard(account().email);
+
+    const box = await waitFor(() => {
+      const found = grantBox(LEGACY.name);
+      if (!found) throw new Error('набора нет в списке полномочий');
+      return found;
+    });
+    expect(box.checked).toBe(true);
+    expect(box.disabled).toBe(false);
+  });
+});
+
 describe('неполный каталог запирает форму (§6)', () => {
   const BROKEN: [string, RouteMap][] = [
     [

@@ -13,7 +13,7 @@ import {
   type Role,
   type UserGrantRefDto,
 } from '@technic/contracts';
-import { permissionLabel } from '@entities/grant';
+import { grantAssignmentRefusal, permissionLabel } from '@entities/grant';
 
 /**
  * The "Grants" field of the account window, computed apart from the screen (plan "grants are
@@ -328,20 +328,53 @@ const WIDE_SCOPE_BY_CODE = new Map<string, readonly string[]>(
  * Checkbox hint: the set's composition as permissions and — for a system set with wide scope — a
  * warning about it.
  *
+ * With the role chosen in the form the composition is what the set gives THAT role: the server
+ * drops the permissions the grant-scope matrix forbids a counterparty-scoped role
+ * (`appliedSetPermissions`, O16), so a set from before the ban promises an executor nothing in
+ * those modules, and the hint says which part does not act instead of listing it as given. Without
+ * a role the composition is raw.
+ *
  * Scope is stated as a separate phrase rather than implied by the composition: "IT approval"
  * differs from other sets not by a permission but by seeing the whole module, bypassing the role's
  * scope. Were the form silent about it, the administrator would grant the IT approval to a
  * department believing the person stays within their department.
  */
-export function grantCompositionText(grant: GrantDto): string {
+export function grantCompositionText(grant: GrantDto, role: Role | null = null): string {
+  const applied = appliedSetPermissions(role, grant.permissions);
+  const dropped = grant.permissions.filter((permission) => !applied.includes(permission));
   const composition =
-    grant.permissions.length > 0
-      ? `Даёт: ${grant.permissions.map(permissionLabel).join(', ')}`
-      : 'Прав в наборе нет: доступа он не даёт';
+    applied.length > 0
+      ? `Даёт: ${applied.map(permissionLabel).join(', ')}`
+      : dropped.length > 0
+        ? 'Этой роли набор ничего не даёт'
+        : 'Прав в наборе нет: доступа он не даёт';
+  const notActing =
+    dropped.length > 0
+      ? `. У этой роли не действует: ${dropped.map(permissionLabel).join(', ')}`
+      : '';
   const modules = WIDE_SCOPE_BY_CODE.get(grant.code) ?? [];
-  if (modules.length === 0) return composition;
+  if (modules.length === 0) return `${composition}${notActing}`;
   const names = modules.map((m) => SCOPE_MODULE_LABELS[m] ?? m).join(', ');
-  return `${composition}. Область: видит эти разделы целиком (${names}), а не только свой объект или отдел`;
+  return `${composition}${notActing}. Область: видит эти разделы целиком (${names}), а не только свой объект или отдел`;
+}
+
+/**
+ * Sets of the catalog the server would refuse to hand to this role, with its reason (barriers 1–3,
+ * `grantAssignmentRefusal`). The catalog is filtered by `grant_roles` alone, so a set from before
+ * the O16 ban offers itself to an executor and is refused only on save; the form shows it disabled
+ * with the same words instead.
+ */
+export function grantRefusals(
+  role: Role | null,
+  catalog: readonly GrantDto[],
+): ReadonlyMap<string, string> {
+  const refusals = new Map<string, string>();
+  if (!role) return refusals;
+  for (const grant of catalog) {
+    const reason = grantAssignmentRefusal(role, grant.permissions);
+    if (reason) refusals.set(grant.id, reason);
+  }
+  return refusals;
 }
 
 /** How a set is named in messages: name in quotes — the same way the checkbox labels it. */

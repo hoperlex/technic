@@ -24,6 +24,7 @@ import {
   grantAddedPermissions,
   grantCompositionText,
   grantProfileOptions,
+  grantRefusals,
   hydrateGrantSelection,
   lockedGrantIds,
   NO_GRANT_EDITS,
@@ -124,6 +125,7 @@ export function useUserGrantsField(params: UserGrantsFieldParams): UserGrantsCon
     [assigned, catalog, edits, suggested],
   );
   const outOfRange = useMemo(() => outOfRangeGrants(assigned, catalog), [assigned, catalog]);
+  const refusals = useMemo(() => grantRefusals(role, catalog), [role, catalog]);
   const addedPermissions = useMemo(
     () =>
       ready ? grantAddedPermissions({ role, counterpartyType, catalog, selected: value }) : [],
@@ -204,6 +206,8 @@ export function useUserGrantsField(params: UserGrantsFieldParams): UserGrantsCon
         catalog={catalog}
         assigned={assigned}
         value={value}
+        role={role}
+        refusals={refusals}
         profile={profile}
         profileOptions={grantProfileOptions(catalog)}
         onProfile={(next) => {
@@ -229,6 +233,10 @@ interface FieldProps {
   catalog: GrantDto[];
   assigned: UserGrantRefDto[];
   value: string[];
+  /** The role chosen in the form: the hint tells what a set gives it, not what it carries. */
+  role: Role | null;
+  /** Sets the server would refuse to hand to that role, with the reason (`grantRefusals`). */
+  refusals: ReadonlyMap<string, string>;
   onChange: (next: string[]) => void;
   /** Selected preset; `null` — none chosen: checkboxes then describe the assignment alone. */
   profile: OfficeEquipmentProfileId | null;
@@ -249,6 +257,8 @@ function GrantsField({
   catalog,
   assigned,
   value,
+  role,
+  refusals,
   onChange,
   profile,
   profileOptions,
@@ -328,22 +338,37 @@ function GrantsField({
         ) : (
           <Checkbox.Group<string> value={value} onChange={onChange}>
             <Space orientation="vertical" size={0}>
-              {catalog.map((grant) => (
-                <Checkbox key={grant.id} value={grant.id} disabled={locked.has(grant.id)}>
-                  <Tooltip title={grantCompositionText(grant)}>
-                    <span>{grant.name}</span>
-                  </Tooltip>
-                  {/* A grant armed by the role migration (ADR 0113) cannot be removed here at all:
+              {catalog.map((grant) => {
+                /*
+                 * A refused set stays tickable while it is ticked (an assignment from before the
+                 * ban): the administrator must be able to take it off. Only ticking it ANEW is
+                 * closed, with the server's reason beside the box.
+                 */
+                const refusal = value.includes(grant.id) ? undefined : refusals.get(grant.id);
+                return (
+                  <Checkbox
+                    key={grant.id}
+                    value={grant.id}
+                    disabled={locked.has(grant.id) || refusal !== undefined}
+                  >
+                    <Tooltip title={grantCompositionText(grant, role)}>
+                      <span>{grant.name}</span>
+                    </Tooltip>
+                    {refusal !== undefined ? (
+                      <Typography.Text type="secondary"> · {refusal}</Typography.Text>
+                    ) : null}
+                    {/* A grant armed by the role migration (ADR 0113) cannot be removed here at all:
                     part of a prepared migration is removed in the grants registry, where it is
                     visible what gets removed (R4). */}
-                  {locked.has(grant.id) ? (
-                    <Typography.Text type="secondary">
-                      {' '}
-                      · взведено переводом ролей — снять можно в реестре выдач
-                    </Typography.Text>
-                  ) : null}
-                </Checkbox>
-              ))}
+                    {locked.has(grant.id) ? (
+                      <Typography.Text type="secondary">
+                        {' '}
+                        · взведено переводом ролей — снять можно в реестре выдач
+                      </Typography.Text>
+                    ) : null}
+                  </Checkbox>
+                );
+              })}
             </Space>
           </Checkbox.Group>
         )}

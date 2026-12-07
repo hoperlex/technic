@@ -103,6 +103,30 @@ export const grantRoleOptions = GRANT_ROLES.map((role) => ({
   label: roleLabels[role],
 }));
 
+/**
+ * Why the server would refuse to hand a set with this composition to an account of this role — the
+ * first violation of barriers 1–3 of the assignment check, in the server's own words — or `null`
+ * when it would not.
+ *
+ * Asked of the contracts predicate, not recomputed: it is the call `grantOperationOutcome` makes on
+ * every set an operation hands out (the holder's role, no subject), so the checkbox is disabled by
+ * the rule that would refuse it on save. Sets from before the O16 ban that mix the executor role
+ * with a forbidden module are the case this exists for: the catalog offers them by `grant_roles`
+ * alone, and ticking one used to end in a 400.
+ */
+export function grantAssignmentRefusal(
+  role: Role,
+  permissions: readonly Permission[],
+): string | null {
+  const violations = validateGrantAssignment({
+    roles: [role],
+    permissions,
+    subjectPermissionsAfter: null,
+    subjectRole: role,
+  });
+  return violations[0]?.message ?? null;
+}
+
 /** Permission label — a verb phrase from the account's viewpoint, as the catalog declares it. */
 export function permissionLabel(permission: Permission): string {
   return PERMISSION_CATALOG[permission].label;

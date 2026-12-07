@@ -12,6 +12,7 @@ import {
   grantAddedPermissions,
   grantCompositionText,
   grantProfileOptions,
+  grantRefusals,
   hydrateGrantSelection,
   lockedGrantIds,
   NO_GRANT_EDITS,
@@ -431,6 +432,60 @@ describe('тексты поля', () => {
 
     // Пустой набор доступа не даёт, и сказать это надо словами, а не пустой строкой состава.
     expect(grantCompositionText({ ...CUSTOM, permissions: [] })).toContain('Прав в наборе нет');
+  });
+
+  /*
+   * O16, 07.12.2026: a set from before the ban carries rights the server drops for an executor. The
+   * hint must tell what the set gives THAT role — listing `directories.read` as given would promise
+   * the full read the account never gets — and name the part that does not act.
+   */
+  describe('набор, выданный исполнителю до запрета матрицы', () => {
+    const label = (permission: Permission): string => PERMISSION_CATALOG[permission].label;
+    const LEGACY: GrantDto = {
+      ...CUSTOM,
+      id: ORDERING_ID,
+      code: 'legacy-directories',
+      name: 'Старый набор',
+      permissions: ['directories.read', 'wasteRequests.update'],
+      roles: ['operator', 'department'],
+    };
+
+    it('подсказка роли исполнителя не обещает справочники и называет недействующее', () => {
+      const text = grantCompositionText(LEGACY, 'operator');
+      expect(text).toContain(`Даёт: ${label('wasteRequests.update')}`);
+      expect(text).toContain(`У этой роли не действует: ${label('directories.read')}`);
+      expect(text.split('. У этой роли')[0]).not.toContain(label('directories.read'));
+    });
+
+    it('набор целиком из запрещённого говорит, что роли он ничего не даёт', () => {
+      const text = grantCompositionText(
+        { ...LEGACY, permissions: ['directories.read'] },
+        'operator',
+      );
+      expect(text).toContain('Этой роли набор ничего не даёт');
+      expect(text).not.toContain('Даёт:');
+    });
+
+    it('сотруднику и без роли подсказка называет состав как есть', () => {
+      for (const role of ['department', null] as const) {
+        const text = grantCompositionText(LEGACY, role);
+        expect(text).toContain(label('directories.read'));
+        expect(text).not.toContain('не действует');
+      }
+    });
+
+    it('отказ называет тот же барьер, что сервер: набор исполнителю закрыт, сотруднику нет', () => {
+      const catalog: GrantDto[] = [
+        LEGACY,
+        { ...LEGACY, id: CUSTOM_ID, permissions: ['wasteRequests.update'] },
+      ];
+      const executor = grantRefusals('operator', catalog);
+      expect([...executor.keys()]).toEqual([LEGACY.id]);
+      expect(executor.get(LEGACY.id)).toContain(roleLabels.operator);
+      expect(executor.get(LEGACY.id)).toContain('нет фильтрации по её области');
+      expect(grantRefusals('department', catalog).size).toBe(0);
+      expect(grantRefusals(null, catalog).size).toBe(0);
+    });
   });
 });
 
