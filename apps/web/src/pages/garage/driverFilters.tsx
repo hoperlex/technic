@@ -82,7 +82,7 @@ export function useDriverFilters({
       searchable: false,
       onChange: (v) => applyFilter({ documents: v as 'complete' | 'incomplete' | undefined }),
     },
-    objectsFilter.mobileFilter,
+    objectsFilter,
     formFilter.mobileFilter,
   ];
 

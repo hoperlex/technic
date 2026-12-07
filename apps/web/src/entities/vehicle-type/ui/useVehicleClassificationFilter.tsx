@@ -59,11 +59,14 @@ export function useVehicleClassificationFilter({
   /** The same filter as a phone sheet descriptor (ADR 0030). */
   const mobileFilter: FilterDefinition = {
     kind: 'multiSelect',
-    key: 'classification',
+    // The list parameter's own name: the sheet keeps its draft under this key.
+    key: 'classifications',
     label: 'Тип/категория ТС',
     value,
     options: filterGroups,
     placeholder: 'Любой тип ТС',
+    // The strip's width (`FilterBar`) for the lists that draw this filter from the description.
+    width: 320,
     loading,
     onOpen: () => setOpened(true),
     // Four visible tags keep the full-width phone field from covering the other filters.

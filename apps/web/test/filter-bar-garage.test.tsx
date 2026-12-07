@@ -98,3 +98,40 @@ describe('Гараж, водители: отборы', () => {
     ]);
   });
 });
+
+describe('Гараж, техника: отборы', () => {
+  const ROUTE = 'GET /garage/vehicles';
+
+  it('полоса десктопа и параметры запроса', async () => {
+    const http = renderPage('vehicles');
+    await waitFor(() => expect(http.countOf(ROUTE)).toBeGreaterThan(0));
+    await waitFor(() => expect(stripShape()).toHaveLength(4));
+
+    expect(stripShape()).toEqual([
+      { kind: 'select', placeholder: 'Любое состояние', width: '190px', searchable: false },
+      { kind: 'select', placeholder: 'Показания: любые', width: '200px', searchable: false },
+      { kind: 'multiSelect', placeholder: 'Любой тип ТС', width: '320px', searchable: true },
+      { kind: 'multiSelect', placeholder: 'Все объекты', width: '300px', searchable: true },
+    ]);
+
+    await pickInStrip('Любое состояние', 'свободна');
+    await waitFor(() => expect(http.lastCall(ROUTE)?.query.get('state')).toBe('free'));
+    await pickInStrip('Показания: любые', 'Показания не сданы');
+    await waitFor(() => expect(http.lastCall(ROUTE)?.query.get('readings')).toBe('pending'));
+    expect(http.lastCall(ROUTE)?.query.get('state')).toBe('free');
+  });
+
+  it('шит и поиск телефона', async () => {
+    renderPage('vehicles', true);
+    expect(await waitFor(() => panelSearch())).toEqual({
+      placeholder: 'Госномер, марка или гаражный номер',
+      submit: false,
+    });
+    expect(await sheetShape()).toEqual([
+      { label: 'Состояние', kind: 'select', placeholder: 'Любое состояние' },
+      { label: 'Показания', kind: 'select', placeholder: 'Любые' },
+      { label: 'Тип/категория ТС', kind: 'multiSelect', placeholder: 'Любой тип ТС' },
+      { label: 'Объект', kind: 'multiSelect', placeholder: 'Все объекты' },
+    ]);
+  });
+});

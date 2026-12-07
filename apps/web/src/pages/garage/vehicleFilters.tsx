@@ -1,23 +1,23 @@
 import type { ReactNode } from 'react';
-import { Select, Space } from 'antd';
 import {
   GARAGE_VEHICLE_STATES,
   garageVehicleStateLabels,
   type GarageVehicleState,
 } from '@technic/contracts';
+import { FilterBar } from '@features/filter-bar';
 import type { FilterDefinition } from '@shared/ui';
 import { useVehicleClassificationFilter } from '@entities/vehicle-type';
 import { useObjectsFilter } from './objectsFilter';
 
 /**
- * Полоса отбора вкладки «Техника»: состояние, показания, техника классификатора и площадка.
+ * The «Техника» tab filters: state, readings, classifier position and site. One description draws
+ * the strip above the table and the phone sheet (ADR 0030, FSD plan §3.3): two halves of one filter
+ * assembled apart drift one day — an option fixed in one and forgotten in the other. The plate
+ * search is not here: on the desktop it stays in its column header (19.10 decision), on the phone
+ * it is the panel's search line.
  *
- * Одним хуком, а не тремя порознь, потому что каждый фильтр отвечает дважды — полем на десктопе и
- * описанием для шита на телефоне (ADR 0030). Собранные в разных местах, две половины одного
- * фильтра однажды разойдутся: список вариантов поправят в одной и забудут в другой.
- *
- * Отдельным файлом, а не строками в `GarageVehiclesTab.tsx`: у вкладки бюджет длины
- * (`quality-budget.json`), и полоса с описаниями в него не помещалась.
+ * A file of its own rather than lines in `GarageVehiclesTab.tsx`: the tab has a length budget
+ * (`quality-budget.json`) the filters did not fit in.
  */
 
 const STATE_OPTIONS = GARAGE_VEHICLE_STATES.map((state) => ({
@@ -63,30 +63,7 @@ export function useVehicleFilters({
   });
   const objectsFilter = useObjectsFilter({ objects: params.objects, onChange: applyFilter });
 
-  const filters = (
-    <Space size={[12, 8]} wrap>
-      <Select<GarageVehicleState>
-        allowClear
-        placeholder="Любое состояние"
-        style={{ width: 190 }}
-        options={STATE_OPTIONS}
-        value={params.state}
-        onChange={(v) => applyFilter({ state: v })}
-      />
-      <Select<'pending'>
-        allowClear
-        placeholder="Показания: любые"
-        style={{ width: 200 }}
-        options={READINGS_OPTIONS}
-        value={params.readings}
-        onChange={(v) => applyFilter({ readings: v })}
-      />
-      {classificationFilter.controls}
-      {objectsFilter.controls}
-    </Space>
-  );
-
-  const mobileFilters: FilterDefinition[] = [
+  const descriptors: FilterDefinition[] = [
     {
       kind: 'select',
       key: 'state',
@@ -94,6 +71,8 @@ export function useVehicleFilters({
       value: params.state,
       options: [...STATE_OPTIONS],
       placeholder: 'Любое состояние',
+      width: 190,
+      searchable: false,
       onChange: (v) => applyFilter({ state: v as GarageVehicleState | undefined }),
     },
     {
@@ -103,11 +82,14 @@ export function useVehicleFilters({
       value: params.readings,
       options: READINGS_OPTIONS,
       placeholder: 'Любые',
+      desktopPlaceholder: 'Показания: любые',
+      width: 200,
+      searchable: false,
       onChange: (v) => applyFilter({ readings: v as 'pending' | undefined }),
     },
     classificationFilter.mobileFilter,
-    objectsFilter.mobileFilter,
+    objectsFilter,
   ];
 
-  return { filters, mobileFilters };
+  return { filters: <FilterBar filters={descriptors} />, mobileFilters: descriptors };
 }

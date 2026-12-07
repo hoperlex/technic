@@ -1,5 +1,4 @@
-import { useState, type ReactNode } from 'react';
-import { Select } from 'antd';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { GARAGE_OBJECT_FILTER_MAX } from '@technic/contracts';
 import { objectOptionsQuery } from '@entities/object';
@@ -34,7 +33,7 @@ export function useObjectsFilter({
   objects: string | undefined;
   /** Правка отбора: страницу на первую возвращает вкладка, у неё же живут остальные параметры. */
   onChange: (patch: { objects?: string }) => void;
-}): { controls: ReactNode; mobileFilter: FilterDefinition } {
+}): FilterDefinition {
   /*
    * Закрытые площадки в списке нужны, и это не послабление: день среза выбирается любой, в том
    * числе прошлогодний, а закрытая площадка при умолчании `activeOnly: true` не пришла бы вовсе —
@@ -53,30 +52,8 @@ export function useObjectsFilter({
   const value = objects ? objects.split(',') : [];
   const pick = (ids: string[]) => onChange({ objects: serializeObjectFilter(ids) });
 
-  const controls = (
-    <Select
-      mode="multiple"
-      allowClear
-      showSearch
-      optionFilterProp="label"
-      placeholder="Все объекты"
-      // Шире соседей по полосе: площадка называет себя кодом и именем, и выбранное показывается
-      // тегами. Дальше их прячет `responsive` — по месту, которое на экране реально есть.
-      style={{ width: 300 }}
-      maxTagCount="responsive"
-      // Потолок держится полем, а не только схемой: упереться в предел выбора понятнее, чем
-      // получить 400 на уже собранный набор.
-      maxCount={GARAGE_OBJECT_FILTER_MAX}
-      options={own}
-      loading={isLoading}
-      onOpenChange={(open) => open && setOpened(true)}
-      value={value}
-      onChange={pick}
-    />
-  );
-
-  /** Тот же фильтр описанием — для шита на телефоне (ADR 0030). */
-  const mobileFilter: FilterDefinition = {
+  /** One description for the desktop strip (`FilterBar`) and the phone sheet (ADR 0030). */
+  return {
     kind: 'multiSelect',
     key: 'objects',
     label: 'Объект',
@@ -84,18 +61,18 @@ export function useObjectsFilter({
     options: own,
     placeholder: 'Все объекты',
     // Wider than its strip neighbours: a site names itself by code and name, and the chosen ones
-    // show as tags.
+    // show as tags; the strip folds the rest by the room it really has.
     width: 300,
     loading: isLoading,
     onOpen: () => setOpened(true),
-    // Фиксированные четыре, а не `responsive`: в шите поле во всю ширину, и теги растут вниз —
-    // десяток выбранных площадок вытеснил бы с экрана остальные фильтры и саму кнопку «Применить».
+    // A fixed four in the sheet, not `responsive`: the field takes the sheet's width and tags grow
+    // downwards — a dozen chosen sites would push the other filters and «Применить» off the screen.
     maxTagCount: 4,
+    // The ceiling is held by the field, not only by the schema: hitting the limit while choosing
+    // reads better than a 400 on an assembled set.
     maxCount: GARAGE_OBJECT_FILTER_MAX,
     onChange: pick,
   };
-
-  return { controls, mobileFilter };
 }
 
 /**
