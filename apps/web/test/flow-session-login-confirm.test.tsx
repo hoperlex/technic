@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen } from '@testing-library/react';
-import { __resetMaintenanceModeForTests, isMaintenanceModeActive } from '@shared/api';
+import {
+  __resetMaintenanceModeForTests,
+  clear as clearSession,
+  currentUserId,
+  isMaintenanceModeActive,
+  startSession,
+} from '@shared/api';
 import { authApi, useAuth } from '@entities/session';
 import { apiError, json, mockHttp } from './http';
 import { renderWithSession } from './render';
 import { authUser, loginResponse } from './factories/auth';
 import { noSession, stubPageReload, unauthorized } from './session-routes';
+import { waitFor } from '@testing-library/react';
 
 /**
  * Confirming a sign-in by `/auth/me` (ADR 0261, decision 9). The sign-in has succeeded: the server
@@ -113,6 +120,58 @@ describe('a sign-in whose confirmation cannot be read', () => {
 
     expect((await login()).user.lastName).toBe('Из входа');
     expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('another account in the browser than the sign-in returned: reload, no adoption, nothing announced', async () => {
+    const reload = stubPageReload();
+    const heard: unknown[] = [];
+    const tab = new BroadcastChannel('technic-session');
+    tab.addEventListener('message', (event) => heard.push(event.data));
+    mockHttp({
+      'POST /auth/login': () => json(loginResponse(USER)),
+      // Another tab of the browser signed in as somebody else a moment after this sign-in.
+      'GET /auth/me': () => json(authUser({ id: 'user-b', email: 'b@example.test' })),
+    });
+
+    await expect(login()).rejects.toMatchObject({ code: 'session_changed' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // Taking the account of /auth/me in silence would show it under the one the person typed.
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(heard).toEqual([]);
+    expect(currentUserId()).toBeNull();
+    tab.close();
+  });
+
+  it('the session changed while it was asked: the sign-in is void, and the other session is left alone', async () => {
+    const heard: unknown[] = [];
+    const tab = new BroadcastChannel('technic-session');
+    tab.addEventListener('message', (event) => heard.push(event.data));
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const http = mockHttp({
+      'POST /auth/login': () => json(loginResponse(USER)),
+      'GET /auth/me': async () => {
+        await held;
+        return json(ME);
+      },
+    });
+
+    const pending = login().catch((error: unknown) => error);
+    await waitFor(() => expect(http.countOf('GET /auth/me')).toBe(1));
+    // Another sign-in in this tab took the session over while the first was being confirmed.
+    clearSession();
+    startSession('user-b');
+    release();
+
+    expect(await pending).toMatchObject({ code: 'session_changed' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(heard).toEqual([]);
+    // The newer session is not ours to end.
+    expect(currentUserId()).toBe('user-b');
+    tab.close();
   });
 
   it('only a 401 is the rollback: one reload, and the sign-in fails', async () => {

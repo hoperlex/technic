@@ -1,7 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
 import { EXPECTED_USER_HEADER } from '@technic/contracts';
-import { apiFetch, checkSession, clear as clearSession, startSession } from '@shared/api';
+import {
+  apiFetch,
+  checkSession,
+  clear as clearSession,
+  reloadForAccountSwitch,
+  startSession,
+} from '@shared/api';
 import { authApi } from '@entities/session';
 import { apiError, json, mockHttp } from './http';
 import { authUser, loginResponse } from './factories/auth';
@@ -226,5 +232,57 @@ describe('403 account_mismatch', () => {
 
     expect(seen.published).toEqual([]);
     expect(seen.expired).toBe(0);
+  });
+});
+
+describe('a reload that would loop', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('a second account switch within ten seconds shows the error instead of reloading', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const reload = stubPageReload();
+    const http = mockHttp({ 'POST /orders': mismatch });
+    signInTab(USER_A);
+    const order = () => apiFetch('/orders', { method: 'POST', body: {} });
+
+    await expect(order()).rejects.toMatchObject({ code: 'account_mismatch' });
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    // The reload came back to the same refusal: more of the same would loop. The person gets the
+    // refusal the transport throws, which is the error they can read.
+    vi.setSystemTime(Date.now() + 9_000);
+    await expect(order()).rejects.toMatchObject({ status: 403, code: 'account_mismatch' });
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    // A later mismatch is a new account switch.
+    vi.setSystemTime(Date.now() + 2_000);
+    await expect(order()).rejects.toMatchObject({ code: 'account_mismatch' });
+    expect(reload).toHaveBeenCalledTimes(2);
+    expect(http.countOf('POST /orders')).toBe(3);
+  });
+
+  it('every way of finding another account shares one guard', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const reload = stubPageReload();
+
+    expect(reloadForAccountSwitch()).toBe(true);
+    expect(reloadForAccountSwitch()).toBe(false);
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(Date.now() + 10_000);
+    expect(reloadForAccountSwitch()).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
+  it('with no storage there is no guard, and so no reload', () => {
+    const reload = stubPageReload();
+    const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('storage disabled');
+    });
+
+    expect(reloadForAccountSwitch()).toBe(false);
+
+    expect(reload).not.toHaveBeenCalled();
+    read.mockRestore();
   });
 });

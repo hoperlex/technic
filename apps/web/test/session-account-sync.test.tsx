@@ -66,6 +66,50 @@ describe('announcements from the other tabs', () => {
     channel.close();
   });
 
+  it('a tab out of sight is reloaded when it comes back, not while nobody looks at it', async () => {
+    const reload = stubPageReload();
+    await openSignedIn(USER_A);
+    const { channel } = otherTab();
+    let visibility = 'hidden';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibility,
+    });
+
+    channel.postMessage({ userId: USER_B.id });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // An unsaved draft in a hidden tab is not thrown away; the server refuses its requests meanwhile.
+    expect(reload).not.toHaveBeenCalled();
+
+    visibility = 'visible';
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    // Once: the mark is spent.
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(reload).toHaveBeenCalledTimes(1);
+    channel.close();
+  });
+
+  it('a hidden tab that hears its own account again has nothing to reload for', async () => {
+    const reload = stubPageReload();
+    await openSignedIn(USER_A);
+    const { channel } = otherTab();
+    let visibility = 'hidden';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibility,
+    });
+
+    channel.postMessage({ userId: USER_A.id });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    visibility = 'visible';
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    expect(reload).not.toHaveBeenCalled();
+    channel.close();
+  });
+
   it('a sign-out elsewhere ends the session here, as a sign-out here would', async () => {
     const reload = stubPageReload();
     await openSignedIn(USER_A);
