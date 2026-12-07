@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { and, eq, isNull } from 'drizzle-orm';
 import {
+  AUTH_CHANGED_HEADER,
   type CaptchaConfig,
   changePasswordSchema,
   EMAIL_VERIFICATION_ENABLED,
@@ -22,19 +23,23 @@ import { AppError, err } from '../lib/errors';
 import { writeAudit } from '../lib/audit';
 import {
   assertCookieOrigin,
+  clearPortalSessionCookies,
   clearRefreshCookie,
+  readPortalSessionCookie,
   readRefreshCookie,
+  setPortalSessionCookies,
   setRefreshCookie,
 } from '../lib/cookies';
 import { hashPassword, verifyPassword } from '../auth/password';
 import { verifyCaptcha } from '../auth/captcha';
 import { signAccessToken } from '../auth/tokens';
 import {
-  createRefreshSession,
+  issueSignInSessions,
   revokeAllForUser,
-  revokeRefreshByToken,
+  revokeSessionsOnLogout,
   rotateRefreshSession,
 } from '../auth/sessions';
+import { markReportedAuthVersion } from '../auth/portal-sessions';
 import { loadPrincipal } from '../auth/principal';
 import { requirePrincipal } from '../auth/plugin';
 import { makeAuthUser } from '../auth/session-user';
@@ -479,8 +484,9 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
         );
       }
 
-      // Сессии отзываются после фиксации: refresh-сессии живут своей транзакцией, и откат
-      // основной не должен оставлять учётку без них.
+      // Sessions are revoked after the commit: they live in their own transaction, and a rollback of
+      // the main one must not leave the account without them. The revoke covers both tables — the
+      // refresh sessions and the portal (cookie) sessions.
       await revokeAllForUser(changed.id);
       await writeAudit({
         actorUserId: changed.id,
@@ -507,9 +513,9 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
 
   r.post('/login', { schema: { body: loginSchema }, config: authRateLimit }, async (req, reply) => {
     const { email, password } = req.body;
-    // Ищется действующая учётка: с частичным индексом (ADR 0063) одинаковых адресов в таблице
-    // бывает несколько — живой и сколько угодно архивных, — и без фильтра вход мог бы выхватить
-    // архивную строку и отказать живому человеку.
+    // Only a live account is looked up: with the partial index (ADR 0063) a table may hold several
+    // rows of one address — the live one and any number of archived ones — and without the filter
+    // sign-in could pick an archived row and refuse a living person.
     const [row] = await userWithCounterpartyType().where(
       and(eq(users.email, email), isNull(users.deletedAt)),
     );
@@ -523,14 +529,14 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
           departmentObjectIds: row.departmentObjectIds,
           approvalDepartmentIds: row.approvalDepartmentIds,
           approvalDepartmentObjectIds: row.approvalDepartmentObjectIds,
-          // Пометки рядом с ролью — производная от кодов наборов, как и у принципала: собранный
-          // администратором набор в это поле не попадает (`systemAddonsOf`).
+          // The marks next to the role are derived from the grant codes, as in the principal: a set
+          // assembled by an administrator does not get into this field (`systemAddonsOf`).
           addons: systemAddonsOf(row.grantCodes),
-          // Сами коды — как есть, вместе с собранными администратором: по ним портал опознаёт
-          // профиль модуля, а не считает права.
+          // The codes themselves as they are, assembled sets included: the portal recognizes a
+          // module profile by them, it does not compute rights from them.
           grantCodes: row.grantCodes,
-          // Граница «база → код» — здесь же, где у принципала: право-сироту дальше не пускает
-          // `isPermission`, и в субъект уходит уже отфильтрованный список.
+          // The "database -> code" boundary is here as in the principal: `isPermission` stops an
+          // orphan permission, so the subject gets an already filtered list.
           grantPermissions: row.grantPermissions.filter(isPermission),
         }
       : undefined;
@@ -540,9 +546,10 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     if (!u.isActive) {
       throw err.inactive('Аккаунт не активирован — обратитесь к администратору');
     }
-    // Уволенный водитель не входит (ADR 0102, Р2): карточку закрыли, а учётку не трогали. Отказ
-    // стоит здесь, а не только в `loadPrincipal`: иначе вход отвечал бы успехом и токеном, после
-    // которого любой запрос кабинета получает 401, — а человек читал бы это как поломку портала.
+    // A dismissed driver does not sign in (ADR 0102, R2): the card was closed, the account was not
+    // touched. The refusal stands here and not only in `loadPrincipal`: otherwise sign-in would
+    // answer with success and a token after which every cabinet request gets 401, and the person
+    // would read it as a broken portal.
     if (isPersonScopedRole(u.role) && (!u.personId || u.personDeletedAt)) {
       throw err.inactive(
         'Учётная запись водителя закрыта вместе с карточкой работника — обратитесь к администратору',
@@ -550,8 +557,12 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const accessToken = await signAccessToken({ sub: u.id, role: u.role, av: u.authVersion });
-    const refresh = await createRefreshSession(u.id, ctx(req));
+    // The access token and the refresh cookie are for old tabs, which run the Bearer client until
+    // the client floor of stage 1b; the session cookies are for the cookie client (ADR 0261). Both
+    // sessions are issued in one transaction, and the portal one records the refresh family.
+    const { refresh, portal } = await issueSignInSessions(u.id, ctx(req));
     setRefreshCookie(reply, refresh.token, refresh.expiresAt);
+    setPortalSessionCookies(reply, portal);
     await writeAudit({
       actorUserId: u.id,
       action: 'auth.login',
@@ -601,16 +612,44 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
+  /**
+   * Logout passes on the `Origin` check alone: an old tab sends no CSRF header, and a forced logout
+   * is the mildest thing a forged request could do. It ends the refresh family of the refresh
+   * cookie, the portal sessions born with that family and the portal session of the session cookie,
+   * and clears all three cookies whatever it found.
+   */
   r.post('/logout', async (req, reply) => {
     assertCookieOrigin(req);
-    const raw = readRefreshCookie(req);
-    if (raw) await revokeRefreshByToken(raw);
+    await revokeSessionsOnLogout({
+      refresh: readRefreshCookie(req),
+      portal: readPortalSessionCookie(req),
+    });
     clearRefreshCookie(reply);
+    clearPortalSessionCookies(reply);
     return { ok: true };
   });
 
-  r.get('/me', { preHandler: [app.authenticate] }, async (req) => {
-    return makeAuthUser(requirePrincipal(req), await enabledFeatures(db));
+  /**
+   * Besides the user, a cookie-authenticated `/me` answers two session questions (ADR 0261,
+   * decisions 2 and 7): it stores the rights version it reports, which is what stops
+   * `X-Auth-Changed`, and it sets both cookies again — a tab recovers a lost CSRF cookie this way.
+   * It is a GET that writes, covered by the `Sec-Fetch-Site` refusal like the other writing GETs.
+   */
+  r.get('/me', { preHandler: [app.authenticate] }, async (req, reply) => {
+    const principal = requirePrincipal(req);
+    const session = req.portalSession;
+    const rawToken = readPortalSessionCookie(req);
+    if (session && rawToken) {
+      await markReportedAuthVersion(session.id, principal.authVersion);
+      // This response IS the report; the header would only send the tab here again.
+      reply.removeHeader(AUTH_CHANGED_HEADER);
+      setPortalSessionCookies(reply, {
+        id: session.id,
+        token: rawToken,
+        idleExpiresAt: session.idleExpiresAt,
+      });
+    }
+    return makeAuthUser(principal, await enabledFeatures(db));
   });
 
   r.post(
@@ -652,21 +691,27 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
           updatedAt: new Date(),
         })
         .where(eq(users.id, u.id));
+      // Both tables: the person's other tabs and devices end here, the current session included.
       await revokeAllForUser(u.id);
 
-      // выдаём свежие токены, чтобы пользователь остался в системе
+      // Fresh sessions keep the person signed in: the access token and the refresh cookie for tabs
+      // that still run the Bearer client, a new portal session and its cookies for the cookie
+      // client. The revoke above also ended the session this very request came with, and the new
+      // cookies replace it in the browser.
       const accessToken = await signAccessToken({ sub: u.id, role: u.role, av: newAuthVersion });
-      const refresh = await createRefreshSession(u.id, ctx(req));
+      const { refresh, portal } = await issueSignInSessions(u.id, ctx(req));
       setRefreshCookie(reply, refresh.token, refresh.expiresAt);
+      setPortalSessionCookies(reply, portal);
       await writeAudit({
         actorUserId: u.id,
         action: 'auth.password_change',
         entityType: 'user',
         entityId: u.id,
       });
-      // Уведомление о смене — не подтверждение операции, а сигнал владельцу ящика: пароль сменил
-      // тот, кто знал текущий, и если это не хозяин учётки, узнать об этом он может только так.
-      // Почта выключена — операция всё равно состоялась: смена пароля от письма не зависит.
+      // The notice of the change is not a confirmation of the operation but a signal to the mailbox
+      // owner: the password was changed by someone who knew the current one, and if that is not the
+      // account's owner, this is the only way he can learn of it. With mail off the operation has
+      // happened all the same: a password change does not depend on the letter.
       if (config.mail.enabled) {
         await queueMail({
           kind: 'password_changed',

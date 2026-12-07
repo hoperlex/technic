@@ -303,14 +303,6 @@ export async function revokeSessionsOnLogout(tokens: {
   }
 }
 
-export async function revokeRefreshByToken(rawToken: string): Promise<void> {
-  const tokenHash = sha256hex(rawToken);
-  await db
-    .update(refreshSessions)
-    .set({ revokedAt: new Date() })
-    .where(and(eq(refreshSessions.tokenHash, tokenHash), isNull(refreshSessions.revokedAt)));
-}
-
 /** Both session tables of the accounts, in the lock order; the caller owns the transaction. */
 async function revokeSessionsOfUsersTx(tx: Tx, userIds: string[]): Promise<void> {
   if (userIds.length === 0) return;

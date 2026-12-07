@@ -1,8 +1,21 @@
 import fp from 'fastify-plugin';
-import type { FastifyRequest } from 'fastify';
-import { can, type Permission } from '@technic/contracts';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { AUTH_CHANGED_HEADER, can, type Permission } from '@technic/contracts';
 import { config } from '../config';
+import {
+  assertCookieOrigin,
+  assertCsrfToken,
+  assertSameSiteFetch,
+  isUnsafeMethod,
+  readPortalSessionCookie,
+  setPortalSessionCookies,
+} from '../lib/cookies';
 import { err } from '../lib/errors';
+import {
+  findPortalSessionByToken,
+  portalSessionRefusal,
+  touchPortalSession,
+} from './portal-sessions';
 import { loadPrincipal, type Principal } from './principal';
 import { verifyAccessToken } from './tokens';
 
@@ -27,9 +40,21 @@ import { verifyAccessToken } from './tokens';
  */
 export type AuthzGuard = ((req: FastifyRequest) => Promise<void>) & { authz: string };
 
+/**
+ * The portal session a request was authenticated by (ADR 0261); `null` for a Bearer request. The
+ * routes that must act on the session (`/auth/me`, change-password) read it here instead of looking
+ * the cookie up a second time.
+ */
+export interface RequestPortalSession {
+  id: string;
+  /** The deadline the browser's cookies must carry: moved forward when this request wrote the slide. */
+  idleExpiresAt: Date;
+}
+
 declare module 'fastify' {
   interface FastifyRequest {
     principal: Principal | null;
+    portalSession: RequestPortalSession | null;
   }
   interface FastifyInstance {
     authenticate: (req: FastifyRequest, reply: FastifyReply) => Promise<void>;
@@ -66,11 +91,120 @@ export function requirePrincipal(req: FastifyRequest): Principal {
   return req.principal;
 }
 
+/**
+ * Authenticates by the access token: the path of old tabs, untouched by the cookie session. A
+ * session cookie that comes with it is ignored and CSRF does not apply — a Bearer header is not
+ * ambient, a page of another site cannot make the browser send it (ADR 0261, decision 5.1).
+ */
+async function authenticateBearer(req: FastifyRequest, header: string): Promise<void> {
+  const token = header.slice('Bearer '.length).trim();
+  let payload;
+  try {
+    payload = await verifyAccessToken(token);
+  } catch {
+    throw err.unauthorized('Недействительный токен');
+  }
+  /*
+   * Token epoch (`docs/maintenance-mode-plan.md`, R3 and §4.2). The check does the same work as `av`
+   * below — it revokes what was issued — but it acts ALWAYS, not only in a maintenance window:
+   * zeroing access is useful on its own, and tying it to the portal state in code is not needed.
+   *
+   * It stands before the principal is read because it needs nothing but the token: when the window
+   * is lifted, every tab of the portal arrives at once with dead tokens, and paying a database query
+   * for each to get an answer that is already known is not worth it.
+   *
+   * **The boundary is "less than or equal", and that is not decoration.** `iat` is measured in whole
+   * seconds: with a strict `<` a token issued in the same second the epoch was raised would stay
+   * alive — and that is exactly the second in which the operator closes the portal. The other side
+   * of the same coin lies on the team's side: a new `api` must not start in the epoch's second, or
+   * its very first token is rejected here and the tab goes round "401 → refresh → 401".
+   *
+   * **A token that cannot be dated is rejected with the old ones**: letting it through would leave
+   * alive exactly the tokens the epoch was raised for. This is asked only when an epoch is set: at
+   * the default `0` there is no epoch at all, there is nothing to compare with, and a new reason
+   * for 401 where nobody declared a reset must not appear — the default has to leave the guard's
+   * behaviour unchanged to the last branch.
+   */
+  if (config.auth.epochSince > 0) {
+    if (typeof payload.iat !== 'number' || payload.iat <= config.auth.epochSince) {
+      throw err.unauthorized('Доступ обновлён — войдите заново');
+    }
+  }
+  const principal = await loadPrincipal(payload.sub);
+  if (!principal) throw err.unauthorized('Сессия недействительна');
+  if (principal.authVersion !== payload.av) {
+    throw err.unauthorized('Токен устарел — войдите заново');
+  }
+  req.principal = principal;
+}
+
+/**
+ * Authenticates by the session cookie (ADR 0261, decision 5.2), in this order:
+ *
+ *  1. the checks that need no row — `Sec-Fetch-Site` for every method, the exact `Origin` for unsafe
+ *     ones — so a request from another site never reaches the database;
+ *  2. cookie → row → revocation and both deadlines;
+ *  3. for an unsafe method, `X-CSRF-Token`. It needs the session id, so it runs right after the
+ *     lookup and before anything is written, which is what makes a refusal safe to retry;
+ *  4. the principal, loaded exactly as the Bearer path loads it;
+ *  5. the slide of the idle deadline (throttled, and the cookies are set again when it was written);
+ *  6. `X-Auth-Changed` when the rights are newer than the tab's last report.
+ *
+ * A refused request writes nothing: every refusal is thrown before step 5.
+ *
+ * **The epoch does not apply.** `AUTH_EPOCH_SINCE` kills access tokens; this path has none, and the
+ * refresh token survives a maintenance window by design (ADR 0157, decision 5).
+ *
+ * **No cookie is cleared on a 401.** The 401 may come from a race, not from a dead session: another
+ * tab replaced the cookie (change-password, an exchange) and this request left with the old one.
+ * Clearing here would delete the new cookie that tab just received. The web re-checks `/auth/me`
+ * before it believes a 401 (ADR 0261, decision 9).
+ */
+async function authenticateSession(req: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const rawToken = readPortalSessionCookie(req);
+  if (!rawToken) throw err.unauthorized();
+
+  assertSameSiteFetch(req);
+  const unsafe = isUnsafeMethod(req.method);
+  if (unsafe) assertCookieOrigin(req);
+
+  const row = await findPortalSessionByToken(rawToken);
+  if (!row) throw err.unauthorized('Недействительная сессия');
+  const now = new Date();
+  const refusal = portalSessionRefusal(row, now);
+  if (refusal) {
+    // The reason is for the log only: the answer must not tell a stranger which half of a guess was right.
+    req.log.info({ sessionId: row.id, reason: refusal }, 'Сессия портала не принята');
+    throw err.unauthorized('Сессия недействительна');
+  }
+
+  if (unsafe) assertCsrfToken(req, row.id);
+
+  const principal = await loadPrincipal(row.userId);
+  if (!principal) throw err.unauthorized('Сессия недействительна');
+
+  let idleExpiresAt = row.idleExpiresAt;
+  const slid = await touchPortalSession(row.id, now);
+  if (slid) {
+    idleExpiresAt = slid;
+    // The browser's copies expire at the old deadline: move them with the row.
+    setPortalSessionCookies(reply, { id: row.id, token: rawToken, idleExpiresAt });
+  }
+
+  // The tab learns of a rights change without waiting for a 401. The request is never refused for
+  // it: with a session read on every request the rights used here are already the fresh ones.
+  if (principal.authVersion > row.reportedAuthVersion) reply.header(AUTH_CHANGED_HEADER, '1');
+
+  req.portalSession = { id: row.id, idleExpiresAt };
+  req.principal = principal;
+}
+
 export default fp(
   async (app) => {
     app.decorateRequest('principal', null);
+    app.decorateRequest('portalSession', null);
 
-    app.decorate('authenticate', async (req: FastifyRequest) => {
+    app.decorate('authenticate', async (req: FastifyRequest, reply: FastifyReply) => {
       /*
        * Idempotent: a principal already loaded for this request is the answer. A module guard that
        * must see the principal before validation authenticates in `preValidation` (the
@@ -80,47 +214,13 @@ export default fp(
        */
       if (req.principal) return;
       const header = req.headers.authorization;
-      if (!header || !header.startsWith('Bearer ')) throw err.unauthorized();
-      const token = header.slice('Bearer '.length).trim();
-      let payload;
-      try {
-        payload = await verifyAccessToken(token);
-      } catch {
-        throw err.unauthorized('Недействительный токен');
+      // A Bearer header decides the path alone: a request that carries one never falls back to the
+      // cookie, so the cookie session cannot be used to dodge the epoch or the `av` check.
+      if (header?.startsWith('Bearer ')) {
+        await authenticateBearer(req, header);
+        return;
       }
-      /*
-       * Эпоха токенов (план `docs/maintenance-mode-plan.md`, Р3 и §4.2). Сверка делает ту же
-       * работу, что и `av` ниже, — отзывает выданное, — но действует ВСЕГДА, а не только в окне
-       * технических работ: обнуление доступа полезно само по себе, и связывать его с состоянием
-       * портала в коде незачем.
-       *
-       * Стоит она до чтения принципала, потому что ничего, кроме токена, ей не нужно: после снятия
-       * окна сюда одновременно приходят все вкладки портала с мёртвыми токенами, и платить за
-       * каждую запросом в базу ради ответа, который уже известен, не за что.
-       *
-       * **Граница — «меньше либо равно», и это не оформление.** `iat` измеряется целыми секундами:
-       * при строгом `<` токен, выданный в ту же секунду, в которую поднята эпоха, остался бы живым
-       * — а это ровно секунда, в которую оператор закрывает портал. Обратная сторона той же монеты
-       * лежит на стороне команды: новый `api` не поднимается в секунду эпохи, иначе его первый же
-       * токен отвергается здесь, и вкладка уходит в круг «401 → refresh → 401».
-       *
-       * **Токен, который нельзя датировать, отбивается вместе со старыми**: пропустить его значило
-       * бы оставить в живых ровно те токены, ради которых эпоху и поднимали. Спрашивается это
-       * только при поднятой эпохе: при умолчании `0` эпохи нет вовсе, сравнивать не с чем, и
-       * заводить новый повод для 401 там, где обнуления никто не объявлял, нельзя — умолчание
-       * обязано оставить поведение стража прежним до последней ветки.
-       */
-      if (config.auth.epochSince > 0) {
-        if (typeof payload.iat !== 'number' || payload.iat <= config.auth.epochSince) {
-          throw err.unauthorized('Доступ обновлён — войдите заново');
-        }
-      }
-      const principal = await loadPrincipal(payload.sub);
-      if (!principal) throw err.unauthorized('Сессия недействительна');
-      if (principal.authVersion !== payload.av) {
-        throw err.unauthorized('Токен устарел — войдите заново');
-      }
-      req.principal = principal;
+      await authenticateSession(req, reply);
     });
 
     app.decorate('requirePermission', (permission: Permission, message?: string): AuthzGuard => {
