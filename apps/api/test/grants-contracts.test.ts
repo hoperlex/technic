@@ -3,6 +3,7 @@ import {
   ACCESS_PROFILES,
   accessProfileLabel,
   ADDON_MODULE_WIDE_SCOPE,
+  appliedSetPermissions,
   ADMIN_GRANT_CODES,
   ADMIN_GRANTS,
   ADMIN_PAGE_PERMISSIONS,
@@ -32,6 +33,7 @@ import {
   PERMISSION_CATALOG,
   PERMISSION_MODULES,
   PERMISSION_REQUIRES,
+  permissionModuleLabels,
   permissionSource,
   permissionSources,
   permissionsFor,
@@ -48,6 +50,8 @@ import {
   ROLE_SCOPE_AXES,
   roleScopeAxis,
   ROLES,
+  setPermissionApplies,
+  setPermissionsDroppedFor,
   SYSTEM_GRANT_CODES,
   updateUserSchema,
   validateGrantAssignment,
@@ -2831,5 +2835,73 @@ describe('каталог наборов отбирается ролью', () => 
     // Наборов она не принимает вовсе (барьер 2), но ответ «список пуст» здесь честнее отказа 400 —
     // отказывать нужно на выдаче, где решение и принимается.
     expect(grantListQuerySchema.safeParse({ role: 'driver' }).success).toBe(true);
+  });
+});
+
+/**
+ * The runtime side of the matrix (owner decision O16, 07.12.2026): for the executor role a set
+ * permission whose counterparty cell is `forbidden` does not apply, in every module.
+ *
+ * The module list and the counts are asserted because three texts quote them — the ADR, the
+ * runbook step «Старый набор исполнителя» and the access model: an operator following that step
+ * relies on which modules keep acting for an executor. A new module or a flipped cell has to come
+ * through this case, not around it.
+ */
+describe('отсечка набора у исполнителя: что именно отбрасывается (O16)', () => {
+  const dropped = setPermissionsDroppedFor('operator');
+  const modulesOf = (list: readonly Permission[]): PermissionModule[] =>
+    PERMISSION_MODULES.filter((module) =>
+      list.some((permission) => PERMISSION_CATALOG[permission].module === module),
+    );
+
+  it('четырнадцать модулей, 52 права, 45 из них выдаются наборами', () => {
+    expect(modulesOf(dropped).map((module) => permissionModuleLabels[module])).toEqual([
+      'Справочники',
+      'Водители',
+      'Путевые листы',
+      'Механизация',
+      'Орг.техника: справочник',
+      'Гараж',
+      'Кабинет водителя',
+      'Показания техники',
+      'Техобслуживание',
+      'Архив и откаты',
+      'Файлы',
+      'Руководства',
+      'Аналитика',
+      'Администрирование',
+    ]);
+    expect(dropped).toHaveLength(52);
+    expect(dropped.filter(isGrantable)).toHaveLength(45);
+  });
+
+  it('четыре модуля заявок права набора исполнителю сохраняют', () => {
+    const kept = PERMISSION_MODULES.filter((module) => !modulesOf(dropped).includes(module));
+    expect(kept.map((module) => permissionModuleLabels[module])).toEqual([
+      'Вывоз мусора',
+      'Заказ ТС',
+      'Недельная заявка',
+      'Орг.техника: заявки',
+    ]);
+    for (const module of kept) {
+      expect(GRANT_SCOPE_MATRIX[module].counterparty, module).toBe('scoped');
+    }
+  });
+
+  it('сотрудники не теряют ничего: отсечка касается только ролей контрагента', () => {
+    for (const role of ROLES.filter((r) => !COUNTERPARTY_SCOPED_ROLES.some((s) => s === r))) {
+      expect(setPermissionsDroppedFor(role), role).toEqual([]);
+      expect(
+        PERMISSIONS.every((p) => setPermissionApplies(role, p)),
+        role,
+      ).toBe(true);
+    }
+  });
+
+  it('список для роли и без роли: отсекается по матрице, без роли проходит как есть', () => {
+    const mixed: Permission[] = ['directories.read', 'wasteRequests.update'];
+    expect(appliedSetPermissions('operator', mixed)).toEqual(['wasteRequests.update']);
+    expect(appliedSetPermissions('department', mixed)).toEqual(mixed);
+    expect(appliedSetPermissions(null, mixed)).toEqual(mixed);
   });
 });
