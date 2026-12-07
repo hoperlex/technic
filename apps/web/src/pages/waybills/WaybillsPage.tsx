@@ -22,7 +22,7 @@ import { useOwnVehicleOptions } from '@entities/vehicle';
 import { DataTable, listScopeKey, PageTableLayout, sortOptionsFrom } from '@shared/ui';
 import { listQueryOptions } from '@shared/api';
 import { useRouteModal } from '@features/route-modal';
-import { waybillFiltersBar, waybillMobileFilters, type WaybillDateRange } from './filters';
+import { waybillFilters, waybillFiltersBar, type WaybillDateRange } from './filters';
 // Подсказки метки «коррекция» и печати сокращённого листа — соседним файлом (Р12, Р13).
 import { useWaybillJournalColumns } from './columns';
 import { WaybillViewModal } from './WaybillViewModal';
@@ -120,14 +120,6 @@ export function WaybillsPage() {
     if (!numberParam) return;
     setParams((p) => ({ ...p, search: numberParam, page: 1 }));
   }, [numberParam, setParams]);
-
-  /**
-   * Текст в поле поиска — своим состоянием: искомое приходит и снаружи (ссылка `?number=…`), и
-   * поле обязано показывать, чем список сужен. Без этого журнал, открытый по ссылке, выглядел бы
-   * отобранным неизвестно по чему.
-   */
-  const [searchText, setSearchText] = useState('');
-  useEffect(() => setSearchText(params.search ?? ''), [params.search]);
 
   /**
    * Выбранные для печати пачкой листы (ADR 0041 в редакции массовой печати).
@@ -259,8 +251,6 @@ export function WaybillsPage() {
   const filterOptions = {
     values: params,
     onChange: applyFilter,
-    searchText,
-    onSearchTextChange: setSearchText,
     range,
     onRangeChange: (next: WaybillDateRange) => {
       setRange(next);
@@ -290,9 +280,10 @@ export function WaybillsPage() {
         search: {
           value: params.search,
           placeholder: 'Номер листа',
+          applyOn: 'enter',
           onChange: (v) => applyFilter({ search: v }),
         },
-        filters: waybillMobileFilters(filterOptions),
+        filters: waybillFilters(filterOptions),
         sort: {
           options: sortOptionsFrom(columns, { number: 'Номер', issuedForDate: 'На дату' }),
           sortBy: params.sortBy,

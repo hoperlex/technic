@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { DatePicker, Input, Select, Space } from 'antd';
 import dayjs from 'dayjs';
 import {
   WAYBILL_FORM_CODES,
@@ -7,14 +6,15 @@ import {
   waybillFormLabels,
   waybillStatusLabels,
 } from '@technic/contracts';
-import type { FilterDefinition, FilterOption } from '@shared/ui';
+import { FilterBar } from '@features/filter-bar';
+import { DeferredSearchInput, type FilterDefinition, type FilterOption } from '@shared/ui';
 
 /**
- * Waybill journal filters: a field bar for desktop and the same values as descriptions for the
- * phone sheet (ADR 0079, ADR 0030).
+ * Waybill journal filters (ADR 0079): one description draws the desktop strip and the phone sheet
+ * (ADR 0030, FSD plan §3.3).
  *
- * A separate file because every filter is built twice — bar and sheet; keeping both sets in the
- * page would bury the journal's own logic (printing, cancellation, batch selection) under them.
+ * A separate file so the journal's own logic (printing, cancellation, batch selection) is not
+ * buried under the filters in the page.
  */
 
 /**
@@ -51,9 +51,6 @@ type DirectoryFilter = { options: FilterOption[]; loading: boolean; onOpen: () =
 interface Options {
   values: WaybillFilterValues;
   onChange: (patch: WaybillFilterValues) => void;
-  /** Kept separately because the searched number also arrives from outside (`?number=…` link). */
-  searchText: string;
-  onSearchTextChange: (text: string) => void;
   range: WaybillDateRange;
   onRangeChange: (range: WaybillDateRange) => void;
   vehicles: NonNullable<DirectoryFilter>;
@@ -80,97 +77,30 @@ const correctionOptions = [
   { value: 'false', label: 'Без коррекций' },
 ];
 
+/**
+ * The desktop strip: the sheet number leads (owner, 07.12.2026, X3) and applies on Enter, as on the
+ * phone (X4). The field follows the list's own search, so a number arriving by a `?number=…` link
+ * shows in it and the journal never looks narrowed by nothing.
+ */
 export function waybillFiltersBar(o: Options): ReactNode {
   return (
-    <Space size={[12, 8]} wrap>
-      <Input.Search
-        allowClear
-        // Matches both the full number and its tail: "00000004897" is called "4897" on paper.
-        placeholder="Номер листа"
-        style={{ width: 220 }}
-        value={o.searchText}
-        onChange={(e) => o.onSearchTextChange(e.target.value)}
-        onSearch={(v) => o.onChange({ search: v.trim() || undefined })}
-      />
-      <Select
-        allowClear
-        placeholder="Все бланки"
-        style={{ width: 260 }}
-        options={formOptions}
-        value={o.values.formCode}
-        onChange={(v: string | undefined) => o.onChange({ formCode: v })}
-      />
-      <Select
-        allowClear
-        placeholder="Все статусы"
-        style={{ width: 160 }}
-        options={statusOptions}
-        value={o.values.status}
-        onChange={(v: string | undefined) => o.onChange({ status: v })}
-      />
-      {o.objects && (
-        <Select
-          allowClear
-          showSearch
-          optionFilterProp="label"
-          placeholder="Все площадки"
-          style={{ width: 260 }}
-          options={o.objects.options}
-          loading={o.objects.loading}
-          onOpenChange={(open) => open && o.objects?.onOpen()}
-          value={o.values.objectId}
-          onChange={(v: string | undefined) => o.onChange({ objectId: v })}
-        />
-      )}
-      <Select
-        allowClear
-        showSearch
-        optionFilterProp="label"
-        placeholder="Вся техника"
-        style={{ width: 220 }}
-        options={o.vehicles.options}
-        loading={o.vehicles.loading}
-        onOpenChange={(open) => open && o.vehicles.onOpen()}
-        value={o.values.vehicleId}
-        onChange={(v: string | undefined) => o.onChange({ vehicleId: v })}
-      />
-      {o.drivers && (
-        <Select
-          allowClear
-          showSearch
-          optionFilterProp="label"
-          placeholder="Все водители"
+    <FilterBar
+      leading={
+        <DeferredSearchInput
+          applyOn="enter"
+          // Matches both the full number and its tail: "00000004897" is called "4897" on paper.
+          placeholder="Номер листа"
           style={{ width: 220 }}
-          options={o.drivers.options}
-          loading={o.drivers.loading}
-          onOpenChange={(open) => open && o.drivers?.onOpen()}
-          value={o.values.driverPersonId}
-          onChange={(v: string | undefined) => o.onChange({ driverPersonId: v })}
+          value={o.values.search}
+          onChange={(search) => o.onChange({ search })}
         />
-      )}
-      <DatePicker.RangePicker
-        format="DD.MM.YYYY"
-        style={{ width: 250 }}
-        allowEmpty={[true, true]}
-        placeholder={['На дату с', 'по']}
-        value={o.range}
-        onChange={(v) => o.onRangeChange(v as WaybillDateRange)}
-      />
-      {/* A select, not a checkbox: the filter is two-sided, and a checkbox can express only one
-        side, making "ordinary only" unreachable. */}
-      <Select
-        allowClear
-        placeholder="Все листы"
-        style={{ width: 190 }}
-        options={correctionOptions}
-        value={o.values.correction}
-        onChange={(v: string | undefined) => o.onChange({ correction: v })}
-      />
-    </Space>
+      }
+      filters={waybillFilters(o)}
+    />
   );
 }
 
-export function waybillMobileFilters(o: Options): FilterDefinition[] {
+export function waybillFilters(o: Options): FilterDefinition[] {
   return [
     {
       kind: 'select',
@@ -179,6 +109,8 @@ export function waybillMobileFilters(o: Options): FilterDefinition[] {
       value: o.values.formCode,
       options: formOptions,
       placeholder: 'Все бланки',
+      width: 260,
+      searchable: false,
       onChange: (v) => o.onChange({ formCode: v }),
     },
     {
@@ -188,6 +120,8 @@ export function waybillMobileFilters(o: Options): FilterDefinition[] {
       value: o.values.status,
       options: statusOptions,
       placeholder: 'Все статусы',
+      width: 160,
+      searchable: false,
       onChange: (v) => o.onChange({ status: v }),
     },
     ...(o.objects
@@ -199,6 +133,7 @@ export function waybillMobileFilters(o: Options): FilterDefinition[] {
             value: o.values.objectId,
             options: o.objects.options,
             placeholder: 'Все площадки',
+            width: 260,
             loading: o.objects.loading,
             onOpen: o.objects.onOpen,
             onChange: (v: string | undefined) => o.onChange({ objectId: v }),
@@ -212,6 +147,7 @@ export function waybillMobileFilters(o: Options): FilterDefinition[] {
       value: o.values.vehicleId,
       options: o.vehicles.options,
       placeholder: 'Вся техника',
+      width: 220,
       loading: o.vehicles.loading,
       onOpen: o.vehicles.onOpen,
       onChange: (v) => o.onChange({ vehicleId: v }),
@@ -225,6 +161,7 @@ export function waybillMobileFilters(o: Options): FilterDefinition[] {
             value: o.values.driverPersonId,
             options: o.drivers.options,
             placeholder: 'Все водители',
+            width: 220,
             loading: o.drivers.loading,
             onOpen: o.drivers.onOpen,
             onChange: (v: string | undefined) => o.onChange({ driverPersonId: v }),
@@ -232,23 +169,28 @@ export function waybillMobileFilters(o: Options): FilterDefinition[] {
         ]
       : []),
     {
-      // A select for the same reason as on desktop: a switch's "off" means "unset", not "false".
+      kind: 'dateRange',
+      key: 'range',
+      label: 'На дату',
+      from: o.range?.[0]?.format(DATE),
+      to: o.range?.[1]?.format(DATE),
+      placeholder: ['На дату с', 'по'],
+      width: 250,
+      onChange: (from, to) =>
+        o.onRangeChange(from || to ? [from ? dayjs(from) : null, to ? dayjs(to) : null] : null),
+    },
+    {
+      // A select, not a checkbox or a switch: the filter is two-sided, and their «off» means
+      // «unset», not «false» — «ordinary only» would be unreachable.
       kind: 'select',
       key: 'correction',
       label: 'Коррекции',
       value: o.values.correction,
       options: correctionOptions,
       placeholder: 'Все листы',
+      width: 190,
+      searchable: false,
       onChange: (v) => o.onChange({ correction: v }),
-    },
-    {
-      kind: 'dateRange',
-      key: 'range',
-      label: 'На дату',
-      from: o.range?.[0]?.format(DATE),
-      to: o.range?.[1]?.format(DATE),
-      onChange: (from, to) =>
-        o.onRangeChange(from || to ? [from ? dayjs(from) : null, to ? dayjs(to) : null] : null),
     },
   ];
 }
