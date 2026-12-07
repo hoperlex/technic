@@ -8,7 +8,9 @@ import { MOBILE_VIEWPORT, type Viewport } from './viewport';
 import {
   clickStripCheckbox,
   panelSearch,
+  PAST_SEARCH_PAUSE_MS,
   pickInStrip,
+  pressEnterInStrip,
   sheetShape,
   stripShape,
   typeInStrip,
@@ -55,7 +57,11 @@ describe('Прицепы: отборы', () => {
     await waitFor(() => expect(query(http)?.get('kind')).toBe('semi_trailer'));
     await pickInStrip('Все состояния', 'Обслуживание');
     await waitFor(() => expect(query(http)?.get('status')).toBe('maintenance'));
+    // The search waits for Enter, not for a pause in typing (owner, 07.12.2026, X4).
     typeInStrip('Госномер / марка / VIN / ПТС', 'АВ 1234');
+    await new Promise((resolve) => setTimeout(resolve, PAST_SEARCH_PAUSE_MS));
+    expect(query(http)?.get('search')).toBeNull();
+    pressEnterInStrip('Госномер / марка / VIN / ПТС');
     await waitFor(() => expect(query(http)?.get('search')).toBe('АВ 1234'));
     clickStripCheckbox('Показать архив');
     await waitFor(() => expect(query(http)?.get('includeDeleted')).toBe('true'));

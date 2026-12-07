@@ -246,13 +246,25 @@ export function panelSearch(): { placeholder: string | null; submit: boolean } {
   };
 }
 
-/**
- * Type into a strip text field found by its hint and press Enter: a field that applies on Enter
- * sends on the key, a field that applies after a pause sends at once on it too.
- */
-export function typeInStrip(placeholder: string, text: string): void {
+function stripInput(placeholder: string): HTMLInputElement {
   const input = strip().querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`);
   if (!input) throw new Error(`в полосе нет поля ввода с подсказкой «${placeholder}»`);
-  fireEvent.change(input, { target: { value: text } });
-  fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', charCode: 13 });
+  return input;
 }
+
+/** Type into a strip text field found by its hint, without submitting. */
+export function typeInStrip(placeholder: string, text: string): void {
+  fireEvent.change(stripInput(placeholder), { target: { value: text } });
+}
+
+/**
+ * Press Enter in a strip text field. Enter applies a search in both modes (X4), so a test that
+ * pins «only on Enter» must type, wait out the pause (`DeferredSearchInput` waits 300 ms), see
+ * no request, and only then call this.
+ */
+export function pressEnterInStrip(placeholder: string): void {
+  fireEvent.keyDown(stripInput(placeholder), { key: 'Enter', code: 'Enter', charCode: 13 });
+}
+
+/** Longer than the search's pause in typing, so a field that applies on a pause has applied. */
+export const PAST_SEARCH_PAUSE_MS = 500;

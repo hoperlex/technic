@@ -7,6 +7,7 @@ import { emptyList } from './factories/common';
 import { MOBILE_VIEWPORT, type Viewport } from './viewport';
 import {
   panelSearch,
+  PAST_SEARCH_PAUSE_MS,
   pickInStrip,
   sheetOptions,
   sheetShape,
@@ -78,7 +79,10 @@ describe('Аудит учётных записей: отборы', () => {
     await waitFor(() => expect(query(http)?.get('targetArchive')).toBe('only'));
 
     const input = document.querySelector<HTMLInputElement>(`input[placeholder="${SEARCH}"]`)!;
+    // The search applies on Enter only, not after a pause in typing (owner, 07.12.2026, X4).
     fireEvent.change(input, { target: { value: 'Иванов' } });
+    await new Promise((resolve) => setTimeout(resolve, PAST_SEARCH_PAUSE_MS));
+    expect(query(http)?.get('search')).toBeNull();
     fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', charCode: 13 });
     await waitFor(() => expect(query(http)?.get('search')).toBe('Иванов'));
     expect(query(http)?.get('targetIsActive')).toBe('false');

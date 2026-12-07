@@ -8,6 +8,7 @@ import { objectDto } from './factories/waste';
 import { MOBILE_VIEWPORT, type Viewport } from './viewport';
 import {
   panelSearch,
+  PAST_SEARCH_PAUSE_MS,
   pickInStrip,
   sheetShape,
   stripShape,
@@ -25,14 +26,14 @@ import { WaybillsPage } from '../src/pages/waybills';
 const ROUTE = 'GET /waybills';
 const SEARCH = 'Номер листа';
 
-function renderPage(viewport?: Viewport): HttpMock {
+function renderPage(viewport?: Viewport, route?: string): HttpMock {
   const http = mockHttp({
     [ROUTE]: () => json(emptyList()),
     'GET /vehicles': () => json(emptyList()),
     'GET /drivers': () => json(emptyList()),
     'GET /objects': () => json(list([objectDto()])),
   });
-  renderWithUser(<WaybillsPage />, { user: authUser({ role: 'admin' }), viewport });
+  renderWithUser(<WaybillsPage />, { user: authUser({ role: 'admin' }), viewport, route });
   return http;
 }
 
@@ -71,12 +72,23 @@ describe('Путевые листы: отборы', () => {
     await waitFor(() => expect(query(http)?.get('dateTo')).toBe('2026-11-30'));
     expect(query(http)?.get('dateFrom')).toBe('2026-11-01');
 
-    // The number applies on Enter, trimmed.
+    // The number applies on Enter only (not after a pause in typing), trimmed.
     const input = document.querySelector<HTMLInputElement>(`input[placeholder="${SEARCH}"]`)!;
     fireEvent.change(input, { target: { value: ' 4897 ' } });
+    await new Promise((resolve) => setTimeout(resolve, PAST_SEARCH_PAUSE_MS));
+    expect(query(http)?.get('search')).toBeNull();
     fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', charCode: 13 });
     await waitFor(() => expect(query(http)?.get('search')).toBe('4897'));
     expect(query(http)?.get('status')).toBe('cancelled');
+  });
+
+  it('номер из ссылки ?number= виден в поле поиска и уходит в запрос', async () => {
+    // The route and the sheet-card links open the journal narrowed to one number: the field must
+    // say what narrows the list, or it would look filtered by nothing.
+    const http = renderPage(undefined, '/waybills?number=4897');
+    await waitFor(() => expect(query(http)?.get('search')).toBe('4897'));
+    const input = document.querySelector<HTMLInputElement>(`input[placeholder="${SEARCH}"]`)!;
+    await waitFor(() => expect(input.value).toBe('4897'));
   });
 
   it('шит и поиск телефона', async () => {

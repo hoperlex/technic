@@ -75,7 +75,15 @@ describe('Вывоз, заявки: отборы', () => {
 
     await pickInStrip('Все статусы', 'Новая');
     await waitFor(() => expect(query(http)?.get('status')).toBe('new'));
-    fireEvent.click(screen.getByRole('button', { name: 'Требуют разбора' }));
+    // The review button keeps its tooltip (owner, 07.12.2026): a strip checkbox would lose it.
+    const review = screen.getByRole('button', { name: 'Требуют разбора' });
+    fireEvent.mouseEnter(review);
+    expect(
+      await screen.findByText(
+        'Заявки, где талоны ждут человека: не подтверждены, спорны, не прочитаны или расходятся с закрытием',
+      ),
+    ).toBeDefined();
+    fireEvent.click(review);
     await waitFor(() => expect(query(http)?.get('ticketReview')).toBe('pending'));
 
     const num = document.querySelector<HTMLInputElement>(`input[placeholder="${NUM}"]`)!;
