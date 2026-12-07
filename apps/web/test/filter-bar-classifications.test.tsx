@@ -71,7 +71,10 @@ describe('Типы ТС: отборы', () => {
   it('шит и поиск телефона', async () => {
     renderTab(MOBILE_VIEWPORT);
     // Enter applies the search on the phone too (X4).
-    expect(panelSearch()).toEqual({ placeholder: 'Код, тип, категория', submit: true });
+    expect(await waitFor(() => panelSearch())).toEqual({
+      placeholder: 'Код, тип, категория',
+      submit: true,
+    });
     expect(await sheetShape()).toEqual([
       { label: 'Вид техники', kind: 'select', placeholder: 'Любой вид' },
       { label: 'Активность', kind: 'select', placeholder: 'Все' },

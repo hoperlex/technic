@@ -88,7 +88,7 @@ describe('Оргтехника, справочник: отборы', () => {
 
   it('шит и поиск телефона', async () => {
     renderTab(MOBILE_VIEWPORT);
-    expect(panelSearch()).toEqual({
+    expect(await waitFor(() => panelSearch())).toEqual({
       placeholder: 'Модель, серийный или инвентарный номер',
       submit: false,
     });

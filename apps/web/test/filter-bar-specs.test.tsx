@@ -52,7 +52,10 @@ describe('ТТХ: отборы', () => {
   it('шит и поиск телефона', async () => {
     renderTab(MOBILE_VIEWPORT);
     // Enter applies the search on the phone too (X4).
-    expect(panelSearch()).toEqual({ placeholder: 'Код, название, единица', submit: true });
+    expect(await waitFor(() => panelSearch())).toEqual({
+      placeholder: 'Код, название, единица',
+      submit: true,
+    });
     expect(await sheetShape()).toEqual([
       { label: 'Активность', kind: 'select', placeholder: 'Все' },
     ]);

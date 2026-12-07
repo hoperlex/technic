@@ -71,7 +71,10 @@ describe('Полномочия: отборы', () => {
 
   it('шит и поиск телефона', async () => {
     renderTab(MOBILE_VIEWPORT);
-    expect(panelSearch()).toEqual({ placeholder: 'Название или код', submit: false });
+    expect(await waitFor(() => panelSearch())).toEqual({
+      placeholder: 'Название или код',
+      submit: false,
+    });
     // The stand-in «all» is no filter, so the badge stays empty (X5).
     expect(badge()).toBeNull();
     expect(await sheetShape()).toEqual([{ label: 'Класс набора', kind: 'select' }]);

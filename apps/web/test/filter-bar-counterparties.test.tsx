@@ -69,7 +69,10 @@ describe('Контрагенты: отборы', () => {
 
   it('шит и поиск телефона', async () => {
     renderTab(MOBILE_VIEWPORT);
-    expect(panelSearch()).toEqual({ placeholder: 'Наименование или ИНН', submit: false });
+    expect(await waitFor(() => panelSearch())).toEqual({
+      placeholder: 'Наименование или ИНН',
+      submit: false,
+    });
     expect(await sheetShape()).toEqual([
       { label: 'Тип контрагента', kind: 'select', placeholder: 'Все типы' },
       { label: 'Активность', kind: 'select', placeholder: 'Все' },

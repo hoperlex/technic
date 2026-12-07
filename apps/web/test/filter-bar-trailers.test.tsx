@@ -79,7 +79,10 @@ describe('Прицепы: отборы', () => {
   it('шит и поиск телефона', async () => {
     renderTab(MOBILE_VIEWPORT);
     // Enter applies the search on the phone too (X4).
-    expect(panelSearch()).toEqual({ placeholder: 'Госномер, марка, ПТС', submit: true });
+    expect(await waitFor(() => panelSearch())).toEqual({
+      placeholder: 'Госномер, марка, ПТС',
+      submit: true,
+    });
     expect(await sheetShape()).toEqual([
       { label: 'Тип ТС', kind: 'select', placeholder: 'Все типы' },
       { label: 'Состояние', kind: 'select', placeholder: 'Все состояния' },

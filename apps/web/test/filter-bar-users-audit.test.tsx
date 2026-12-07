@@ -91,7 +91,7 @@ describe('Аудит учётных записей: отборы', () => {
   it('шит и поиск телефона', async () => {
     renderTab(MOBILE_VIEWPORT);
     // Enter applies the search on the phone too (X4).
-    expect(panelSearch()).toEqual({ placeholder: SEARCH, submit: true });
+    expect(await waitFor(() => panelSearch())).toEqual({ placeholder: SEARCH, submit: true });
     // The stand-in «include» is no filter, so the badge stays empty (X5).
     expect(badge()).toBeNull();
     expect(await sheetShape()).toEqual([

@@ -215,8 +215,9 @@ export async function sheetShape(): Promise<SheetRow[]> {
 
 /**
  * The options a phone sheet select offers, by the caption above it, in the order listed. The sheet
- * must already be open (`sheetShape`). Open one select per render: a dropdown opened earlier stays
- * in the document in jsdom, so the last one is the one just opened.
+ * must already be open (`sheetShape`). A dropdown that was opened earlier stays in the document in
+ * jsdom (its closing animation never ends), so the read is only unambiguous while this is the one
+ * select opened in the render; with two dropdowns open it fails instead of mixing their options.
  */
 export async function sheetOptions(caption: string): Promise<string[]> {
   const row = [...document.querySelectorAll<HTMLElement>('.filter-sheet__row')].find(
@@ -226,13 +227,16 @@ export async function sheetOptions(caption: string): Promise<string[]> {
   if (!field) throw new Error(`в шите нет поля «${caption}»`);
   fireEvent.mouseDown(field.querySelector('.ant-select-content') ?? field);
   return waitFor(() => {
-    const options = [
-      ...document.querySelectorAll<HTMLElement>(
-        '.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option',
-      ),
-    ].map((o) => o.textContent ?? '');
-    if (options.length === 0) throw new Error(`список поля «${caption}» не открылся`);
-    return options;
+    const open = document.querySelectorAll<HTMLElement>(
+      '.ant-select-dropdown:not(.ant-select-dropdown-hidden)',
+    );
+    if (open.length === 0) throw new Error(`список поля «${caption}» не открылся`);
+    if (open.length > 1) {
+      throw new Error(`открыто ${open.length} списков: открывайте в одном рендере один список`);
+    }
+    return [...open[0]!.querySelectorAll<HTMLElement>('.ant-select-item-option')].map(
+      (o) => o.textContent ?? '',
+    );
   });
 }
 

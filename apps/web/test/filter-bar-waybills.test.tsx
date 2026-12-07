@@ -94,7 +94,7 @@ describe('Путевые листы: отборы', () => {
   it('шит и поиск телефона', async () => {
     renderPage(MOBILE_VIEWPORT);
     // Enter applies the search on the phone too (X4).
-    expect(panelSearch()).toEqual({ placeholder: SEARCH, submit: true });
+    expect(await waitFor(() => panelSearch())).toEqual({ placeholder: SEARCH, submit: true });
     expect(await sheetShape()).toEqual([
       { label: 'Бланк', kind: 'select', placeholder: 'Все бланки' },
       { label: 'Статус', kind: 'select', placeholder: 'Все статусы' },
