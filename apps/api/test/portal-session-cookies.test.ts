@@ -20,6 +20,7 @@ vi.mock('../src/config', () => ({ config: cfg }));
 
 const {
   assertCsrfToken,
+  assertExpectedUser,
   assertSameSiteFetch,
   clearPortalSessionCookies,
   csrfTokenFor,
@@ -56,13 +57,14 @@ function fakeRequest(options: {
   method?: string;
 }) {
   const warn = vi.fn();
+  const info = vi.fn();
   const req = {
     headers: options.headers ?? {},
     cookies: options.cookies === undefined ? {} : options.cookies,
     method: options.method ?? 'GET',
-    log: { warn },
+    log: { warn, info },
   };
-  return { req: req as unknown as FastifyRequest, warn };
+  return { req: req as unknown as FastifyRequest, warn, info };
 }
 
 beforeEach(() => {
@@ -219,4 +221,34 @@ describe('assertSameSiteFetch', () => {
       expect(() => assertSameSiteFetch(req)).toThrow();
     }
   });
+});
+
+describe('assertExpectedUser', () => {
+  const sessionUser = '6f1c0e52-8f3a-4f0e-9d57-2b1b8c0a1e11';
+
+  it('passes without the header: no claim, nothing to check', () => {
+    expect(() => assertExpectedUser(fakeRequest({}).req, sessionUser)).not.toThrow();
+  });
+
+  it('passes the session user, whatever the case and the spaces around the id', () => {
+    for (const value of [sessionUser, sessionUser.toUpperCase(), `  ${sessionUser} `]) {
+      const { req, info } = fakeRequest({ headers: { 'x-expected-user': value } });
+      expect(() => assertExpectedUser(req, sessionUser)).not.toThrow();
+      expect(info).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['00000000-0000-4000-8000-000000000000', '', 'undefined', `${sessionUser}, other`])(
+    'refuses %j with account_mismatch and logs both ids',
+    (value) => {
+      const { req, info } = fakeRequest({ headers: { 'x-expected-user': value } });
+      expect(() => assertExpectedUser(req, sessionUser)).toThrow(
+        expect.objectContaining({ statusCode: 403, code: 'account_mismatch' }),
+      );
+      expect(info).toHaveBeenCalledWith(
+        { check: 'expected-user', expected: value, actual: sessionUser },
+        expect.any(String),
+      );
+    },
+  );
 });

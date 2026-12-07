@@ -5,6 +5,7 @@ import { config } from '../config';
 import {
   assertCookieOrigin,
   assertCsrfToken,
+  assertExpectedUser,
   assertSameSiteFetch,
   isUnsafeMethod,
   readPortalSessionCookie,
@@ -165,13 +166,17 @@ export async function slidePortalSession(
  *  1. the checks that need no row — `Sec-Fetch-Site` for every method, the exact `Origin` for unsafe
  *     ones — so a request from another site never reaches the database;
  *  2. cookie → row → revocation and both deadlines;
- *  3. for an unsafe method, `X-CSRF-Token`. It needs the session id, so it runs right after the
+ *  3. `X-Expected-User`, when the tab sent one, against the user of the row: the cookie is shared by
+ *     every tab of the browser, so only the server can tell that another account signed in since
+ *     this tab loaded. It goes first after the lookup because everything after it would be done as
+ *     the wrong account;
+ *  4. for an unsafe method, `X-CSRF-Token`. It needs the session id, so it runs right after the
  *     lookup and before anything is written, which is what makes a refusal safe to retry;
- *  4. the principal, loaded exactly as the Bearer path loads it;
- *  5. the slide of the idle deadline (throttled, and the cookies are set again when it was written);
- *  6. `X-Auth-Changed` when the rights are newer than the tab's last report.
+ *  5. the principal, loaded exactly as the Bearer path loads it;
+ *  6. the slide of the idle deadline (throttled, and the cookies are set again when it was written);
+ *  7. `X-Auth-Changed` when the rights are newer than the tab's last report.
  *
- * A refused request writes nothing: every refusal is thrown before step 5.
+ * A refused request writes nothing: every refusal is thrown before step 6.
  *
  * **The epoch does not apply.** `AUTH_EPOCH_SINCE` kills access tokens; this path has none, and the
  * refresh token survives a maintenance window by design (ADR 0157, decision 5).
@@ -198,6 +203,10 @@ async function authenticateSession(req: FastifyRequest, reply: FastifyReply): Pr
     req.log.info({ sessionId: row.id, reason: refusal }, 'Сессия портала не принята');
     throw err.unauthorized('Сессия недействительна');
   }
+
+  // The tab's idea of its account is checked as soon as the row names the real one — before the
+  // CSRF check, which the other tab's identical cookie would pass, and before anything is loaded.
+  assertExpectedUser(req, row.userId);
 
   if (unsafe) assertCsrfToken(req, row.id);
 

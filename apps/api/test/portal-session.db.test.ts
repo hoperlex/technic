@@ -5,6 +5,7 @@ import { afterAll, beforeAll, afterEach, describe, expect, it } from 'vitest';
 import {
   AUTH_CHANGED_HEADER,
   CSRF_HEADER,
+  EXPECTED_USER_HEADER,
   PORTAL_CSRF_COOKIE,
   PORTAL_SESSION_COOKIE,
   PORTAL_SESSION_ERROR_CODES,
@@ -453,6 +454,85 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
         },
       });
       expect(res.statusCode).toBe(200);
+    });
+  });
+
+  describe('X-Expected-User: the tab names its account', () => {
+    const EXPECTED = EXPECTED_USER_HEADER.toLowerCase();
+
+    it('passes when the id matches the session, on a read and on a write', async () => {
+      const { id, email } = await newUser();
+      const session = await signIn(email);
+      const read = await objects(session, { headers: { [EXPECTED]: id } });
+      expect(read.statusCode, read.body).toBe(200);
+      // Reaches the handler, which refuses the wrong current password: the guard let it through.
+      const write = await probe(session, { headers: { [EXPECTED]: id } });
+      expect(write.statusCode, write.body).toBe(400);
+      // Case and surrounding spaces of the id are not a mismatch.
+      const spaced = await objects(session, { headers: { [EXPECTED]: ` ${id.toUpperCase()} ` } });
+      expect(spaced.statusCode).toBe(200);
+    });
+
+    it('refuses another account on a GET and on a POST, writing and sliding nothing', async () => {
+      const mine = await newUser();
+      const other = await newUser();
+      const session = await signIn(mine.email);
+      const hash = ctx.sha256hex(session.sessionToken);
+      const aged = new Date(Date.now() - 120_000);
+      await ctx.db
+        .update(ctx.schema.portalSessions)
+        .set({ lastActivityAt: aged })
+        .where(eq(ctx.schema.portalSessions.tokenHash, hash));
+
+      const read = await objects(session, { headers: { [EXPECTED]: other.id } });
+      expect(read.statusCode).toBe(403);
+      expect(codeOf(read)).toBe(PORTAL_SESSION_ERROR_CODES.accountMismatch);
+      const write = await probe(session, { headers: { [EXPECTED]: other.id } });
+      expect(write.statusCode).toBe(403);
+      expect(codeOf(write)).toBe(PORTAL_SESSION_ERROR_CODES.accountMismatch);
+      // Not an empty claim either: present means "I believe I am this account".
+      const empty = await objects(session, { headers: { [EXPECTED]: '' } });
+      expect(empty.statusCode).toBe(403);
+
+      // No slide, no cookies: the request was refused before anything was written.
+      expect(setCookiesOf(read)).toEqual([]);
+      const [row] = await ctx.db
+        .select()
+        .from(ctx.schema.portalSessions)
+        .where(eq(ctx.schema.portalSessions.tokenHash, hash));
+      expect(row!.lastActivityAt.getTime()).toBe(aged.getTime());
+    });
+
+    it('is decided before the CSRF check, and after a dead session is a plain 401', async () => {
+      const mine = await newUser();
+      const other = await newUser();
+      const session = await signIn(mine.email);
+      // The other tab shares the CSRF cookie, so the CSRF check alone would pass: the mismatch must
+      // win over it, and over a missing token alike.
+      const noCsrf = await probe(session, { csrf: false, headers: { [EXPECTED]: other.id } });
+      expect(codeOf(noCsrf)).toBe(PORTAL_SESSION_ERROR_CODES.accountMismatch);
+      // The matching claim does not excuse a wrong token.
+      const wrongCsrf = await probe(session, { csrf: 'wrong', headers: { [EXPECTED]: mine.id } });
+      expect(codeOf(wrongCsrf)).toBe(PORTAL_SESSION_ERROR_CODES.csrfFailed);
+
+      await ctx.db
+        .update(ctx.schema.portalSessions)
+        .set({ revokedAt: new Date() })
+        .where(eq(ctx.schema.portalSessions.tokenHash, ctx.sha256hex(session.sessionToken)));
+      const dead = await objects(session, { headers: { [EXPECTED]: other.id } });
+      expect(dead.statusCode).toBe(401);
+    });
+
+    it('is not asked of a request without the header, and not of a Bearer request', async () => {
+      const mine = await newUser();
+      const other = await newUser();
+      const session = await signIn(mine.email);
+      expect((await me(session)).statusCode).toBe(200);
+      expect((await objects(session)).statusCode).toBe(200);
+      const bearer = await send('GET', '/api/v1/objects', null, {
+        headers: { authorization: `Bearer ${session.accessToken}`, [EXPECTED]: other.id },
+      });
+      expect(bearer.statusCode).toBe(200);
     });
   });
 

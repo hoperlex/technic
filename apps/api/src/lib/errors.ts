@@ -96,6 +96,8 @@ export const err = {
     new AppError(403, PORTAL_SESSION_ERROR_CODES.csrfFailed, m),
   crossSiteRefused: (m = 'Запрос с другого сайта отклонён') =>
     new AppError(403, PORTAL_SESSION_ERROR_CODES.crossSiteRefused, m),
+  accountMismatch: (m = 'В этом браузере вошли под другой учётной записью — обновите страницу') =>
+    new AppError(403, PORTAL_SESSION_ERROR_CODES.accountMismatch, m),
   refreshInFlight: (m = 'Сессия обновляется в другой вкладке — повторите') =>
     new AppError(401, PORTAL_SESSION_ERROR_CODES.refreshInFlight, m),
   noSession: (m = 'Требуется авторизация') =>

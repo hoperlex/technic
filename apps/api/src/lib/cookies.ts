@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   CSRF_HEADER,
+  EXPECTED_USER_HEADER,
   PORTAL_CSRF_COOKIE,
   PORTAL_SESSION_COOKIE,
   portalCookieName,
@@ -155,6 +156,31 @@ export function assertSameSiteFetch(req: FastifyRequest): void {
     'Запрос по cookie-сессии отбит: Sec-Fetch-Site не same-origin',
   );
   throw err.crossSiteRefused();
+}
+
+/**
+ * The tab's own idea of its account, checked against the session's (ADR 0261, decision 5). The
+ * session cookie is shared by every tab of a browser, so a sign-in as another account in one tab
+ * turns every other open tab into that account without a word: its writes would go as the new one,
+ * and no other detector fires — no 401, no `csrf_failed` (the CSRF cookie is shared too), no
+ * `X-Auth-Changed` (the new account's version is its own). A tab therefore names whom it believes it
+ * is in `X-Expected-User`, and the server, which knows the session's user, compares; the tab's idea
+ * cannot be inferred any other way.
+ *
+ * An absent header is no claim and is not checked: old clients, and the identity discovery of
+ * `/auth/me`, which is how a tab learns whom it is. A present one that differs refuses the request
+ * before anything is read or written. Both ids are logged: they are not secret, and "who thought
+ * they were whom" is the whole diagnosis.
+ */
+export function assertExpectedUser(req: FastifyRequest, sessionUserId: string): void {
+  const claimed = req.headers[EXPECTED_USER_HEADER.toLowerCase()];
+  if (claimed === undefined) return;
+  if (typeof claimed === 'string' && claimed.trim().toLowerCase() === sessionUserId) return;
+  req.log.info(
+    { check: 'expected-user', expected: String(claimed), actual: sessionUserId },
+    'Запрос по cookie-сессии отбит: вкладка ждёт другую учётную запись',
+  );
+  throw err.accountMismatch();
 }
 
 /**
