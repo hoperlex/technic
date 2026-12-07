@@ -61,9 +61,9 @@ first.
    arrives at stage 3 and must need no type change. `user_id` has its own index because
    revoke-all-for-user scans by it.
    - **The refresh family.** `refresh_family_id` is the refresh family the session was born with
-     (login and the exchange), so that reuse detection and the revocation of a family reach the
-     cookie session (decision 6). It is NULL for a session born without one: from stage 1b on, and
-     su10 sessions. It has no foreign key, because `family_id` is not a key of `refresh_sessions`
+     (login and the exchange, in 1a), so that reuse detection and the revocation of a family reach
+     the cookie session (decision 6). It is NULL for a session born without one: from stage 1b on
+     (the exchange no longer carries the family over, decision 10), and su10 sessions. It has no foreign key, because `family_id` is not a key of `refresh_sessions`
      (a family is many rows) and stage 1d drops that table on its own; it has an index of its own
      because a family revocation scans by it.
    - **Lifetime.** A password session keeps today's: idle deadline = `REFRESH_TOKEN_TTL_SECONDS`
@@ -187,7 +187,10 @@ first.
       and CSRF does not apply (decision 5.1);
    2. a tab with a valid refresh cookie and no live session cookie exchanges it by
       `POST /api/v1/auth/session`. A session cookie that does not resolve to a live row counts as
-      absent and does not block the exchange. The exchange **rotates** the presented token within
+      absent and does not block the exchange; one that resolves to a live row of another user does
+      not block it either, and the exchange replaces it. One that resolves to a live row of the
+      same user makes the exchange a no-op: it answers 204, rotates nothing and creates no
+      session, because a parallel tab has already done the work. Otherwise the exchange **rotates** the presented token within
       its family exactly like `/auth/refresh` — a successor T1 in the same family and a new refresh
       cookie on the same path `/api/v1/auth`, so the old tabs of the same browser pick T1 from the
       cookie jar at their next refresh — and creates the portal session bound to that family.
@@ -206,9 +209,12 @@ first.
       the session only when there is no refresh cookie or the token is unknown or expired — never
       after reuse detection. A token replaced less than 30 s ago (the rule below) is not reuse
       here either: if the request carries a live portal session cookie bound to the same family,
-      the access token is minted from it; otherwise the answer is 401 `refresh_in_flight`, and
-      nothing is revoked. A token replaced longer ago stays reuse: the family and its portal
-      sessions are revoked;
+      the access token is minted from it; otherwise the answer is 503 with the code
+      `refresh_in_flight`, and nothing is revoked. 503 and not 401, because the old client keeps
+      its session on 502, 503 and 504 (`isServerUnreachableStatus` in
+      [session.ts](../../apps/web/src/shared/api/session.ts)) and its next refresh carries the
+      successor from the cookie jar, while a 401 would sign the old tab out. A token replaced
+      longer ago stays reuse: the family and its portal sessions are revoked;
    4. `/auth/login` returns the access token, the refresh cookie and the session cookie (an old
       login page needs the first two); the session records the family of the refresh session that
       login just created;
@@ -221,15 +227,17 @@ first.
    call, and not in the two routes, so that they cannot disagree. A revoked token is reuse: the
    family and its portal sessions are revoked and the answer is 401. The exception is a token
    **replaced** less than 30 s ago: another tab rotated it in parallel, and this browser has not
-   stored the successor yet. Such a token answers `refresh_in_flight`, revokes nothing and issues
-   nothing (`/auth/refresh` may still mint from a bound session, rule 3). The age is the
+   stored the successor yet. Such a token answers with the code `refresh_in_flight`, revokes
+   nothing and issues nothing: 401 from the exchange, which the new client handles, and 503 from
+   `/auth/refresh`, which an old client survives (rule 3, which may also mint from a bound
+   session). The age is the
    `created_at` of the successor row that `replaced_by` names, which is the time of the rotation.
    A token replaced longer ago, or revoked without a successor (a logout, a scope change), stays
    reuse. **The price:** a replay of a stolen token within 30 s of a rotation is refused but not
    detected.
 
-   **The refresh family binding.** A session created by login or by the exchange records the refresh
-   family. Reuse detection and every revocation of a family — an old tab's logout included — also
+   **The refresh family binding.** In 1a, a session created by login or by the exchange records the
+   refresh family. Reuse detection and every revocation of a family — an old tab's logout included — also
    revoke the portal sessions of that family in the same transaction, in the lock order of
    decision 1. Without it a stolen refresh token, caught as reused, would end the refresh path and
    leave alive a cookie session that was exchanged from the same family.
@@ -283,9 +291,11 @@ first.
      (stage 3), which is special-cased like `maintenance_mode`, or the bootstrap would retry it
      forever. On 401 `refresh_in_flight` from the exchange the bootstrap does not give up: it
      retries with backoff (1 s, 2 s, 4 s, 8 s, 15 s) until 30 s have passed since the first such
-     answer, which is the whole window of the rule in decision 6. After any 401 from the exchange it
-     re-reads `/auth/me` once before ending the session, because a parallel tab may have stored a
-     session meanwhile.
+     answer, which is the whole window of the rule in decision 6. Before EACH retry it re-reads
+     `/auth/me` and stops on a 200, because a parallel tab may have stored a session meanwhile, and
+     an exchange retried with the spent token would turn into reuse after 30 s and revoke the
+     winner's session. After any 401 from the exchange it re-reads `/auth/me` once more before
+     ending the session.
    - **A server older than the client** (a stage 1 rollback while tabs run the new client): the
      old server reads only Bearer, so every request is a 401, a sign-in returns a token the new
      client discards, and the exchange answers 404. So before 1c a 404 from the exchange, or a 401
@@ -294,9 +304,11 @@ first.
      client. Stage 1a adds the same line to the runbook's rollback, and a web test
      (`flow-session-server-older`, written with 1a) pins the path: an exchange 404 during a
      re-check leads to exactly one reload.
-   - **A lost CSRF cookie.** On 403 `csrf_failed` the transport runs the same re-check: `/auth/me`
-     once, which re-issues the CSRF cookie. It retries the request once only when the answer is
-     200 with the same user id and the session generation is unchanged. A different user means
+   - **A lost CSRF cookie.** On 403 `csrf_failed` the transport reads `/auth/me` once, which
+     re-issues the CSRF cookie. That is `/auth/me` alone, not the bootstrap sequence of the re-check
+     above: the session is live, so there is no exchange and no rotation. It retries the request
+     once only when the answer is 200 with the same user id and the session generation is
+     unchanged. A different user means
      another account signed in in this browser: no retry, the tab treats it as an account switch
      and reloads. The retry is safe because the refusal is decided before the handler runs
      (decision 5), so nothing was written; a second refusal is an error. `origin_mismatch` is not
@@ -317,10 +329,14 @@ first.
       answers 401, logout requires CSRF, and refresh tokens are no longer issued or rotated. Only
       the exchange stays: a browser that did not visit during 1a still holds a refresh cookie. The
       exchange no longer rotates; it **consumes** the token: it marks it revoked with `replaced_by`
-      set to the id of the new portal session, and the new session keeps `refresh_family_id` equal
-      to the token's family. This needs no migration: `replaced_by` is a bare uuid with no foreign
-      key, and the family column exists since 1s. The 30 s rule of decision 6 then measures from
-      the token's `revoked_at`, because the successor is a portal session and not a refresh row.
+      set to the id of the new portal session, and it clears the refresh cookie. The new session
+      has `refresh_family_id` NULL, so decision 1's «NULL from 1b on» holds. This needs no
+      migration: `replaced_by` is a bare uuid with no foreign key, and the family column exists
+      since 1s. The 30 s rule of decision 6 then measures from the token's `revoked_at`, because the
+      successor is a portal session and not a refresh row, and it still answers `refresh_in_flight`
+      for a token consumed a moment ago. **The price:** with no family on the session, a later reuse
+      of the consumed token revokes no portal session. It is accepted because only tokens issued
+      before 1b can still be consumed, they expire within 14 days, and 1c removes the exchange.
     - **1c**, no earlier than 14 days after the 1b deploy (rotation slid the expiry until then),
       removes the exchange, the Bearer guard, the access token and their configuration.
     - **1d**, a later release, drops the refresh table. Its migration runs while 1c serves, and 1c
