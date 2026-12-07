@@ -20,7 +20,7 @@
   [RequestsTab.tsx](../../apps/web/src/pages/service/RequestsTab.tsx),
   [serviceRequestFilters.tsx](../../apps/web/src/pages/service/serviceRequestFilters.tsx),
   [serviceStatusFilter.ts](../../apps/web/src/pages/service/serviceStatusFilter.ts),
-  [FilterBar.tsx](../../apps/web/src/shared/ui/FilterBar.tsx),
+  [FilterBar.tsx](../../apps/web/src/features/filter-bar/ui/FilterBar.tsx),
   [serviceRequestQueues.ts](../../apps/web/src/pages/service/serviceRequestQueues.ts),
   [ServiceStatusTag.tsx](../../apps/web/src/entities/service-request/ui/ServiceStatusTag.tsx),
   [FilterSheet.tsx](../../apps/web/src/shared/ui/FilterSheet.tsx),
