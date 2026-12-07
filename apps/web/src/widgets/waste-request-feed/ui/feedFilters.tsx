@@ -1,11 +1,9 @@
 import type { ReactNode } from 'react';
-import { Button, DatePicker, Select, Space, Tooltip } from 'antd';
-import dayjs from 'dayjs';
+import { Button, Tooltip } from 'antd';
 import { OPEN_WASTE_STATUSES, requestStatusLabels } from '@technic/contracts';
+import { FilterBar } from '@features/filter-bar';
 import { DeferredSearchInput, type FilterDefinition } from '@shared/ui';
 import type { WasteFilterOptions } from '../model/types';
-
-const DATE = 'YYYY-MM-DD';
 
 // Working statuses only (ADR 0135): completed and cancelled requests live in the "История" tab and
 // the working endpoint does not return them at all; a filter option that ends in a refusal is
@@ -16,138 +14,25 @@ const statusOptions = OPEN_WASTE_STATUSES.map((status) => ({
 }));
 
 /**
- * Desktop filter bar: object, type, status, subject, delivery period, operator, review and number.
- * The mobile definitions below are the same filters for the phone sheet (ADR 0030) and share their
- * values and handlers, so the two cannot drift.
+ * The filters both sides draw from one description (ADR 0030, FSD plan §3.3): object, type,
+ * status, subject, delivery period and operator.
  */
-export function WasteRequestFeedFilterBar({ options }: { options: WasteFilterOptions }): ReactNode {
-  return (
-    <Space size={[12, 8]} wrap>
-      {/* The field stays narrow so the bar does not spread, while the opened list is wider than
-          the field: a site caption with its address is longer than any sensible filter, and cut
-          by an ellipsis it stops answering "is this the right site". Popup width is governed by
-          the portal-level rule in the root provider (ADR 0136), not duplicated here. */}
-      <Select
-        style={{ width: 240 }}
-        value={options.objects.value}
-        onChange={options.objects.onChange}
-        options={[{ value: '', label: 'Все объекты' }, ...options.objects.options]}
-        showSearch
-        optionFilterProp="label"
-        disabled={options.objects.disabled}
-        loading={options.objects.loading}
-        onOpenChange={(open) => open && options.objects.onOpen()}
-      />
-      <Select
-        style={{ width: 190 }}
-        allowClear
-        placeholder="Все типы заявок"
-        options={options.types.options}
-        onOpenChange={(open) => open && options.types.onOpen()}
-        value={options.values.requestType}
-        onChange={(value: string | undefined) => options.onChange({ requestType: value })}
-      />
-      <Select
-        style={{ width: 150 }}
-        allowClear
-        placeholder="Все статусы"
-        options={statusOptions}
-        value={options.values.status}
-        onChange={(value: string | undefined) => options.onChange({ status: value })}
-      />
-      <Select
-        style={{ width: 200 }}
-        allowClear
-        showSearch
-        optionFilterProp="label"
-        placeholder="Контейнер / машина"
-        options={options.subject.options}
-        loading={options.subject.loading}
-        onOpenChange={(open) => open && options.subject.onOpen()}
-        value={options.subject.value}
-        onChange={options.subject.onChange}
-      />
-      {/* The period is by delivery date, as in the "История" journal: the list is read by when
-          things were hauled, not when the request was created. Both bounds are optional: "since
-          the start of the month" and "until Friday" are asked as often as a full range. Calendar
-          dates here become inclusive instants in the API parameters. */}
-      <DatePicker.RangePicker
-        format="DD.MM.YYYY"
-        style={{ width: 250 }}
-        allowEmpty={[true, true]}
-        placeholder={['Подача с', 'по']}
-        value={[
-          options.values.deliveryFrom ? dayjs(options.values.deliveryFrom) : null,
-          options.values.deliveryTo ? dayjs(options.values.deliveryTo) : null,
-        ]}
-        onChange={(range) =>
-          options.onChange({
-            deliveryFrom: range?.[0]?.format(DATE),
-            deliveryTo: range?.[1]?.format(DATE),
-          })
-        }
-      />
-      {options.operators && (
-        <Select
-          style={{ width: 200 }}
-          allowClear
-          showSearch
-          optionFilterProp="label"
-          placeholder="Все операторы"
-          options={options.operators.options}
-          loading={options.operators.loading}
-          onOpenChange={(open) => open && options.operators?.onOpen()}
-          value={options.values.operatorCounterpartyId}
-          onChange={(value: string | undefined) =>
-            options.onChange({ operatorCounterpartyId: value })
-          }
-        />
-      )}
-      {/* The working registry of whoever checks the paper (ADR 0114, Р24), behind its own right
-          (Р25). A request with no discrepancy at all is still selected while its tickets are
-          unconfirmed: otherwise a correctly recognised ticket would stay unconfirmed forever, and
-          an unconfirmed ticket does not reserve its number. The server filter (ticketReview =
-          pending in the waste-requests route) selects pending work, not only discrepancies, and
-          the tooltip text below describes exactly that. */}
-      {options.ticketReview && (
-        <Tooltip title="Заявки, где талоны ждут человека: не подтверждены, спорны, не прочитаны или расходятся с закрытием">
-          <Button
-            type={options.values.ticketReview ? 'primary' : 'default'}
-            onClick={() =>
-              options.onChange({
-                ticketReview: options.values.ticketReview ? undefined : 'pending',
-              })
-            }
-          >
-            Требуют разбора
-          </Button>
-        </Tooltip>
-      )}
-      <DeferredSearchInput
-        style={{ width: 160 }}
-        allowClear
-        placeholder="Поиск по № заявки"
-        value={options.num.text}
-        onChange={(value) => options.num.onChange(value ?? '')}
-      />
-    </Space>
-  );
-}
-
-/**
- * The same filters as definitions for the phone sheet (ADR 0030). The desktop bar stays a bar: it
- * is fully visible there, and rebuilding it from definitions would be a rewrite for uniformity's
- * sake. Values and handlers are shared with it, so there is nothing to drift.
- */
-export function wasteRequestFeedMobileFilters(options: WasteFilterOptions): FilterDefinition[] {
+function stripFilters(options: WasteFilterOptions): FilterDefinition[] {
   return [
     {
       kind: 'select',
       key: 'objectId',
       label: 'Объект',
-      value: options.objects.value || undefined,
-      options: options.objects.options,
+      // «Все объекты» is a chosen option, not an empty field (owner, 07.12.2026, X5).
+      value: options.objects.value,
+      options: [{ value: '', label: 'Все объекты' }, ...options.objects.options],
       placeholder: 'Все объекты',
+      // The field stays narrow so the strip does not spread, while the opened list is wider: a
+      // site caption with its address is longer than any sensible filter, and cut by an ellipsis it
+      // stops answering "is this the right site". Popup width is the portal-level rule in the root
+      // provider (ADR 0136).
+      width: 240,
+      clearable: false,
       loading: options.objects.loading,
       onOpen: options.objects.onOpen,
       // With one object the filter is shown but fixed; with several it chooses among the own ones.
@@ -162,6 +47,8 @@ export function wasteRequestFeedMobileFilters(options: WasteFilterOptions): Filt
       options: options.types.options,
       onOpen: options.types.onOpen,
       placeholder: 'Все типы заявок',
+      width: 190,
+      searchable: false,
       onChange: (value) => options.onChange({ requestType: value }),
     },
     {
@@ -171,25 +58,37 @@ export function wasteRequestFeedMobileFilters(options: WasteFilterOptions): Filt
       value: options.values.status,
       options: statusOptions,
       placeholder: 'Все статусы',
+      width: 150,
+      searchable: false,
       onChange: (value) => options.onChange({ status: value }),
     },
     {
       kind: 'select',
-      key: 'containerTypeId',
+      // One field over two parameters (a container kind or one type, `subjectFilter`), so it is
+      // named after the field rather than after either parameter.
+      key: 'subject',
       label: 'Контейнер / машина',
       value: options.subject.value,
       options: options.subject.options,
       loading: options.subject.loading,
       onOpen: options.subject.onOpen,
       placeholder: 'Любой',
+      desktopPlaceholder: 'Контейнер / машина',
+      width: 200,
       onChange: options.subject.onChange,
     },
     {
+      // By delivery date, as in the "История" journal: the list is read by when things were
+      // hauled, not when the request was created. Both bounds are optional: "since the start of
+      // the month" and "until Friday" are asked as often as a full range. Calendar dates here
+      // become inclusive instants in the API parameters.
       kind: 'dateRange',
       key: 'delivery',
       label: 'Период подачи',
       from: options.values.deliveryFrom,
       to: options.values.deliveryTo,
+      placeholder: ['Подача с', 'по'],
+      width: 250,
       onChange: (deliveryFrom, deliveryTo) => options.onChange({ deliveryFrom, deliveryTo }),
     },
     ...(options.operators
@@ -201,6 +100,7 @@ export function wasteRequestFeedMobileFilters(options: WasteFilterOptions): Filt
             value: options.values.operatorCounterpartyId,
             options: options.operators.options,
             placeholder: 'Все операторы',
+            width: 200,
             loading: options.operators.loading,
             onOpen: options.operators.onOpen,
             onChange: (value: string | undefined) =>
@@ -208,14 +108,80 @@ export function wasteRequestFeedMobileFilters(options: WasteFilterOptions): Filt
           },
         ]
       : []),
-    {
-      kind: 'text',
-      key: 'num',
-      label: '№ заявки',
-      value: options.num.text || undefined,
-      placeholder: 'Например, М-128',
-      onChange: (value) => options.num.onChange(value ?? ''),
-    },
+  ];
+}
+
+/**
+ * The request number: a search field on the desktop, a text filter in the sheet, one description
+ * with the two hints (owner, 07.12.2026, X6).
+ */
+function numFilter(options: WasteFilterOptions): Extract<FilterDefinition, { kind: 'text' }> {
+  return {
+    kind: 'text',
+    key: 'num',
+    label: '№ заявки',
+    value: options.num.text || undefined,
+    placeholder: 'Например, М-128',
+    desktopPlaceholder: 'Поиск по № заявки',
+    onChange: (value) => options.num.onChange(value ?? ''),
+  };
+}
+
+const TICKET_REVIEW_HINT =
+  'Заявки, где талоны ждут человека: не подтверждены, спорны, не прочитаны или расходятся с закрытием';
+
+/**
+ * The desktop strip. Two fields stand after the described ones, in the strip's extra slot:
+ *
+ * - «Требуют разбора» stays a button with its tooltip here and a switch in the sheet — the one
+ *   field of the feed described twice (owner, 07.12.2026): a strip checkbox would lose the tooltip.
+ *   It is the working registry of whoever checks the paper (ADR 0114, Р24), behind its own right
+ *   (Р25). A request with no discrepancy at all is still selected while its tickets are
+ *   unconfirmed: otherwise a correctly recognised ticket would stay unconfirmed forever, and an
+ *   unconfirmed ticket does not reserve its number. The server filter (ticketReview = pending)
+ *   selects pending work, not only discrepancies, and the tooltip says exactly that.
+ * - The number search follows it: the desktop order (button, then number) wins (owner, 07.12.2026),
+ *   and the strip's own search slot stands before its extra slot. It applies after a pause, as
+ *   before; the strip's text field would fetch a page on every key.
+ */
+export function WasteRequestFeedFilterBar({ options }: { options: WasteFilterOptions }): ReactNode {
+  const num = numFilter(options);
+  return (
+    <FilterBar
+      filters={stripFilters(options)}
+      extra={
+        <>
+          {options.ticketReview && (
+            <Tooltip title={TICKET_REVIEW_HINT}>
+              <Button
+                type={options.values.ticketReview ? 'primary' : 'default'}
+                onClick={() =>
+                  options.onChange({
+                    ticketReview: options.values.ticketReview ? undefined : 'pending',
+                  })
+                }
+              >
+                Требуют разбора
+              </Button>
+            </Tooltip>
+          )}
+          <DeferredSearchInput
+            style={{ width: 160 }}
+            allowClear
+            placeholder={num.desktopPlaceholder}
+            value={options.num.text}
+            onChange={(value) => num.onChange(value)}
+          />
+        </>
+      }
+    />
+  );
+}
+
+/** The sheet: the same description, with «Требуют разбора» as a switch before the number. */
+export function wasteRequestFeedMobileFilters(options: WasteFilterOptions): FilterDefinition[] {
+  return [
+    ...stripFilters(options),
     ...(options.ticketReview
       ? [
           {
@@ -228,5 +194,6 @@ export function wasteRequestFeedMobileFilters(options: WasteFilterOptions): Filt
           },
         ]
       : []),
+    numFilter(options),
   ];
 }
