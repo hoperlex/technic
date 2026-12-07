@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Alert, Button, Select, Space } from 'antd';
+import { Alert, Button } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import type { WasteTariffDto, WasteTypeDto } from '@technic/contracts';
@@ -11,6 +11,7 @@ import {
   wasteTariffsApi,
 } from '@entities/waste-tariff';
 import { wasteTypeOptionsQuery } from '@entities/waste-type';
+import { FilterBar } from '@features/filter-bar';
 import { useIsMobile, useListParams } from '@shared/lib';
 import { DataTable, PageTableLayout, type FilterDefinition } from '@shared/ui';
 import { buildWasteTariffColumns } from '../model/columns';
@@ -94,33 +95,11 @@ export function WasteTariffRegistry({
     onToggle,
   });
 
-  const filters = (
-    <Space wrap>
-      <Select
-        allowClear
-        showSearch
-        optionFilterProp="label"
-        placeholder="Все типы мусора"
-        style={{ width: 280 }}
-        options={wasteTypeOptions}
-        value={params.wasteTypeId}
-        onChange={(wasteTypeId) => setParams((old) => ({ ...old, wasteTypeId, page: 1 }))}
-      />
-      <Select
-        allowClear
-        placeholder="Все цены"
-        style={{ width: 200 }}
-        options={[
-          { value: 'true', label: 'Только действующие' },
-          { value: 'false', label: 'Только отключённые' },
-        ]}
-        value={params.isActive}
-        onChange={(isActive) => setParams((old) => ({ ...old, isActive, page: 1 }))}
-      />
-    </Space>
-  );
-  /** The same filter contract drives the phone sheet (ADR 0030). */
-  const mobileFilters: FilterDefinition[] = [
+  /**
+   * One description draws the desktop strip and the phone sheet (ADR 0030, FSD plan §3.3): two
+   * descriptions of the same filters drifted apart silently.
+   */
+  const filters: FilterDefinition[] = [
     {
       kind: 'select',
       key: 'wasteTypeId',
@@ -128,6 +107,7 @@ export function WasteTariffRegistry({
       value: params.wasteTypeId,
       options: wasteTypeOptions,
       placeholder: 'Все типы мусора',
+      width: 280,
       loading: wasteTypesLoading,
       onChange: (wasteTypeId) => setParams((old) => ({ ...old, wasteTypeId, page: 1 })),
     },
@@ -141,20 +121,22 @@ export function WasteTariffRegistry({
         { value: 'false', label: 'Только отключённые' },
       ],
       placeholder: 'Все цены',
+      width: 200,
+      searchable: false,
       onChange: (isActive) => setParams((old) => ({ ...old, isActive, page: 1 })),
     },
   ];
 
   return (
     <PageTableLayout
-      filters={filters}
+      filters={<FilterBar filters={filters} />}
       extra={
         <Button type="primary" icon={<PlusOutlined />} onClick={onCreate}>
           Добавить цену
         </Button>
       }
       mobile={{
-        filters: mobileFilters,
+        filters,
         primaryAction: { label: 'Добавить цену', icon: <PlusOutlined />, onClick: onCreate },
       }}
     >

@@ -1,5 +1,5 @@
 import { expect } from 'vitest';
-import { fireEvent, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 
 /**
  * Reading the desktop filter strip of a list the way a characterization test needs it (FSD §3.3).
@@ -109,19 +109,23 @@ function stripSelect(placeholder: string): HTMLElement {
   return found as HTMLElement;
 }
 
-/** Open a strip select and click one of its options. */
+/**
+ * Open a strip select and click one of its options. Every open dropdown is searched and the last
+ * match wins: a dropdown opened earlier stays in the document (its closing animation never ends in
+ * jsdom), and the test setup gives every field the same generated id, so neither visibility nor
+ * `aria-controls` tells the dropdowns apart.
+ */
 export async function pickInStrip(placeholder: string, optionText: string): Promise<void> {
   const field = stripSelect(placeholder);
   fireEvent.mouseDown(field.querySelector('.ant-select-content') ?? field);
   const option = await waitFor(() => {
-    const dropdown = [...document.querySelectorAll('.ant-select-dropdown')].find(
-      (d) => !d.classList.contains('ant-select-dropdown-hidden'),
-    );
     const found = [
-      ...(dropdown?.querySelectorAll<HTMLElement>('.ant-select-item-option') ?? []),
-    ].find((o) => o.textContent === optionText);
-    if (!found) throw new Error(`варианта «${optionText}» в списке нет`);
-    return found;
+      ...document.querySelectorAll<HTMLElement>(
+        '.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option',
+      ),
+    ].filter((o) => o.textContent === optionText);
+    if (found.length === 0) throw new Error(`варианта «${optionText}» в списке нет`);
+    return found.at(-1)!;
   });
   fireEvent.click(option);
 }
@@ -149,4 +153,58 @@ export function typeStripRange(from: string, to: string): void {
     fireEvent.change(input, { target: { value: text } });
     fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', charCode: 13 });
   }
+}
+
+/** One row of the phone filter sheet as a person reads it. */
+export interface SheetRow {
+  /** The caption above the field, or a checkbox's own text. */
+  label: string;
+  kind: 'select' | 'multiSelect' | 'range' | 'switch' | 'checkbox' | 'input' | 'other';
+  placeholder?: string;
+}
+
+/**
+ * Open the phone filter sheet and read its rows in order. Pins what the phone shows from the same
+ * descriptors the desktop strip now draws: a migration that changes a label or a kind there shows
+ * up here.
+ */
+export async function sheetShape(): Promise<SheetRow[]> {
+  fireEvent.click(await screen.findByRole('button', { name: /Фильтры/ }));
+  const rows = await waitFor(() => {
+    const found = [...document.querySelectorAll<HTMLElement>('.filter-sheet__row')];
+    if (found.length === 0) throw new Error('шит фильтров не открылся');
+    return found;
+  });
+  return rows.map((row) => {
+    const caption = row.querySelector('.filter-sheet__label')?.textContent?.trim();
+    const select = row.querySelector('.ant-select');
+    if (select) {
+      const placeholder = select.querySelector('.ant-select-placeholder')?.textContent ?? undefined;
+      return {
+        label: caption ?? '',
+        kind: select.classList.contains('ant-select-multiple') ? 'multiSelect' : 'select',
+        ...(placeholder ? { placeholder } : {}),
+      };
+    }
+    if (row.querySelector('.ant-picker')) return { label: caption ?? '', kind: 'range' };
+    if (row.querySelector('.ant-switch')) return { label: caption ?? '', kind: 'switch' };
+    const checkbox = row.querySelector('.ant-checkbox-wrapper');
+    if (checkbox) return { label: caption ?? checkbox.textContent?.trim() ?? '', kind: 'checkbox' };
+    const input = row.querySelector('input');
+    if (input) {
+      const placeholder = input.getAttribute('placeholder') ?? undefined;
+      return { label: caption ?? '', kind: 'input', ...(placeholder ? { placeholder } : {}) };
+    }
+    return { label: caption ?? '', kind: 'other' };
+  });
+}
+
+/** The phone panel's search field: its hint and whether it waits for the submit button (X4). */
+export function panelSearch(): { placeholder: string | null; submit: boolean } {
+  const field = document.querySelector<HTMLInputElement>('.list-toolbar input');
+  if (!field) throw new Error('на панели телефона нет поиска');
+  return {
+    placeholder: field.getAttribute('placeholder'),
+    submit: !!document.querySelector('.list-toolbar .ant-input-search-btn'),
+  };
 }
