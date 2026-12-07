@@ -156,10 +156,11 @@ const UNREACHABLE = Symbol('unreachable');
  * One look at the session: `/auth/me`, on a 401 one exchange, then `/auth/me` again (the sequence
  * lives in `@shared/api`, because a 401 in the middle of work runs the same one).
  *
- * Only a server that cannot answer is waited out. The maintenance gate's 503 is not: the window has
- * its own screen and its own reset of the bootstrap (`resetAuthBootstrap`), and a retry loop under
- * it would never end — the same holds for the single sign-on's 503 `sso_unavailable` of stage 3.
- * Every other outcome (signed out, no verdict, a page already reloading) shows the login form.
+ * Only a server that cannot answer (or refuses for now: the 429 of the session routes) is waited
+ * out. The maintenance gate's 503 is not: the window has its own screen and its own reset of the
+ * bootstrap (`resetAuthBootstrap`), and a retry loop under it would never end — the same holds for
+ * the single sign-on's 503 `sso_unavailable` of stage 3. Every other outcome (signed out, no
+ * verdict, a page already reloading) shows the login form.
  */
 async function bootstrapOnce(): Promise<AuthUser | null | typeof UNREACHABLE> {
   const check = await checkSession();

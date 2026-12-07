@@ -5,6 +5,7 @@ import { installMatchMedia, resetViewport } from './viewport';
 import { restoreContentHeights } from './clamp';
 import { restoreHttpMock } from './http';
 import { resetCaptcha } from './captcha';
+import { clearCsrfCookie, restorePageReload } from './session-routes';
 import { __resetAuthForTests } from '@entities/session';
 import {
   __resetSessionCheckForTests,
@@ -89,10 +90,15 @@ if (!globalThis.ResizeObserver) {
 afterEach(() => {
   cleanup();
   resetViewport();
+  // First, before anything that can throw (`restoreHttpMock` reports unmocked requests by
+  // throwing): the cookie jar and `window.location` belong to the document, and a test that touched
+  // them (the CSRF echo, the reload of a rolled-back server) must not hand them to the next one.
+  clearCsrfCookie();
+  restorePageReload();
   /*
-   * Состояние сессии живёт в модулях (номер сессии, учётка, висящая проверка, чья сессия в кэше) и переживает
-   * размонтирование дерева. Не сбросив его, второй тест файла начинал бы с чужой сессии — и
-   * падал бы он, а не тот, кто её оставил.
+   * Состояние сессии живёт в модулях (номер сессии, учётка, висящая проверка, чья сессия в кэше) и
+   * переживает размонтирование дерева. Не сбросив его, второй тест файла начинал бы с чужой
+   * сессии — и падал бы он, а не тот, кто её оставил.
    */
   __resetAuthForTests();
   __resetSessionForTests();

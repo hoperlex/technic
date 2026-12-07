@@ -221,15 +221,23 @@ export async function send(path: string, options: RequestOptions): Promise<Respo
 /** What went wrong with a request, as far as «wait and ask again» is concerned. */
 export type FailureKind = 'maintenance' | 'unavailable' | 'other';
 
+/** 429: the rate limit of the session routes (10 a minute per address, shared with sign-in). */
+const RATE_LIMITED_STATUS = 429;
+
 /**
- * Whether waiting can cure the failure. No answer at all (`fetch` rejects with a `TypeError`) and
- * 502/503/504 can; the maintenance gate's 503 is told apart because the window has its own screen
- * and its own reset of the bootstrap, and a retry loop in front of it would never end.
+ * Whether waiting can cure the failure. No answer at all (`fetch` rejects with a `TypeError`),
+ * 502/503/504 and a 429 can; the maintenance gate's 503 is told apart because the window has its own
+ * screen and its own reset of the bootstrap, and a retry loop in front of it would never end.
+ *
+ * The 429 is here because a whole office sits behind one address: right after a deploy every tab
+ * reloads, all of them exchange a refresh cookie within a minute, and the limit refuses some. That
+ * says nothing about the session — it must neither end it nor show the login form, only wait.
  */
 export function failureKind(error: unknown): FailureKind {
   if (error instanceof TypeError) return 'unavailable';
   if (!isApiError(error)) return 'other';
   if (isMaintenanceModeResponse(error.status, error.code)) return 'maintenance';
+  if (error.status === RATE_LIMITED_STATUS) return 'unavailable';
   return isServerUnreachableStatus(error.status) ? 'unavailable' : 'other';
 }
 

@@ -8,7 +8,8 @@
  * exchange is not noticed by the test itself — only the shared check after the run catches an
  * unmocked request.
  */
-import type { AuthUser } from '@technic/contracts';
+import { vi } from 'vitest';
+import { PORTAL_CSRF_COOKIE_NAMES, type AuthUser } from '@technic/contracts';
 import { apiError, json, type MockResponse, type RouteMap } from './http';
 
 export const unauthorized = (): MockResponse =>
@@ -32,3 +33,42 @@ export const signedOutRoutes = (): RouteMap => ({
   'GET /auth/me': unauthorized,
   'POST /auth/session': noSession,
 });
+
+/**
+ * Put the CSRF cookie the way the server does: readable by script, on the bare name (the `__Host-`
+ * prefix needs `Secure`, which jsdom's plain-HTTP origin cannot carry).
+ */
+export function setCsrfCookie(value: string): void {
+  document.cookie = `${PORTAL_CSRF_COOKIE_NAMES[1]}=${value}; path=/`;
+}
+
+/** The jar of the document outlives a test: the CSRF value of one must not leak into the next. */
+export function clearCsrfCookie(): void {
+  document.cookie = `${PORTAL_CSRF_COOKIE_NAMES[1]}=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+}
+
+let restoreLocation: (() => void) | null = null;
+
+/**
+ * Replace `window.location` with a copy whose `reload` is a spy. jsdom does not let `reload` itself
+ * be spied on, and a real call would only print «not implemented: navigation». The copy keeps the
+ * values the transport reads (`origin`, `href`).
+ */
+export function stubPageReload(): () => void {
+  const original = window.location;
+  const reload = vi.fn();
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: { ...original, origin: original.origin, href: original.href, reload },
+  });
+  restoreLocation = () => {
+    Object.defineProperty(window, 'location', { configurable: true, value: original });
+    restoreLocation = null;
+  };
+  return reload;
+}
+
+/** Called after each test by `setup.ts`: a stubbed location must not outlive the test that stubbed it. */
+export function restorePageReload(): void {
+  restoreLocation?.();
+}

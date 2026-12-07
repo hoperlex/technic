@@ -20,7 +20,10 @@ export type SessionCheck =
   | { status: 'user'; user: unknown; id: string }
   /** No session, and no way to make one from what the browser holds. */
   | { status: 'signedOut' }
-  /** The server gave no verdict (a failover, a dropped connection): the session is as it was. */
+  /**
+   * The server gave no verdict (a failover, a dropped connection, the rate limit of the session
+   * routes): the session is as it was, and waiting can cure it.
+   */
   | { status: 'unavailable' }
   /** The portal is closed for maintenance; it has its own screen and its own reset of the bootstrap. */
   | { status: 'maintenance' }
