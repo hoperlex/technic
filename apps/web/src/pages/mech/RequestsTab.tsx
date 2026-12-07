@@ -9,7 +9,8 @@ import {
 } from '@technic/contracts';
 import { mechRequestKeys, mechRequestsApi } from '@entities/mech-request';
 import { useAuth } from '@entities/session';
-import { DataTable, FilterBar, PageTableLayout, SummaryBar, sortOptionsFrom } from '@shared/ui';
+import { FilterBar } from '@features/filter-bar';
+import { DataTable, PageTableLayout, SummaryBar, sortOptionsFrom } from '@shared/ui';
 import { useListParams, useOpenedRecord } from '@shared/lib';
 import { listQueryOptions } from '@shared/api';
 import { TabsExtra, useActiveTabKey } from '@shared/ui';

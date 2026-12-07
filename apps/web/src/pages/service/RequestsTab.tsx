@@ -11,7 +11,8 @@ import {
 import { serviceRequestKeys, serviceRequestsApi } from '@entities/service-request';
 import { officeEquipmentKeys } from '@entities/office-equipment';
 import { useAuth } from '@entities/session';
-import { DataTable, FilterBar, PageTableLayout, sortOptionsFrom } from '@shared/ui';
+import { FilterBar } from '@features/filter-bar';
+import { DataTable, PageTableLayout, sortOptionsFrom } from '@shared/ui';
 import { useIsMobile, useListParams, useOpenedRecord } from '@shared/lib';
 import { listQueryOptions } from '@shared/api';
 import { useActiveTabKey } from '@shared/ui';

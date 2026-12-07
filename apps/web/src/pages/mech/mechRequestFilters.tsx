@@ -18,8 +18,8 @@ import { flattenOptions, usePruneMissingFilters } from '@shared/lib';
  * The rental list's filters — **one description** for the desktop and the phone (ADR 0030).
  *
  * A strip assembled in markup next to a sheet built from descriptors drifts apart at the first
- * edit. Here the description is one, and the shared desktop strip (`FilterBar` in shared/ui) draws
- * from it too, so neither half can be forgotten.
+ * edit. Here the description is one, and the shared desktop strip (`FilterBar`,
+ * features/filter-bar) draws from it too, so neither half can be forgotten.
  *
  * Главное здесь — **два независимых фильтра вместо привычного одного** (Р20). У соседних модулей
  * заказчик один, и его пара колонок взаимоисключающа; у механизации площадка заполнена **всегда**

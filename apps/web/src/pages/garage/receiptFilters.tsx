@@ -10,8 +10,8 @@ import { usePruneMissingFilters } from '@shared/lib';
  * `docs/auto-part-receipts-plan.md`, §8; ADR 0030).
  *
  * A strip assembled in markup next to a sheet built from descriptors drifts apart at the first edit.
- * Here the description is one, and the shared desktop strip (`FilterBar` in shared/ui) draws from it
- * too, so neither half can be forgotten.
+ * Here the description is one, and the shared desktop strip (`FilterBar`, features/filter-bar)
+ * draws from it too, so neither half can be forgotten.
  *
  * A module apart from the tab: the tab has a length budget (`quality-budget.json`), and the vehicle
  * list with its query and the pruning of vanished values did not fit into it.

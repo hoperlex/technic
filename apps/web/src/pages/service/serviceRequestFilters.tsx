@@ -19,7 +19,8 @@ export { withoutPhoneHiddenParams } from './serviceFilterPhone';
  *
  * A strip assembled in markup next to a sheet built from descriptors drifts apart at the first edit:
  * a filter appears on the desktop and not in the sheet. Here the description is one, and the shared
- * desktop strip (`FilterBar` in shared/ui) draws from it too, so neither half can be forgotten.
+ * desktop strip (`FilterBar`, features/filter-bar) draws from it too, so neither half can be
+ * forgotten.
  *
  * This file takes the DECISIONS — which filters the list has, who is entitled to which and what goes
  * into the request; the strip only shows them and knows nothing of permissions or requests.

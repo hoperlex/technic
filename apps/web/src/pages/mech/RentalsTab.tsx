@@ -7,9 +7,9 @@ import {
 } from '@technic/contracts';
 import { mechRequestKeys, mechRequestsApi } from '@entities/mech-request';
 import { useAuth } from '@entities/session';
+import { FilterBar } from '@features/filter-bar';
 import {
   DataTable,
-  FilterBar,
   PageTableLayout,
   SummaryBar,
   sortOptionsFrom,

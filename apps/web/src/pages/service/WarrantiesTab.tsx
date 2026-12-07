@@ -10,13 +10,8 @@ import {
 import { objectRecordsQuery } from '@entities/object';
 import { departmentOptionsQuery } from '@entities/department';
 import { useAuth } from '@entities/session';
-import {
-  DataTable,
-  FilterBar,
-  PageTableLayout,
-  sortOptionsFrom,
-  type FilterDefinition,
-} from '@shared/ui';
+import { FilterBar } from '@features/filter-bar';
+import { DataTable, PageTableLayout, sortOptionsFrom, type FilterDefinition } from '@shared/ui';
 import { useListParams, usePruneMissingFilters } from '@shared/lib';
 import { listQueryOptions } from '@shared/api';
 import { OPEN_PARAM } from '@shared/lib';

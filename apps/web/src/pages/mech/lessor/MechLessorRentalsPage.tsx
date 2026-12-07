@@ -5,13 +5,8 @@ import { mechRequestKeys, mechRequestsApi } from '@entities/mech-request';
 import { useAuth } from '@entities/session';
 import { listQueryOptions } from '@shared/api';
 import { usePruneMissingFilters, useListParams } from '@shared/lib';
-import {
-  DataTable,
-  DeferredSearchInput,
-  FilterBar,
-  PageTableLayout,
-  sortOptionsFrom,
-} from '@shared/ui';
+import { FilterBar } from '@features/filter-bar';
+import { DataTable, DeferredSearchInput, PageTableLayout, sortOptionsFrom } from '@shared/ui';
 import {
   LESSOR_RECEIPT_OPTIONS,
   LESSOR_RENTAL_FILTER_FIELDS,

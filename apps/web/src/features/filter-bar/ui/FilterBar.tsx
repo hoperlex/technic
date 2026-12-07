@@ -1,8 +1,7 @@
 import type { ReactNode } from 'react';
 import { Checkbox, DatePicker, Input, Select, Space } from 'antd';
 import dayjs from 'dayjs';
-import { FilterReset } from './FilterReset';
-import { FILTER_OPTION_SEARCH_PROPS, type FilterDefinition } from './listControls';
+import { FILTER_OPTION_SEARCH_PROPS, FilterReset, type FilterDefinition } from '@shared/ui';
 
 const DATE = 'YYYY-MM-DD';
 
