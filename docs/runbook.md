@@ -133,6 +133,99 @@ set, all three running images match both that revision's tags and `:latest`, and
 passes its readiness check. A missing tag, mismatched image, or failed health keeps the R28 refusal;
 inspect the copied state and running release before retrying. Never create either mark by hand.
 
+### Portal cookie session (ADR 0261, stages 1s + 1a): rollback and smoke
+
+Stages 1s (the table `portal_sessions`, migration 0441) and 1a (the code) go in ONE deploy, so that
+deploy brings a migration. Neither a code-only `--previous` (the image before 1s refuses to start on
+the newer schema, see «Limit of code-only `--previous`») nor `--previous --restore-db` (check 3 of
+`restore_gate` refuses the pre-migration dump once the migration is applied) works. Two exits.
+
+**Precondition of exit (a), checked twice: before the push and right before `deploy-auto`.**
+`--previous` returns to the image deployed before, so a second migration brought by the same deploy
+would stay in `_migrations` and the old image would still refuse to start. The command must list
+exactly `apps/api/drizzle/0441_portal_sessions.sql`:
+
+```bash
+git diff --name-only <deployed>..<candidate> -- apps/api/drizzle
+```
+
+`<deployed>` is the `buildId` of `https://auto.su10.ru/version.json` (or what `deploy-auto --status`
+shows), `<candidate>` is the tip of origin/main, because `deploy-auto` deploys only that tip. Run it
+again right before the deploy: other streams may have pushed migrations after ours. If it fails
+then, exit (a) is gone — deploy anyway, accepting that the rollback is PITR alone, or hold the
+deploy and let the owner decide.
+
+**(a) Tear down the one migration by hand, then `deploy-auto --previous`.** It loses only the cookie
+sessions. The same deploy carries the nginx 1.30.8 web image (ADR 0260) unless that went earlier;
+rolling back rolls it back too, which is harmless. A fault right after the deploy has to be told
+apart: nginx shows as static files, headers or the maintenance stub, the cookie session as 401 or
+403 on API calls.
+
+1. Stop the services that use the table (`--previous` starts them again on the old image), and open
+   `psql` through `db-tools` with the migration URL, the owner of the table:
+
+   ```bash
+   docker compose -p technic stop technic-api technic-worker
+   docker compose -f deploy/docker-compose.yml -p technic run --rm db-tools sh -c \
+     'psql "${DATABASE_MIGRATION_URL:-$DATABASE_URL}"'
+   ```
+
+2. Run this transaction. `SET LOCAL lock_timeout` is there because `DROP TABLE` removes the foreign
+   key's triggers on `users` and takes ACCESS EXCLUSIVE on it: a stuck attempt ends after 10 s
+   instead of hanging. The `DO` block raises unless exactly one journal row was deleted, and an
+   error leaves the transaction aborted, so `COMMIT` then rolls everything back.
+
+   ```sql
+   BEGIN;
+   SET LOCAL lock_timeout = '10s';
+   DROP TABLE portal_sessions;
+   DO $$
+   DECLARE deleted integer;
+   BEGIN
+     DELETE FROM _migrations WHERE name = '0441_portal_sessions.sql';
+     GET DIAGNOSTICS deleted = ROW_COUNT;
+     IF deleted <> 1 THEN
+       RAISE EXCEPTION 'expected one journal row, deleted %', deleted;
+     END IF;
+   END
+   $$;
+   COMMIT;
+   ```
+
+3. `deploy-auto --previous`.
+
+Tabs already on the new client meet an older server: every request is a 401 and the exchange
+answers 404, which the new client reads as «the server is older than this client» and reloads once
+(a `sessionStorage` flag guards against a loop) into the old client. The old client continues on its
+refresh cookie, unless the last login or exchange is older than `REFRESH_TOKEN_TTL_SECONDS`
+(14 days), because the 1a client never rotates that cookie.
+
+**(b) PITR to before the migrations.** It loses every write made since the deploy.
+
+No file in `apps/api/teardown/` exists for this on purpose: `deploy-auto` takes a teardown in the
+image for an irreversible migration and refuses the ordinary path until the cutover protocol is
+followed, which is the wrong treatment for an additive table.
+
+From stage 1b on, a code-only `--previous` works only for a deploy that brings no migration at all;
+the 1b and 1c deploys check that `git diff --name-only <deployed>..<candidate> -- apps/api/drizzle`
+is empty first.
+
+**Deploy smoke, right after the 1a deploy.** With the cookie session every unsafe request of the
+portal passes the exact `Origin` check, so a `PUBLIC_ORIGIN` that drifted from the address people
+open (a server move) now refuses EVERY write, not only reload. The refresh route runs that check
+before it reads any credential, so this answers without a session:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://auto.su10.ru/api/v1/auth/refresh \
+  -H 'Origin: https://auto.su10.ru'
+```
+
+`401` is right. `403` is wrong: repeat it without `-o /dev/null`, and a body with
+`"code":"origin_mismatch"` means `PUBLIC_ORIGIN` no longer equals the address people open — fix it as
+in «Reload throws the user to the login form (`PUBLIC_ORIGIN`)». Write the `Origin` as a literal,
+the address people open, and never read it from `PUBLIC_ORIGIN`, or the check compares the value
+with itself.
+
 ### A migration fails with `canceling statement due to lock timeout`
 
 A migration that takes a strong lock on a live table (ACCESS EXCLUSIVE or SHARE ROW EXCLUSIVE; in
@@ -1489,6 +1582,11 @@ migrations of a deploy (and before the restart of `--previous`, `--restore-db`, 
 it compares `PUBLIC_ORIGIN` with the portal address (`HEALTH_EXTERNAL` in the script) and names both
 values and the fix on a foreign host, `http`, a trailing slash or a missing value; after the
 external health check it sends the first request below once and reports a `403`.
+
+Since the cookie session (ADR 0261) the same check also guards every unsafe request authenticated
+by the session cookie, and its refusal carries the code `origin_mismatch`: with a drifted
+`PUBLIC_ORIGIN` the portal loads and reads normally but every save, status change and upload
+registration answers 403. The check below is the same.
 
 Check, without a session and without secrets. The first command must print `401` (no cookie); `403`
 means the origin differs:

@@ -1,8 +1,8 @@
 # ADR 0261. Portal session in an httpOnly cookie with CSRF instead of an access token in the tab
 
 - Статус: Принято (07.12.2026) — owner decision D4 of the survey of 07.12.2026
-  ([plan](../sso-integration-plan.md)); stage 1s (the table) is built, stage 1a (the code) is next;
-  nothing is deployed
+  ([plan](../sso-integration-plan.md)); stage 1s (the table) and the server half of stage 1a are
+  built, the web half of 1a is next; nothing is deployed
 - Домены: доступ, каркас-портала, схема-и-выкат
 - Изменяет: [ADR 0229](0229-server-sent-events-for-portal-updates.md) — **decision 3** (the stream is
   authenticated by the session cookie like every request, not by `Authorization: Bearer`);
@@ -18,14 +18,20 @@
   [schema.ts](../../apps/api/src/db/schema.ts),
   [sessions.ts](../../apps/api/src/auth/sessions.ts),
   [plugin.ts](../../apps/api/src/auth/plugin.ts), [tokens.ts](../../apps/api/src/auth/tokens.ts),
+  [portal-sessions.ts](../../apps/api/src/auth/portal-sessions.ts),
   [cookies.ts](../../apps/api/src/lib/cookies.ts), [auth.ts](../../apps/api/src/routes/auth.ts),
-  [config.ts](../../apps/api/src/config.ts); portal —
+  [config.ts](../../apps/api/src/config.ts),
+  [portal-session.ts](../../packages/contracts/src/portal-session.ts); portal —
   [session.ts](../../apps/web/src/shared/api/session.ts),
   [http.ts](../../apps/web/src/shared/api/http.ts),
   [clientContract.ts](../../apps/web/src/shared/api/clientContract.ts),
   [authContext.tsx](../../apps/web/src/entities/session/model/authContext.tsx); deploy —
   [deploy-auto.sh](../../deploy/deploy-auto.sh), [runbook.md](../runbook.md); tests —
-  [portal-sessions-schema.db.test.ts](../../apps/api/test/portal-sessions-schema.db.test.ts)
+  [portal-sessions-schema.db.test.ts](../../apps/api/test/portal-sessions-schema.db.test.ts),
+  [portal-session.db.test.ts](../../apps/api/test/portal-session.db.test.ts),
+  [portal-session-exchange.db.test.ts](../../apps/api/test/portal-session-exchange.db.test.ts),
+  [portal-session-locking.db.test.ts](../../apps/api/test/portal-session-locking.db.test.ts),
+  [get-routes-that-write.test.ts](../../apps/api/test/get-routes-that-write.test.ts)
 
 ## Context
 
@@ -89,9 +95,15 @@ first.
    - **Who creates and who revokes.** Login and the exchange create a session. Change-password
      revokes all of the user's sessions in both tables, then creates a new portal session (`users`
      `FOR SHARE` first) and sets both cookies; in 1a it still returns the access token and the
-     refresh cookie for old tabs. Password-reset confirm only revokes.
+     refresh cookie for old tabs, and the new session is bound to the NEW refresh family issued in
+     the same transaction, like a login's (so a logout of an old tab reaches it). Password-reset
+     confirm only revokes.
 
-2. **Cookie.** httpOnly, `SameSite=Lax`, `Path=/`; `Secure` and the `__Host-` name prefix in
+2. **Cookie.** Named `technic_session` and, for the CSRF cookie of decision 3, `technic_csrf`
+   (constants `PORTAL_SESSION_COOKIE`, `PORTAL_CSRF_COOKIE` in
+   [portal-session.ts](../../packages/contracts/src/portal-session.ts), which the server and the
+   portal both import). httpOnly, `SameSite=Lax`, `Path=/`; `Secure` and the `__Host-` name prefix
+   (`__Host-technic_session`, `__Host-technic_csrf`) in
    production only, following `config.isProd` as the refresh cookie does: the stand serves plain
    HTTP on 8080, where a `Secure` cookie would never come back. The token is opaque, so the cookie
    is not signed (a signature broke the refresh cookie once). Both cookies — this one and the CSRF
@@ -100,7 +112,9 @@ first.
    and not only until the first day's deadline.
 
 3. **CSRF on every unsafe method (POST, PUT, PATCH, DELETE) of a cookie-authenticated request.**
-   Two checks, both required:
+   «Unsafe» is defined by exclusion in the code: everything but GET, HEAD and OPTIONS, so a
+   method nobody thought of is protected too (`isUnsafeMethod` in
+   [cookies.ts](../../apps/api/src/lib/cookies.ts)). Two checks, both required:
    - the exact `Origin` check, which today guards `/auth/refresh` and `/auth/logout`
      (`assertCookieOrigin`), extended to all such requests. The helper keeps its behaviour of
      checking in production only;
@@ -127,13 +141,20 @@ first.
 
 4. **GET is not safe here either.** Some GET routes write (the subsection below), and with a cookie
    a cross-site navigation — or any `*.su10.ru` page, which `SameSite=Lax` counts as same-site —
-   could trigger them. So every cookie-authenticated request, whatever the method, is refused when
-   `Sec-Fetch-Site` is present and is not `same-origin` or `none`. The check needs no
+   could trigger them. So every cookie-authenticated request, whatever the method, is refused with
+   403 `cross_site_refused` when `Sec-Fetch-Site` is present and is not `same-origin` or `none`.
+   The check needs no
    `PUBLIC_ORIGIN`, so unlike the `Origin` check it holds in every environment. `/api/auth/oidc/*`
    (stage 3) will be exempt: the callback arrives from su10 by design.
 
-   **GET routes that write.** The inventory at stage 1s; the same refusal covers all of them, and
-   stage 1a completes the list by a scan of the registered GET routes and keeps it checked:
+   **GET routes that write.** The inventory; the same refusal covers all of them. Stage 1a scanned
+   the source of every `r.get(` handler under `apps/api/src/routes` for a direct audit write,
+   `queueMail` or a drizzle `insert`, `update` or `delete`, and found no route beyond this list;
+   [get-routes-that-write.test.ts](../../apps/api/test/get-routes-that-write.test.ts) keeps it
+   checked: a new GET handler that writes fails it until it is added here and to the test. The scan
+   sees direct writes only. A handler that writes through a helper is invisible to it, which is why
+   the denied-access hook is on the list by hand, and so is every cookie request's slide of the
+   session (decision 1), which is a write too and needs no list:
    - `GET /api/v1/waybills/:id/print` — audit `waybill.print`, which sets the «напечатан» mark,
      and a render of up to 165 s;
    - `GET /api/v1/waybills/:id/export` — audit `waybill.export`;
@@ -427,6 +448,56 @@ first.
     is empty. Under it, 1b → 1a signs nobody out, because 1a reads sessions; past 1a after 1b,
     everyone who signed in since 1b has no refresh token and signs in again — avoid.
 
+12. **Names, codes and what the server does with them — one place.** The constants live in
+    [portal-session.ts](../../packages/contracts/src/portal-session.ts) of `packages/contracts`;
+    the server and the portal import them, and neither may spell them again.
+
+    | What                            | Name                                                               |
+    | ------------------------------- | ------------------------------------------------------------------ |
+    | session cookie                  | `technic_session`, production `__Host-technic_session` (httpOnly)  |
+    | CSRF cookie                     | `technic_csrf`, production `__Host-technic_csrf` (script-readable) |
+    | CSRF header, request            | `X-CSRF-Token`                                                     |
+    | rights-changed header, response | `X-Auth-Changed: 1`                                                |
+    | background mark, request        | `X-Background: 1` (the server does not read it before stage 3)     |
+
+    | Code                 | Status                                          | Where it comes from                                                                           |
+    | -------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------- |
+    | `origin_mismatch`    | 403                                             | the exact `Origin` check, production only; also `/auth/refresh`, `/auth/logout`, the exchange |
+    | `csrf_failed`        | 403                                             | missing or wrong `X-CSRF-Token` of a cookie-authenticated unsafe request                      |
+    | `cross_site_refused` | 403                                             | `Sec-Fetch-Site` neither `same-origin` nor `none`; any method                                 |
+    | `refresh_in_flight`  | 401 from the exchange, 503 from `/auth/refresh` | a token replaced less than 30 s ago                                                           |
+    | `no_session`         | 401                                             | the exchange has no usable refresh cookie (absent, unknown, expired)                          |
+
+    A session that is unknown, revoked, idle, past its absolute deadline or not `password` is a
+    plain 401 `unauthorized`; a refresh token that is reused is a plain 401 too. **No 401 of the
+    guard clears a cookie**: it may come from a race, with another tab having replaced the cookie
+    (decision 9), and clearing would delete the new one.
+
+    **The exchange, as built.** `POST /api/v1/auth/session` answers 204 with no body.
+    - It runs the `Origin` and `Sec-Fetch-Site` checks first, then looks the refresh token up
+      without a lock to learn whose it is. An absent cookie answers 401 `no_session`; an unknown
+      one answers the same and is cleared.
+    - A session cookie that resolves to a live `password` row of the SAME user makes it a no-op:
+      204, no cookies, nothing written. Any other session cookie is ignored.
+    - The account then passes the checks of `/auth/refresh` (`loadPrincipal`: not archived, active,
+      a living driver card) BEFORE anything is rotated, so a dead account costs no state change;
+      otherwise 401 and the refresh cookie is cleared.
+    - Then one transaction in the lock order: the rotation of decision 6 and the insert of the
+      portal session bound to the family. 204 carries the new refresh cookie (`Path=/api/v1/auth`)
+      and both session cookies. The outcomes of the rotation are the 30 s rule's: 401
+      `refresh_in_flight` keeps the cookie, 401 `unauthorized` for reuse and 401 `no_session` for
+      an unknown or expired token clear it.
+    - It is not exempt from the maintenance gate, and the client-contract gate applies to it.
+
+    **`/auth/refresh`, as built.** With a refresh cookie it rotates, as before. A token replaced
+    less than 30 s ago answers 503 `refresh_in_flight` and KEEPS the cookie, unless the request
+    carries a live `password` session cookie born with the same refresh family, in which case the
+    access token is minted from it. An unknown or expired token, or no refresh cookie at all, mints
+    from any live `password` session cookie. A reused token never mints. The mint answers like a
+    rotation (access token, `expiresIn`, user), issues no refresh cookie, runs the `Sec-Fetch-Site`
+    refusal and the slide of decision 1, and needs no CSRF header, because the old client sends
+    none.
+
 ## Alternatives
 
 - **Keep the access token in the tab and add a cookie only for the single sign-on.** Rejected by
@@ -454,5 +525,9 @@ first.
   with `origin_mismatch` means `PUBLIC_ORIGIN` no longer equals the address people open, and every
   unsafe request of the portal is being refused. The `Origin` is written as a literal — the address
   people open — and never read from `PUBLIC_ORIGIN`, or the check would compare the value with
-  itself. The runbook line comes with stage 1a.
+  itself. The command is in the runbook («Portal cookie session», next to the rollback).
+- **Follow-up: no cleanup job for `portal_sessions`.** Since nothing deletes `refresh_sessions` rows,
+  nothing deletes revoked and expired portal sessions either. A row costs a few hundred bytes and
+  the table is read by token hash and by user, so it is not urgent, but the two tables should get
+  one retention job together; it is not part of stage 1.
 - The repository is public: this ADR names the technique and the configuration key, never a value.
