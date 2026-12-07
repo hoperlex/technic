@@ -1,0 +1,222 @@
+import { createHmac } from 'node:crypto';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+
+/**
+ * The cookie helpers and the row-less checks of the portal cookie session (ADR 0261): names,
+ * attributes, the CSRF value and the three refusals. No database: every function here is a pure
+ * function of the request and the configuration.
+ *
+ * `assertCookieOrigin` has its own file (`cookie-origin.test.ts`).
+ */
+
+const SECRET = 'unit-test-csrf-secret-0123456789';
+const cfg = {
+  isProd: false,
+  publicOrigin: 'https://auto.su10.ru',
+  auth: { csrfSecret: SECRET },
+};
+vi.mock('../src/config', () => ({ config: cfg }));
+
+const {
+  assertCsrfToken,
+  assertSameSiteFetch,
+  clearPortalSessionCookies,
+  csrfTokenFor,
+  isUnsafeMethod,
+  readPortalSessionCookie,
+  setPortalSessionCookies,
+} = await import('../src/lib/cookies');
+
+interface Call {
+  name: string;
+  value: string;
+  opts: Record<string, unknown>;
+}
+
+function fakeReply() {
+  const set: Call[] = [];
+  const cleared: Call[] = [];
+  const reply = {
+    setCookie: (name: string, value: string, opts: Record<string, unknown>) => {
+      set.push({ name, value, opts });
+      return reply;
+    },
+    clearCookie: (name: string, opts: Record<string, unknown>) => {
+      cleared.push({ name, value: '', opts });
+      return reply;
+    },
+  };
+  return { reply: reply as unknown as FastifyReply, set, cleared };
+}
+
+function fakeRequest(options: {
+  headers?: Record<string, string>;
+  cookies?: Record<string, string> | null;
+  method?: string;
+}) {
+  const warn = vi.fn();
+  const req = {
+    headers: options.headers ?? {},
+    cookies: options.cookies === undefined ? {} : options.cookies,
+    method: options.method ?? 'GET',
+    log: { warn },
+  };
+  return { req: req as unknown as FastifyRequest, warn };
+}
+
+beforeEach(() => {
+  cfg.isProd = false;
+});
+
+describe('csrfTokenFor', () => {
+  it('is the HMAC of the session id under CSRF_SECRET, in base64url', () => {
+    // Computed independently of the implementation: a value taken from the code under test would
+    // agree with it whatever it did.
+    const expected = createHmac('sha256', SECRET).update('session-1').digest('base64url');
+    expect(csrfTokenFor('session-1')).toBe(expected);
+  });
+
+  it('differs per session and per secret', () => {
+    expect(csrfTokenFor('a')).not.toBe(csrfTokenFor('b'));
+    const before = csrfTokenFor('a');
+    cfg.auth.csrfSecret = 'another-secret-0123456789abcdef';
+    try {
+      expect(csrfTokenFor('a')).not.toBe(before);
+    } finally {
+      cfg.auth.csrfSecret = SECRET;
+    }
+  });
+});
+
+describe('setPortalSessionCookies', () => {
+  const expiresAt = new Date('2026-12-21T10:00:00.000Z');
+
+  it('sets an httpOnly session cookie and a script-readable CSRF cookie, bare names outside production', () => {
+    const { reply, set } = fakeReply();
+    setPortalSessionCookies(reply, { id: 'sid', token: 'tok', idleExpiresAt: expiresAt });
+    expect(set).toEqual([
+      {
+        name: 'technic_session',
+        value: 'tok',
+        opts: { secure: false, sameSite: 'lax', path: '/', expires: expiresAt, httpOnly: true },
+      },
+      {
+        name: 'technic_csrf',
+        value: csrfTokenFor('sid'),
+        opts: { secure: false, sameSite: 'lax', path: '/', expires: expiresAt, httpOnly: false },
+      },
+    ]);
+  });
+
+  it('is Secure with the __Host- prefix in production', () => {
+    cfg.isProd = true;
+    const { reply, set } = fakeReply();
+    setPortalSessionCookies(reply, { id: 'sid', token: 'tok', idleExpiresAt: expiresAt });
+    expect(set.map((c) => c.name)).toEqual(['__Host-technic_session', '__Host-technic_csrf']);
+    expect(set.every((c) => c.opts.secure === true && c.opts.path === '/')).toBe(true);
+    // `__Host-` forbids a Domain attribute: the browser drops the cookie if there is one.
+    expect(set.some((c) => 'domain' in c.opts)).toBe(false);
+  });
+});
+
+describe('clearPortalSessionCookies', () => {
+  it('clears both cookies on the path they were set on', () => {
+    cfg.isProd = true;
+    const { reply, cleared } = fakeReply();
+    clearPortalSessionCookies(reply);
+    expect(cleared.map((c) => c.name)).toEqual(['__Host-technic_session', '__Host-technic_csrf']);
+    expect(cleared.every((c) => c.opts.path === '/' && c.opts.secure === true)).toBe(true);
+  });
+});
+
+describe('readPortalSessionCookie', () => {
+  it('reads the name of the current environment and ignores the other one', () => {
+    const { req } = fakeRequest({
+      cookies: { technic_session: 'dev', '__Host-technic_session': 'prod' },
+    });
+    expect(readPortalSessionCookie(req)).toBe('dev');
+    cfg.isProd = true;
+    expect(readPortalSessionCookie(req)).toBe('prod');
+  });
+
+  it('answers null for no cookie, an empty cookie and a request without a cookie jar', () => {
+    expect(readPortalSessionCookie(fakeRequest({ cookies: {} }).req)).toBeNull();
+    expect(
+      readPortalSessionCookie(fakeRequest({ cookies: { technic_session: '' } }).req),
+    ).toBeNull();
+    expect(readPortalSessionCookie(fakeRequest({ cookies: null }).req)).toBeNull();
+  });
+});
+
+describe('isUnsafeMethod', () => {
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE', 'post'])('%s owes CSRF', (m) => {
+    expect(isUnsafeMethod(m)).toBe(true);
+  });
+  it.each(['GET', 'HEAD', 'OPTIONS'])('%s does not', (m) => {
+    expect(isUnsafeMethod(m)).toBe(false);
+  });
+});
+
+describe('assertCsrfToken', () => {
+  const sessionId = 'session-1';
+
+  it('lets the session own value through', () => {
+    const { req, warn } = fakeRequest({ headers: { 'x-csrf-token': csrfTokenFor(sessionId) } });
+    expect(() => assertCsrfToken(req, sessionId)).not.toThrow();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['empty', ''],
+    ['of another session', csrfTokenFor('session-2')],
+    ['too short', 'abc'],
+    ['too long', `${csrfTokenFor(sessionId)}x`],
+  ])('refuses a value that is %s with csrf_failed', (_label, value) => {
+    const headers: Record<string, string> = value === undefined ? {} : { 'x-csrf-token': value };
+    const { req } = fakeRequest({ headers });
+    expect(() => assertCsrfToken(req, sessionId)).toThrow(
+      expect.objectContaining({ statusCode: 403, code: 'csrf_failed' }),
+    );
+  });
+
+  it('logs which input failed and never the values', () => {
+    const sent = 'attacker-chosen-value';
+    const { req, warn } = fakeRequest({ headers: { 'x-csrf-token': sent } });
+    expect(() => assertCsrfToken(req, sessionId)).toThrow();
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain('mismatch');
+    expect(logged).not.toContain(sent);
+    expect(logged).not.toContain(csrfTokenFor(sessionId));
+  });
+});
+
+describe('assertSameSiteFetch', () => {
+  it.each([undefined, 'same-origin', 'none'])('passes %s', (site) => {
+    const headers: Record<string, string> = site === undefined ? {} : { 'sec-fetch-site': site };
+    expect(() => assertSameSiteFetch(fakeRequest({ headers }).req)).not.toThrow();
+  });
+
+  it.each(['cross-site', 'same-site', 'anything-else', ''])(
+    'refuses %j with cross_site_refused',
+    (site) => {
+      const { req, warn } = fakeRequest({ headers: { 'sec-fetch-site': site } });
+      expect(() => assertSameSiteFetch(req)).toThrow(
+        expect.objectContaining({ statusCode: 403, code: 'cross_site_refused' }),
+      );
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ check: 'sec-fetch-site' }),
+        expect.any(String),
+      );
+    },
+  );
+
+  it('holds in production and outside it alike', () => {
+    for (const isProd of [false, true]) {
+      cfg.isProd = isProd;
+      const { req } = fakeRequest({ headers: { 'sec-fetch-site': 'cross-site' } });
+      expect(() => assertSameSiteFetch(req)).toThrow();
+    }
+  });
+});
