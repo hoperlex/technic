@@ -15,10 +15,11 @@ import type { Plugin } from 'vite';
  * either: the renderer runs with `useWasm: false`, and the JS fallbacks below take the place of the
  * WebAssembly decoders.
  *
- * WHY `.js` AND NOT THE PACKAGE'S `.mjs`. The web container is `nginx:1.27-alpine`, whose
- * `mime.types` has no `mjs`: such a file goes out as `application/octet-stream`, and with
- * `X-Content-Type-Options: nosniff` a browser refuses to start a module worker from it. The bytes
- * are the same; only the name decides the type nginx sends.
+ * WHY `.js` AND NOT THE PACKAGE'S `.mjs`. The web container's nginx (`deploy/Dockerfile.web`;
+ * checked on 1.27-alpine and 1.30.8-alpine, ADR 0260) has no `mjs` in its `mime.types`: such a
+ * file goes out as `application/octet-stream`, and with `X-Content-Type-Options: nosniff` a
+ * browser refuses to start a module worker from it. The bytes are the same; only the name decides
+ * the type nginx sends.
  *
  * WHY A VERSIONED DIRECTORY UNDER `assets/`. Everything under `/assets/` is cached as immutable by
  * `deploy/nginx/spa.conf`; the package version in the path is the cache key, so an upgrade of

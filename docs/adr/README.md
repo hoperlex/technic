@@ -6,7 +6,7 @@
 
 Как читать строку: номер · заголовок · статус · «изменён/отменён» следующими решениями (в скобках — граница, если решение правится не целиком) · миграции · пути, названные областью. **⛔ стоит только у решения, которое само объявило себя отменённым или заменённым.** Входящая связь показывает, кто его правил, но насколько — знает лишь текст самого решения: ADR 0141 отменяет приём ADR 0053 в модуле оргтехники, а в вывозе мусора тот приём работает.
 
-Решений: 259. Доменов: 16.
+Решений: 260. Доменов: 16.
 
 ## ⚠ Номера, занятые дважды
 
@@ -386,7 +386,7 @@
 - [0229](0229-server-sent-events-for-portal-updates.md) — Server-sent events for portal updates · код: `apps/web/src/shared/api/session.ts`, `apps/web/src/shared/api/http.ts`, `apps/web/src/shared/config/query.ts`, `apps/web/quality-budget.json`, `apps/api/src/auth/plugin.ts`, `packages/contracts/src/feature-flags.ts`, `deploy/nginx/spa.conf`, `deploy/nginx/technic.conf`
 - [0230](0230-request-local-drafts.md) — Request forms keep local drafts across a lost connection · изменён 0247 · код: `apps/web/src/shared/lib/localFormDraftStore.ts`, `apps/web/src/shared/lib/useLocalFormDraft.tsx`, `apps/web/src/shared/lib/localFormDraftDates.ts`, `apps/web/src/shared/ui/LocalFormDraftNotice.tsx`, `apps/web/src/features/vehicle-request-editor/model/localDraft.ts`, `apps/web/src/widgets/vehicle-request-editor/model/useVehicleRequestDraftRecovery.ts`, `apps/web/src/features/waste-request-editor/model/useWasteRequestEditor.tsx`, `apps/web/src/pages/mech/MechRequestForm.tsx`, `apps/web/src/pages/service/ServiceRequestForm.tsx`, `apps/web/src/features/weekly-request-create/model/useWeeklyRequestCreate.tsx`, `apps/web/src/widgets/weekly-request-workspace/model/useWeeklyCompositionDraft.ts`
 
-## схема-и-выкат (16)
+## схема-и-выкат (17)
 
 - [0077](0077-release-notes.md) — Журнал обновлений: выпуск как логический блок, а не отрезок календаря · изменён 0191 · код: `apps/web/src/shared/lib/useVersionCheck.ts`, `apps/web/src/components/AppUpdateBanner.tsx`, `packages/contracts/src/releases.ts`, `apps/api/src/routes/releases.ts`
 - [0157](0157-maintenance-mode.md) — Портал закрывается на окно работ переменной окружения, а токены гасятся эпохой по `iat` · код: `apps/api/src/lib/maintenance.ts`, `apps/api/src/config.ts`, `apps/api/src/app.ts`, `apps/api/src/auth/tokens.ts`, `apps/api/src/auth/plugin.ts`, `apps/web/src/shared/api/maintenance.ts`, `apps/web/src/app/MaintenanceBoundary.tsx`, `apps/web/src/shared/api/http.ts`, `apps/web/src/main.tsx`, `apps/web/src/entities/session/model/authContext.tsx`, `apps/web/src/shared/api/clientContract.ts`, `deploy/nginx/spa.conf`, `deploy/nginx/maintenance.html`, `deploy/Dockerfile.web`, `deploy/docker-compose.yml`, `deploy/docker-compose.stand.yml`, `deploy/deploy-auto.sh`
@@ -404,6 +404,7 @@
 - [0233](0233-database-pool-deadlines-and-self-restart.md) — Database pool deadlines, dropping dead clients and restarting a stuck process · код: `apps/api/src/db/bounded-pool.ts`, `apps/api/src/db/client.ts`, `apps/api/src/lib/pg-error.ts`, `apps/api/src/lib/error-handler.ts`, `apps/api/src/lib/readiness-watch.ts`, `apps/api/src/server.ts`, `apps/api/src/routes/auth.ts`, `apps/api/src/config.ts`, `apps/worker/src/db-pool.ts`, `apps/worker/src/index.ts`, `apps/worker/src/loop-watch.ts`, `apps/web/src/shared/api/session.ts`, `apps/web/src/shared/api/http.ts`, `apps/web/src/entities/session/model/authContext.tsx`, `apps/web/src/app/routing/ProtectedRoute.tsx`, `apps/web/bundle-budget.json`
 - [0244](0244-idle-shift-reading.md) — «Не работал»: the driver closes a shift without work, the garage checks it · реализовано · код: `packages/contracts/src/vehicle-readings.ts`, `apps/api/src/db/schema.ts`, `apps/api/drizzle/0412_reading_kind_idle.sql`, `apps/api/drizzle/0413_reading_idle_reason.sql`, `apps/api/src/services/readings.ts`, `apps/api/src/services/readings-expected.ts`, `apps/api/src/services/readings-aggregate.ts`, `apps/api/src/services/readings-idle.ts`, `apps/api/src/services/readings-intake.ts`, `apps/api/src/services/shift-driver-days.ts`, `apps/web/src/pages/driver/DriverIdleSwitch.tsx`, `apps/web/src/pages/driver/draftStore.ts`, `apps/web/src/shared/api/clientContract.ts`
 - [0256](0256-office-equipment-it-profile-own-requests-no-distribution.md) — The IT profile of office equipment: only its own requests, no distribution («Профиль ИТ оргтехники: только назначенные заявки, без распределения») · реализовано · код: `packages/contracts/src/permissions.ts`, `apps/api/src/lib/access.ts`, `apps/api/src/routes/service-requests.ts`, `apps/api/test/service-executor-scope.db.test.ts`, `apps/api/test/service-it-assign-drop.db.test.ts`, `apps/api/test/office-equipment-profiles.db.test.ts`, `apps/api/test/service-corridors.test.ts`, `apps/api/test/access-matrix.test.ts`, `apps/api/test/permissions.test.ts`
+- [0260](0260-web-container-nginx-1-30-8.md) — The web container runs nginx 1.30.8, pinned to the exact release · реализовано · код: `deploy/Dockerfile.web`, `deploy/nginx/spa.conf`, `apps/web/scripts/pdfjs-assets.ts`, `apps/api/test/deploy-config.test.ts`
 
 ## качество (8)
 

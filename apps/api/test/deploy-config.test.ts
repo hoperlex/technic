@@ -418,10 +418,11 @@ describe('режим техработ: spa.conf раздаёт статус и �
   });
 
   it('заглушка живёт в собственной точной локации', () => {
-    // Иначе внутренний редирект error_page возвращается в `location /`, снова встречает `if` и
-    // получает 503, а повторно обрабатывать error_page nginx по умолчанию не станет
-    // (recursive_error_pages off). Проверено на nginx:1.27-alpine: без этой локации навигация в
-    // окне отвечает служебной страницей «503 Service Temporarily Unavailable» — объявления нет.
+    // Otherwise the internal redirect of error_page returns to `location /`, meets the `if` again
+    // and gets 503, and nginx does not process error_page a second time by default
+    // (recursive_error_pages off). Verified on nginx:1.27-alpine and 1.30.8-alpine (ADR 0260):
+    // without this location navigation in the window answers with the bare "503 Service
+    // Temporarily Unavailable" page, and the announcement is never shown.
     const block = locationBody(conf, /location\s+=\s+\/maintenance\.html\b/);
     expect(block, `${WEB_CONF}: нет локации = /maintenance.html — error_page зациклится`).not.toBe(
       null,

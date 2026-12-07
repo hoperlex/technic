@@ -914,6 +914,27 @@ reads «Прикрепить счёт» / «Проверить счёт» (no «
 «За что ставка». A tab opened before the deploy shows a day-rate rental without its unit until it
 reloads; that is display only.
 
+### Web container on nginx 1.30.8 (ADR 0260)
+
+No manual step. The deploy builds `technic-web` on `nginx:1.30.8-alpine` instead of 1.27.5. The
+first build after it downloads the base image from Docker Hub (about 30 MB). Docker Hub is already
+reachable, since deploy-auto pulls `postgres:17` on every run. `spa.conf` is unchanged, and the
+release has no migration and no release entry.
+
+After the restart:
+
+```bash
+docker exec technic-web nginx -v   # nginx version: nginx/1.30.8
+docker exec technic-web nginx -t   # syntax is ok, test is successful
+```
+
+deploy-auto's own probes of `version.json` and `/maintenance.json` pass as before. Users see no
+difference. The only change on the wire is between nginx and the API: the API no longer receives
+`Connection: close`, and connections are still not reused (ADR 0260, decision 3).
+
+If the web container misbehaves, `deploy-auto --previous` brings back the previous image (nginx
+1.27.5). The schema is not involved, so `--restore-db` is not needed.
+
 ### Документ выполненных работ и автосогласование оргтехники (ADR 0208)
 
 Оба рабочих ключа включены миграцией `0341`: `service_estimate_document_mode` открывает подачу
