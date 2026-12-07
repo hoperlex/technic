@@ -62,6 +62,7 @@ describe('the rights-changed signal', () => {
     expect(http.countOf('GET /auth/me')).toBe(2);
     // The re-read is the portal's own, not a person's action.
     expect(http.lastCall('GET /auth/me')!.headers.get('x-background')).toBe('1');
+    expect(http.lastCall('GET /auth/me')!.headers.has('x-expected-user')).toBe(false);
   });
 
   it('an error answer carries it as well', async () => {

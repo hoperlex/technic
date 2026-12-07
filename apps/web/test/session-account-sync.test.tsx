@@ -244,8 +244,10 @@ describe('a look at the tab that comes back to the screen', () => {
     later(31_000);
     setVisibility('visible');
     await waitFor(() => expect(http.countOf('GET /auth/me')).toBe(2));
-    // Not a person's action: the tab was merely looked at.
+    // Not a person's action: the tab was merely looked at. And it makes no claim about whose it is —
+    // asking who is signed in is how a tab finds out that it is wrong.
     expect(http.calls[1]!.headers.get('X-Background')).toBe('1');
+    expect(http.calls[1]!.headers.has('X-Expected-User')).toBe(false);
 
     // Within the next thirty seconds, however many times the person switches windows.
     later(5_000);
