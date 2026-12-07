@@ -146,7 +146,9 @@ deploy.
     is ignored for it, and CSRF does not apply (a Bearer header is not ambient);
   - a tab with a valid refresh cookie and no session cookie exchanges it once
     (`POST /api/v1/auth/session`) for a session **without** revoking the refresh family, so the old
-    tab keeps rotating it;
+    tab keeps rotating it (07.12.2026, as built: the exchange rotates the token within its family and
+    binds the session to it, so a stolen refresh cookie stays visible to reuse detection; the 30 s
+    in-flight rule — ADR 0261 decisions 6 and 12);
   - `/auth/refresh` also accepts a live session cookie and mints an access token from it;
   - `/auth/login` returns the access token, the refresh cookie and the session cookie (an old login
     page needs the first two);
