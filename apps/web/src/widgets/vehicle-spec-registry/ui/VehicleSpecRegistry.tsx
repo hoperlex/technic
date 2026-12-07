@@ -158,7 +158,7 @@ export function VehicleSpecRegistry({ create, edit, toggle, togglePending, purge
       onChange: (isActive) => patchParams({ isActive }),
     },
   ];
-  // Enter on both sides (owner, 07.12.2026, X4): a pause in typing a code fetched a useless page.
+  // Enter on both sides (ADR 0262, decision 5): a pause in typing a code fetched a useless page.
   const applySearch = (search: string | undefined) => patchParams({ search });
   // Spec card on a phone (ADR 0042): the name with its unit is how the characteristic is called,
   // followed by value bounds and the number of types it is already attached to.

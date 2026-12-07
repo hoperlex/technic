@@ -25,8 +25,8 @@ import { userOptionsQuery } from '@entities/user-account';
  * and a filter bar must not promise a time machine.
  *
  * Kept in a module of its own: there are about ten fields. One description draws the desktop strip
- * and the phone sheet (ADR 0030); the search leads the strip on the desktop (owner, 07.12.2026, X3)
- * and is the panel's line on the phone.
+ * and the phone sheet (ADR 0262); the search leads the strip on the desktop (it stood first there,
+ * decision 4) and is the panel's line on the phone.
  */
 
 /** The account narrowing the log: the id for the query, the name for the field label. */
@@ -234,7 +234,7 @@ export function useUserAuditFilters({ params, apply, target, onTargetChange }: A
       options: archiveOptions,
       width: 190,
       searchable: false,
-      // «Любые учётки» is a choice, not an empty field (owner, 07.12.2026, X5): the strip cannot
+      // «Любые учётки» is a choice, not an empty field (ADR 0262, decision 6): the strip cannot
       // empty it, and the phone badge does not count it.
       clearable: false,
       isActive: (params.targetArchive ?? 'include') !== 'include',

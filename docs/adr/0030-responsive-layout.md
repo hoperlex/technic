@@ -1,6 +1,8 @@
 # ADR 0030. Адаптивная вёрстка: мобильный режим поверх десктопа, а не вместо него
 
 - Статус: Принято
+- Изменён: [ADR 0262](0262-filter-bar-one-description.md) — п. 4 в части извлечения описаний
+  фильтров: для полосы фильтров десктопа условие «прежний DOM и прежние пропсы» снято
 - Связано: `apps/web/index.html`, `apps/web/src/hooks/useIsMobile.ts`,
   `apps/web/src/styles.css`, `apps/web/src/theme.ts`, `apps/web/src/main.tsx`,
   `apps/web/src/components/AppLayout.tsx`, `apps/web/src/components/DataTable.tsx`,
@@ -54,6 +56,10 @@
    та же ссылка на объект, что и раньше. Допускается поведенчески нейтральное извлечение
    конфигурации (описания фильтров, опции сортировки) при условии, что десктопный рендер даёт
    прежний DOM и прежние пропсы.
+   *(Changed by [ADR 0262](0262-filter-bar-one-description.md): for the filter strip the condition
+   is lifted. One `FilterDefinition[]` now draws both the desktop strip and the phone sheet, so the
+   strip may differ from the hand-made one where the owner chose it, point by point, in that ADR;
+   everything else on the desktop stays as it was.)*
 
 5. **Заявки на телефоне — карточками, справочники — таблицей с прокруткой.**
    *(Пересмотрено [ADR 0042](0042-directories-on-phone.md): справочники и список пользователей

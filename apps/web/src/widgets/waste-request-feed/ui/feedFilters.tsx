@@ -23,8 +23,9 @@ function stripFilters(options: WasteFilterOptions): FilterDefinition[] {
       kind: 'select',
       key: 'objectId',
       label: 'Объект',
-      // «Все объекты» is a chosen option on the strip, not an empty field (owner, 07.12.2026, X5);
-      // the sheet does not list it — it clears the field instead.
+      // «Все объекты» is a chosen option on the strip, not an empty field (ADR 0262, decision 6): the
+      // stand-in '' is the same value in the request, and the sheet does not list it — it clears the
+      // field instead.
       value: options.objects.value,
       options: options.objects.options,
       allOption: { value: '', label: 'Все объекты' },
@@ -115,7 +116,7 @@ function stripFilters(options: WasteFilterOptions): FilterDefinition[] {
 
 /**
  * The request number: a search field on the desktop, a text filter in the sheet, one description
- * with the two hints (owner, 07.12.2026, X6).
+ * with the two hints: the strip's own wording and the sheet's (ADR 0262, decisions 7 and 15).
  */
 function numFilter(options: WasteFilterOptions): Extract<FilterDefinition, { kind: 'text' }> {
   return {
@@ -136,14 +137,16 @@ const TICKET_REVIEW_HINT =
  * The desktop strip. Two fields stand after the described ones, in the strip's extra slot:
  *
  * - «Требуют разбора» stays a button with its tooltip here and a switch in the sheet — the one
- *   field of the feed described twice (owner, 07.12.2026): a strip checkbox would lose the tooltip.
+ *   field of the feed described twice (ADR 0262, decision 15): a strip checkbox would lose the
+ *   tooltip.
  *   It is the working registry of whoever checks the paper (ADR 0114, Р24), behind its own right
  *   (Р25). A request with no discrepancy at all is still selected while its tickets are
  *   unconfirmed: otherwise a correctly recognised ticket would stay unconfirmed forever, and an
  *   unconfirmed ticket does not reserve its number. The server filter (ticketReview = pending)
  *   selects pending work, not only discrepancies, and the tooltip says exactly that.
- * - The number search follows it: the desktop order (button, then number) wins (owner, 07.12.2026),
- *   and the strip's own search slot stands before its extra slot. It applies after a pause, as
+ * - The number search follows it in the same slot, not in the strip's `search` slot, which stands
+ *   before `extra` and would put the number ahead of the button: the desktop order (button, then
+ *   number) wins over the sheet's (ADR 0262, decisions 14 and 15). It applies after a pause, as
  *   before; the strip's text field would fetch a page on every key.
  */
 export function WasteRequestFeedFilterBar({ options }: { options: WasteFilterOptions }): ReactNode {

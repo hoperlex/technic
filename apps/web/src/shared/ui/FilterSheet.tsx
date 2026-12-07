@@ -112,7 +112,7 @@ export function FilterSheet({ open, onClose, filters, draftControls, checkboxes 
       }
       const value = (next as string | undefined) || undefined;
       // '' is the empty choice here, as in the field below: a list whose «all» is the stand-in ''
-      // (X5) would otherwise see a change on every Apply and lose its page.
+      // (ADR 0262, decision 6) would otherwise see a change on every Apply and lose its page.
       if (value !== (filter.value || undefined)) filter.onChange(value);
     }
     onClose();

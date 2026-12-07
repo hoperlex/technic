@@ -79,7 +79,7 @@ export function VehicleClassificationRegistry({
     },
   ];
 
-  // Enter on both sides (owner, 07.12.2026, X4): a pause in typing a code fetched a useless page.
+  // Enter on both sides (ADR 0262, decision 5): a pause in typing a code fetched a useless page.
   const applySearch = (search: string | undefined) => registry.patchParams({ search });
 
   return (

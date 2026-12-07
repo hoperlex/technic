@@ -74,7 +74,7 @@ export function useWaybillFormFilter({
       mode="multiple"
       allowClear
       placeholder="Все бланки"
-      // No search on purpose (owner, 07.12.2026): there is nothing to look for among three short
+      // No search on purpose (ADR 0262, decision 15): there is nothing to look for among three short
       // forms, and a typing cursor would only take room from the tags. A multiple antd Select
       // searches by default, so the flag must be explicit — without it the field searched anyway.
       showSearch={false}

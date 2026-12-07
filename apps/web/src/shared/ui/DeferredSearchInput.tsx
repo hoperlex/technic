@@ -11,8 +11,8 @@ type DeferredSearchInputProps = Omit<
   onChange: (value: string | undefined) => void;
   /**
    * When the typed text reaches the list. `pause` (the default) — after a short pause in typing.
-   * `enter` — only on Enter or the search button, which the field then shows (owner, 07.12.2026,
-   * X4: lists searched by a whole number or name, where every pause would fetch a useless page).
+   * `enter` — only on Enter or the search button, which the field then shows (ADR 0262, decision 5:
+   * lists searched by a whole number or name, where every pause would fetch a useless page).
    * Enter also applies at once in `pause` mode. Emptying the field applies at once only in `enter`
    * mode, where it is the one edit that needs no submit key; in `pause` mode the clear cross is an
    * ordinary edit and waits for the same timer as typing.

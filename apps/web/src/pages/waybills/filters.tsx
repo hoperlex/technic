@@ -78,9 +78,10 @@ const correctionOptions = [
 ];
 
 /**
- * The desktop strip: the sheet number leads (owner, 07.12.2026, X3) and applies on Enter, as on the
- * phone (X4). The field follows the list's own search, so a number arriving by a `?number=…` link
- * shows in it and the journal never looks narrowed by nothing.
+ * The desktop strip: the sheet number leads, as it did before the move (ADR 0262, decision 4), and
+ * applies on Enter, as on the phone (decision 5). The field follows the list's own search, so a
+ * number arriving by a `?number=…` link shows in it and the journal never looks narrowed by
+ * nothing.
  */
 export function waybillFiltersBar(o: Options): ReactNode {
   return (

@@ -52,27 +52,28 @@ export type FilterDefinition =
       options: (FilterOption | FilterOptionGroup)[];
       placeholder?: string;
       /**
-       * The desktop strip's own hint where it differs from the sheet's (owner, 07.12.2026, X6): the
+       * The desktop strip's own hint where it differs from the sheet's (ADR 0262, decision 7): the
        * strip has no caption, so its hint names the field («Вид»), while the sheet captions the
-       * field and its hint names the empty choice («Любой вид»).
+       * field and its hint names the empty choice («Любой вид»). Both wordings stay on purpose.
        */
       desktopPlaceholder?: string;
       /**
-       * `false` — the strip's field takes no typing (owner, 07.12.2026, X1): a list of a few short
+       * `false` — the strip's field takes no typing (ADR 0262, decision 2): a list of a few short
        * choices gains nothing from a search box. The sheet keeps its own behaviour.
        */
       searchable?: boolean;
       /**
-       * `false` — the strip's field cannot be emptied (X5): its value always names a choice, and
-       * «all» is one of the options rather than an empty field. Set `isActive` with it, or the
-       * phone badge counts the stand-in as a filter. The sheet keeps its clear cross.
+       * `false` — the strip's field cannot be emptied (ADR 0262, decision 6): its value always
+       * names a choice, and «all» is one of the options rather than an empty field. Set `isActive`
+       * with it, or the phone badge counts the stand-in as a filter. The sheet keeps its clear
+       * cross.
        */
       clearable?: boolean;
       /**
        * The strip's first option, the «all» choice of a `clearable: false` field whose stand-in the
        * list's own options do not carry. Kept out of `options` on purpose: the sheet reads those
-       * too, and it has no such choice (X5 = b changes the strip and the badge, nothing else) — its
-       * clear cross is the way back to «all».
+       * too, and it has no such choice (ADR 0262, decision 6 changes the strip and the badge,
+       * nothing else) — its clear cross is the way back to «all».
        */
       allOption?: FilterOption;
       loading?: boolean;
@@ -88,7 +89,7 @@ export type FilterDefinition =
       value: string[];
       options: (FilterOption | FilterOptionGroup)[];
       placeholder?: string;
-      /** As for `select`: `false` keeps the strip's field free of a search box (X1). */
+      /** As for `select`: `false` keeps the strip free of a search box (ADR 0262, decision 2). */
       searchable?: boolean;
       loading?: boolean;
       /** How many tags show before «+N». */
@@ -101,7 +102,7 @@ export type FilterDefinition =
       kind: 'text';
       value: string | undefined;
       placeholder?: string;
-      /** As for `select`: the strip's hint where it differs from the sheet's (X6). */
+      /** As for `select`: the strip's hint where it differs from the sheet's (ADR 0262, no. 7). */
       desktopPlaceholder?: string;
       onChange: (value: string | undefined) => void;
     })

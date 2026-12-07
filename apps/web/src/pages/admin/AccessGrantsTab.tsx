@@ -194,7 +194,7 @@ export function AccessGrantsTab() {
   const applySearch = (search: string | undefined) => setParams((p) => ({ ...p, search, page: 1 }));
   /**
    * One description draws the desktop strip and the phone sheet (ADR 0030, FSD plan §3.3). The
-   * class field always names a choice — «Все наборы» is one of them (owner, 07.12.2026, X5) — so it
+   * class field always names a choice — «Все наборы» is one of them (ADR 0262, decision 6) — so it
    * cannot be emptied on the desktop, and only a real narrowing counts on the phone badge.
    */
   const filters: FilterDefinition[] = [
@@ -213,7 +213,7 @@ export function AccessGrantsTab() {
     },
   ];
 
-  // The summary is not a filter: it stands above the strip, not in it (owner, 07.12.2026). The
+  // The summary is not a filter: it stands above the strip, not in it (ADR 0262, decision 15). The
   // tab bar slot is out of reach here (these tabs are plain antd Tabs), and the toolbar row is
   // below the strip.
   const filterBar = (

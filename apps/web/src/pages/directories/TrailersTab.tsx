@@ -221,7 +221,7 @@ export function TrailersTab() {
     },
   ];
 
-  // Enter on both sides (owner, 07.12.2026, X4): a plate or a VIN is searched whole.
+  // Enter on both sides (ADR 0262, decision 5): a plate or a VIN is searched whole.
   const applySearch = (search: string | undefined) => setParams((p) => ({ ...p, search, page: 1 }));
 
   return (
