@@ -103,6 +103,48 @@ describe('the exchange of a refresh cookie', () => {
     expect(http.countOf('POST /auth/session')).toBe(1);
   });
 
+  it.each([
+    [403, 'origin_mismatch'],
+    [403, 'cross_site_refused'],
+    [400, 'bad_request'],
+  ])(
+    'a refusal that repeating cannot change (%i %s) ends it: signed out, not «no verdict»',
+    async (status, code) => {
+      const http = mockHttp({
+        'GET /auth/me': unauthorized,
+        'POST /auth/session': () => apiError(status, { code, message: 'Отказ' }),
+      });
+
+      expect(await checkSession()).toEqual({ status: 'signedOut' });
+      // After one more look at /auth/me, like after any 401 of the exchange.
+      expect(http.calls.map(route)).toEqual(['GET /auth/me', 'POST /auth/session', 'GET /auth/me']);
+    },
+  );
+
+  it('a 500 of the exchange is a bug and no verdict: nothing is ended, nothing is waited for', async () => {
+    mockHttp({
+      'GET /auth/me': unauthorized,
+      'POST /auth/session': () => apiError(500, { code: 'error', message: 'сбой' }),
+    });
+
+    expect(await checkSession()).toEqual({ status: 'failed' });
+  });
+
+  it('every request of the sequence is background: the portal looking after its own session', async () => {
+    let exchanged = false;
+    const http = mockHttp({
+      'GET /auth/me': meAfter(() => exchanged),
+      'POST /auth/session': () => {
+        exchanged = true;
+        return noContent();
+      },
+    });
+
+    await checkSession();
+
+    expect(http.calls.map((c) => c.headers.get('X-Background'))).toEqual(['1', '1', '1']);
+  });
+
   it('a server that cannot answer is not a verdict: the exchange failing keeps the tab waiting', async () => {
     mockHttp({
       'GET /auth/me': unauthorized,
@@ -260,19 +302,29 @@ describe('another tab is rotating the same refresh token (refresh_in_flight)', (
     expect(http.countOf('POST /auth/session')).toBe(1);
   });
 
-  it('gives up after the 30 s of the server rule, reads /auth/me once more and ends the session', async () => {
+  it('gives up at the edge of the 30 s window: no exchange goes out after it, one last /auth/me ends it', async () => {
     useClock();
-    const http = mockHttp({ 'GET /auth/me': unauthorized, 'POST /auth/session': refreshInFlight });
+    const start = Date.now();
+    const exchangedAt: number[] = [];
+    const http = mockHttp({
+      'GET /auth/me': unauthorized,
+      'POST /auth/session': () => {
+        exchangedAt.push(Date.now() - start);
+        return refreshInFlight();
+      },
+    });
 
     const pending = checkSession();
     await settle();
     await vi.advanceTimersByTimeAsync(30_000);
 
     expect(await pending).toEqual({ status: 'signedOut' });
-    // The first attempt and one per pause: 1, 2, 4, 8 and 15 s add up to the 30 s window.
-    expect(http.countOf('POST /auth/session')).toBe(6);
-    // The re-reads before the five retries, the very first one and the last one before the end.
-    expect(http.countOf('GET /auth/me')).toBe(7);
+    // The first attempt and one after each of the pauses of 1, 2, 4 and 8 s. The pause of 15 s ends
+    // at 30 s, where an exchange would be a replay of a spent token that the server answers by
+    // revoking the family — so it is not sent.
+    expect(exchangedAt).toEqual([0, 1_000, 3_000, 7_000, 15_000]);
+    // The very first look, one before each retry, and the last one before the end.
+    expect(http.countOf('GET /auth/me')).toBe(6);
   });
 
   it('leaves the loop when the session changes meanwhile', async () => {

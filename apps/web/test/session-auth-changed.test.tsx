@@ -60,6 +60,8 @@ describe('the rights-changed signal', () => {
     await waitFor(() => expect(screen.getByTestId('directories').textContent).toBe('нет'));
     await pastDebounce();
     expect(http.countOf('GET /auth/me')).toBe(2);
+    // The re-read is the portal's own, not a person's action.
+    expect(http.lastCall('GET /auth/me')!.headers.get('x-background')).toBe('1');
   });
 
   it('an error answer carries it as well', async () => {

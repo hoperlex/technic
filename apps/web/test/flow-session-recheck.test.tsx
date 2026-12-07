@@ -10,7 +10,7 @@ import {
 } from '@shared/api';
 import { apiError, json, mockHttp } from './http';
 import { authUser } from './factories/auth';
-import { noSession, signInTab, unauthorized } from './session-routes';
+import { noSession, signInTab, stubPageReload, unauthorized } from './session-routes';
 
 /**
  * A 401 in the middle of work (ADR 0261, decision 9): before the session is declared over, the
@@ -128,17 +128,37 @@ describe('the session is over', () => {
     expect(http.countOf('GET /objects')).toBe(1);
   });
 
-  it('another account is signed in in this browser: this tab ends instead of repeating for them', async () => {
+  it('an exchange the server refuses outright (403) is a verdict: the session ends', async () => {
+    sessionStorage.setItem('technic.server-older-reload', '1');
+    mockHttp({
+      'GET /objects': unauthorized,
+      'GET /auth/me': unauthorized,
+      'POST /auth/session': () =>
+        apiError(403, { code: 'origin_mismatch', message: 'Источник не принят' }),
+    });
+    const state = signedIn();
+
+    await expect(apiFetch('/objects')).rejects.toMatchObject({ status: 401 });
+
+    // Keeping a dead session on the screen would have every action answer «Требуется авторизация».
+    expect(state.expired).toBe(1);
+  });
+
+  it('another account is signed in in this browser: the tab reloads, it neither repeats for them nor ends', async () => {
+    const reload = stubPageReload();
     const http = mockHttp({ 'GET /objects': unauthorized, 'GET /auth/me': () => json(USER_B) });
     const state = signedIn(USER_A);
 
     await expect(apiFetch('/objects')).rejects.toMatchObject({ status: 401 });
 
     // The request is not repeated with the other person's cookie, and their account is not shown
-    // to the tab of the first.
+    // to the tab of the first. The session is not over — the browser holds a live one, only not this
+    // tab's — so nothing is «ended»: the tab starts over under the account that really is there,
+    // the same as after a lost CSRF cookie and on the rights-changed signal.
     expect(http.countOf('GET /objects')).toBe(1);
     expect(state.published).toEqual([]);
-    expect(state.expired).toBe(1);
+    expect(state.expired).toBe(0);
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it('the session changed meanwhile: nothing of the old one is ended or repeated', async () => {
@@ -234,6 +254,19 @@ describe('the server cannot answer (ADR 0233): the session stays', () => {
     await expect(apiFetch('/objects')).rejects.toMatchObject({ status: 503 });
 
     expect(isMaintenanceModeActive()).toBe(true);
+    expect(state.expired).toBe(0);
+  });
+
+  it('a 500 of the exchange is no verdict either', async () => {
+    mockHttp({
+      'GET /objects': unauthorized,
+      'GET /auth/me': unauthorized,
+      'POST /auth/session': () => apiError(500, { code: 'error', message: 'сбой' }),
+    });
+    const state = signedIn();
+
+    await expect(apiFetch('/objects')).rejects.toMatchObject({ status: 401 });
+
     expect(state.expired).toBe(0);
   });
 

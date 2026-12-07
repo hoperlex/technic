@@ -122,8 +122,10 @@ describe('a lost CSRF cookie: 403 csrf_failed', () => {
     expect(
       http.calls.filter((c) => c.path === '/orders').map((c) => c.headers.get(CSRF_HEADER)),
     ).toEqual(['stale', 'fresh']);
-    // `/auth/me` alone: the session is live, so no exchange and no rotation.
+    // `/auth/me` alone: the session is live, so no exchange and no rotation. It is the portal looking
+    // after its own session, not the person's action.
     expect(http.countOf('GET /auth/me')).toBe(1);
+    expect(http.lastCall('GET /auth/me')!.headers.get('x-background')).toBe('1');
     expect(seen.expired).toBe(0);
   });
 

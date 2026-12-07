@@ -10,6 +10,7 @@ import { __resetAuthForTests } from '@entities/session';
 import {
   __resetSessionCheckForTests,
   __resetSessionForTests,
+  __resetSessionWatchForTests,
   __resetTransportForTests,
 } from '../src/shared/api';
 
@@ -106,6 +107,9 @@ afterEach(() => {
   // next test's network mock.
   __resetTransportForTests();
   __resetSessionCheckForTests();
+  // The channel of announcements is one per tab and would carry over to the next test with its
+  // listeners gone; the look at a returned tab keeps a clock.
+  __resetSessionWatchForTests();
   /*
    * Капча тоже живёт вне дерева: ключ на вкладку и промис скрипта лежат в модулях, объект службы
    * Яндекса и тег `captcha.js` — в документе, подменённая навигация — в `window`. Не сняв это,
