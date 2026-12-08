@@ -354,7 +354,10 @@ first.
      client discards, and the exchange answers 404. So before 1c a 404 from the exchange, or a 401
      right after a successful `/auth/login`, means «the server is older than this client» and
      triggers one hard reload, guarded by a `sessionStorage` flag; the reload fetches the old
-     client. Stage 1a adds the same line to the runbook's rollback, and a web test
+     client. The reload waits a random 0–10 s (decision 11: tabs of one browser must not reach the
+     old server's `/auth/refresh` with one token at once); meanwhile the tab shows a full-screen
+     «Портал обновляется…», no session check ends the session, and the reload returns to the
+     address the person was on, so the old client continues on its refresh cookie. Stage 1a adds the same line to the runbook's rollback, and a web test
      (`flow-session-server-older`, written with 1a) pins the path: an exchange 404 during a
      re-check leads to exactly one reload.
    - **Whose tab is it.** Because the cookies are shared (decision 5), every request of a tab sends
