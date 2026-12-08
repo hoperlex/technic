@@ -1,8 +1,8 @@
 # ADR 0261. Portal session in an httpOnly cookie with CSRF instead of an access token in the tab
 
 - Статус: Принято (07.12.2026) — owner decision D4 of the survey of 07.12.2026
-  ([plan](../sso-integration-plan.md)); stage 1s (the table) and the server half of stage 1a are
-  built, the web half of 1a is next; nothing is deployed
+  ([plan](../sso-integration-plan.md)); stages 1s (the table) and 1a (the server and the portal)
+  are built; nothing is deployed
 - Домены: доступ, каркас-портала, схема-и-выкат
 - Изменяет: [ADR 0229](0229-server-sent-events-for-portal-updates.md) — **decision 3** (the stream is
   authenticated by the session cookie like every request, not by `Authorization: Bearer`);
@@ -24,10 +24,14 @@
   [portal-session.ts](../../packages/contracts/src/portal-session.ts); portal —
   [session.ts](../../apps/web/src/shared/api/session.ts),
   [http.ts](../../apps/web/src/shared/api/http.ts),
+  [transport.ts](../../apps/web/src/shared/api/transport.ts),
+  [sessionCheck.ts](../../apps/web/src/shared/api/sessionCheck.ts),
+  [sessionWatch.ts](../../apps/web/src/shared/api/sessionWatch.ts),
   [clientContract.ts](../../apps/web/src/shared/api/clientContract.ts),
   [authContext.tsx](../../apps/web/src/entities/session/model/authContext.tsx); deploy —
   [deploy-auto.sh](../../deploy/deploy-auto.sh), [runbook.md](../runbook.md); tests —
   [portal-sessions-schema.db.test.ts](../../apps/api/test/portal-sessions-schema.db.test.ts),
+  [portal-sessions-teardown.db.test.ts](../../apps/api/test/portal-sessions-teardown.db.test.ts),
   [portal-session.db.test.ts](../../apps/api/test/portal-session.db.test.ts),
   [portal-session-exchange.db.test.ts](../../apps/api/test/portal-session-exchange.db.test.ts),
   [portal-session-locking.db.test.ts](../../apps/api/test/portal-session-locking.db.test.ts),
@@ -241,7 +245,12 @@ first.
       a stolen T0 before the victim's next rotation would hold a session bound to a family that no
       reuse event ever reaches, because the victim rotates T0 to T1 normally. With the rotation,
       the victim's later use of T0 is reuse and revokes the family and its sessions, the
-      attacker's included. The exchange does **not** revoke the family's earlier live sessions:
+      attacker's included. **That protection reaches a victim on an old client only.** A victim
+      on the NEW client never presents the refresh cookie again, because the new client lives on
+      the session cookie, so a stolen refresh cookie can be exchanged for a sliding session that
+      no reuse event reaches: only the victim's own logout (it revokes the family and its portal
+      sessions) or a password change ends it. That is no worse than a stolen session cookie, which
+      is a sliding session just the same. The exchange does **not** revoke the family's earlier live sessions:
       a tab still holding the cookie it superseded would get a 401. Orphans left by parallel
       bootstraps are bounded by the family binding below: they die with their family or idle out.
       The exchange creates `method = password` only and carries no CSRF token, because the
@@ -462,10 +471,27 @@ first.
       COMMIT;
       ```
 
+      The transaction is rehearsed by `portal-sessions-teardown.db.test.ts` on a database built
+      from nothing: it cuts the SQL out of the migration header, this ADR and the runbook, requires
+      the three to agree, runs it, and applies the migration again. A change to one of the three
+      copies has to change the others, or that test fails.
+
       It loses only the cookie sessions. Tabs on the new client meet an older server and reload
       into the old client (decision 9), which continues on its refresh cookie — unless the last
       login or exchange is older than `REFRESH_TOKEN_TTL_SECONDS` (14 days), because the 1a client
       never rotates the refresh cookie.
+
+      **A race on that reload, and what remains of it.** The old client starts with
+      `POST /auth/refresh`, and the old server has no 30 s rule (decision 6): a token rotated once
+      is revoked, and presenting it again is reuse, which revokes the whole family. Several tabs of
+      ONE browser that reload at the same moment all present the same refresh token. The first
+      rotates it, the others are reuse, and the answer to them is a 401 and a revoked family, so that
+      person signs in again. The web spreads the reloads over a random 0–10 s, so that the tabs
+      reach the old server one after another and each finds the successor of the previous in the
+      cookie jar. That makes the race rare, not impossible: tabs whose delays land close together
+      still collide, and the more tabs a person had open, the likelier it is. The risk that is left
+      is one extra sign-in for a person who had several portal tabs open in one browser at the
+      moment of the rollback, and nothing worse — no data is lost and nobody else is affected.
 
     - **(b) PITR to before the migrations.** It loses every write made since the deploy.
 

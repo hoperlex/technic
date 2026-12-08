@@ -200,6 +200,15 @@ answers 404, which the new client reads as «the server is older than this clien
 refresh cookie, unless the last login or exchange is older than `REFRESH_TOKEN_TTL_SECONDS`
 (14 days), because the 1a client never rotates that cookie.
 
+The reloaded old client starts with `POST /auth/refresh`, and the old server has no 30 s rule: a
+refresh token rotated once is revoked, and presenting it again is reuse, which revokes the family.
+Several tabs of one browser that reload at the same moment all present the same token; the first
+rotates it, the others get a 401 and the family is gone, so that person signs in again. The web
+spreads the reloads over a random 0–10 s to make this rare, not impossible. What remains is one
+extra sign-in for a person who had several portal tabs open in one browser when the rollback
+happened; no data is lost. Expect a few such reports after a rollback and answer them with «sign in
+again».
+
 **(b) PITR to before the migrations.** It loses every write made since the deploy.
 
 No file in `apps/api/teardown/` exists for this on purpose: `deploy-auto` takes a teardown in the
