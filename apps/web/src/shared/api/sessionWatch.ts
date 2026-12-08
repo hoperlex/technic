@@ -41,12 +41,10 @@ const LOOK_INTERVAL_MS = 30_000;
 let channel: BroadcastChannel | null = null;
 
 function sharedChannel(): BroadcastChannel | null {
-  if (channel) return channel;
-  if (typeof BroadcastChannel !== 'function') return null;
   try {
-    channel = new BroadcastChannel(CHANNEL_NAME);
+    channel ??= new BroadcastChannel(CHANNEL_NAME);
   } catch {
-    channel = null;
+    /* a browser without the constructor, or one that refuses it: the storage fallback is used */
   }
   return channel;
 }
@@ -70,13 +68,13 @@ export function announceAccount(userId: string | null): void {
   }
 }
 
-/** The account of an announcement, or `undefined` when the message is not one (it is not ours to trust). */
-function announcedUser(data: unknown): string | null | undefined {
+/**
+ * An announcement from another tab: `{ userId }`, the id after a sign-in or a password change and
+ * `null` after a sign-out. Anything else is not ours to trust and is ignored.
+ */
+function onAnnounced(data: unknown): void {
   const userId = (data as { userId?: unknown } | null | undefined)?.userId;
-  return userId === null || (typeof userId === 'string' && userId !== '') ? userId : undefined;
-}
-
-function onAnnounced(userId: string | null): void {
+  if (userId !== null && (typeof userId !== 'string' || userId === '')) return;
   const mine = currentUserId();
   // A tab that holds no account has nothing to protect: the login form takes whoever signs in.
   if (mine === null) return;
@@ -128,15 +126,11 @@ async function lookAtReturnedTab(): Promise<void> {
 export function watchSession(): () => void {
   lastLookAt = Date.now();
   const live = sharedChannel();
-  const onMessage = (event: MessageEvent) => {
-    const userId = announcedUser(event.data);
-    if (userId !== undefined) onAnnounced(userId);
-  };
+  const onMessage = (event: MessageEvent) => onAnnounced(event.data);
   const onStorage = (event: StorageEvent) => {
     if (event.key !== STORAGE_KEY || event.newValue === null) return;
     try {
-      const userId = announcedUser(JSON.parse(event.newValue));
-      if (userId !== undefined) onAnnounced(userId);
+      onAnnounced(JSON.parse(event.newValue));
     } catch {
       /* not an announcement */
     }

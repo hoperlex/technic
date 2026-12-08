@@ -20,8 +20,8 @@ let generation = 0;
  * changed the password, an exchange ran), another account means somebody else signed in meanwhile.
  */
 let accountId: string | null = null;
-let expiredHandlers: (() => void)[] = [];
-let userHandlers: ((user: unknown) => void)[] = [];
+const expiredHandlers = new Set<() => void>();
+const userHandlers = new Set<(user: unknown) => void>();
 
 /** The number of the current session; asked before a request so that its answer can be compared. */
 export function currentGeneration(): number {
@@ -75,10 +75,8 @@ export function expireIfCurrent(expected: number): boolean {
 
 /** Subscribe to the end of the session; returns the unsubscribe function. */
 export function onExpired(handler: () => void): () => void {
-  expiredHandlers = [...expiredHandlers, handler];
-  return () => {
-    expiredHandlers = expiredHandlers.filter((h) => h !== handler);
-  };
+  expiredHandlers.add(handler);
+  return () => expiredHandlers.delete(handler);
 }
 
 /**
@@ -97,10 +95,8 @@ export function onExpired(handler: () => void): () => void {
  * body untouched to whoever knows its shape.
  */
 export function onRefreshedUser(handler: (user: unknown) => void): () => void {
-  userHandlers = [...userHandlers, handler];
-  return () => {
-    userHandlers = userHandlers.filter((h) => h !== handler);
-  };
+  userHandlers.add(handler);
+  return () => userHandlers.delete(handler);
 }
 
 /** Tell subscribers about a re-read account, unless the session changed since it was asked for. */
@@ -168,6 +164,29 @@ export function readCsrfToken(): string | null {
 }
 
 const SERVER_OLDER_FLAG = 'technic.server-older-reload';
+const ACCOUNT_SWITCH_KEY = 'technic.account-switch-reload';
+/** A reload that would follow another within this long is a loop, not a second account switch. */
+const ACCOUNT_SWITCH_LOOP_MS = 10_000;
+
+/**
+ * Take the right to reload, kept in `sessionStorage` (it survives a reload of the tab): `refuses`
+ * is told what the previous reload stored under `key`, and `mark` is stored for the next one. When
+ * the storage cannot be written there is no guard, and no reload either — a loop of reloads is
+ * worse than an error the person can read.
+ */
+function claimReload(
+  key: string,
+  refuses: (stored: string | null) => boolean,
+  mark: string,
+): boolean {
+  try {
+    if (refuses(sessionStorage.getItem(key))) return false;
+    sessionStorage.setItem(key, mark);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * How long a tab may wait, at most, before the reload of `reloadForOlderServer`. Every tab of the
@@ -185,18 +204,11 @@ const SERVER_OLDER_JITTER_MS = 10_000;
  * is to reload and fetch the old client, after a random pause (see above). Returns whether a reload
  * was started.
  *
- * Once per tab, kept in `sessionStorage` and set BEFORE the pause, so a second caller during it is
- * refused: if the reload comes back to the same refusal, a second one would loop forever. When the
- * storage cannot be written there is no guard, and no reload either — a loop is worse than an error
- * the person can read.
+ * Once per tab, and the guard is set BEFORE the pause, so a second caller during it is refused: if
+ * the reload comes back to the same refusal, a second one would loop forever.
  */
 export function reloadForOlderServer(): boolean {
-  try {
-    if (sessionStorage.getItem(SERVER_OLDER_FLAG) !== null) return false;
-    sessionStorage.setItem(SERVER_OLDER_FLAG, '1');
-  } catch {
-    return false;
-  }
+  if (!claimReload(SERVER_OLDER_FLAG, (stored) => stored !== null, '1')) return false;
   setTimeout(() => window.location.reload(), Math.random() * SERVER_OLDER_JITTER_MS);
   return true;
 }
@@ -213,10 +225,6 @@ export function clearOlderServerGuard(): void {
   }
 }
 
-const ACCOUNT_SWITCH_KEY = 'technic.account-switch-reload';
-/** A reload that would follow another within this long is a loop, not a second account switch. */
-const ACCOUNT_SWITCH_LOOP_MS = 10_000;
-
 /**
  * Another account than the tab shows holds the browser: somebody signed in in this browser, and
  * cookies are shared by every tab. The tab cannot tell what is open in it that belongs to the
@@ -224,20 +232,17 @@ const ACCOUNT_SWITCH_LOOP_MS = 10_000;
  *
  * After the reload the tab asks for its account anew and nothing is left to disagree with — unless
  * something keeps answering with the wrong account, and then every reload would meet the same
- * mismatch. So a second reload within ten seconds is refused (kept in `sessionStorage`, which
- * survives a reload of the tab): the callers that have a refusal in hand throw it, and a tab with
- * nobody to tell keeps getting `account_mismatch` from the server on every request, which the
- * transport throws like any refusal. When the storage cannot be written there is no guard, and no
- * reload either.
+ * mismatch. So a second reload within ten seconds is refused: the callers that have a refusal in
+ * hand throw it, and a tab with nobody to tell keeps getting `account_mismatch` from the server on
+ * every request, which the transport throws like any refusal.
  */
 export function reloadForAccountSwitch(): boolean {
-  try {
-    const age = Date.now() - Number(sessionStorage.getItem(ACCOUNT_SWITCH_KEY));
-    if (age >= 0 && age < ACCOUNT_SWITCH_LOOP_MS) return false;
-    sessionStorage.setItem(ACCOUNT_SWITCH_KEY, String(Date.now()));
-  } catch {
-    return false;
-  }
+  const now = Date.now();
+  const tooSoon = (stored: string | null) => {
+    const age = now - Number(stored);
+    return age >= 0 && age < ACCOUNT_SWITCH_LOOP_MS;
+  };
+  if (!claimReload(ACCOUNT_SWITCH_KEY, tooSoon, String(now))) return false;
   window.location.reload();
   return true;
 }
@@ -246,6 +251,6 @@ export function reloadForAccountSwitch(): boolean {
 export function __resetSessionForTests(): void {
   generation = 0;
   accountId = null;
-  expiredHandlers = [];
-  userHandlers = [];
+  expiredHandlers.clear();
+  userHandlers.clear();
 }
