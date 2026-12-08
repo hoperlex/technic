@@ -77,25 +77,14 @@ function onAnnounced(data: unknown): void {
   // The same account is a password change or a repeated sign-in: the cookies were replaced, which
   // costs the tab nothing — it reads them at send time.
   if (userId === mine) return;
-  // A tab out of sight is reloaded when it comes back, not now: nobody is looking at it, and the
-  // reload would throw away a draft that its owner may still return to save. Meanwhile the server's
-  // check of `X-Expected-User` refuses everything it sends, so nothing is written as the other
-  // account.
-  if (document.visibilityState === 'hidden') switchedWhileHidden = true;
-  else reloadForAccountSwitch();
+  reloadForAccountSwitch();
 }
 
 let lastLookAt = 0;
 let looking = false;
-let switchedWhileHidden = false;
 
 async function lookAtReturnedTab(): Promise<void> {
   if (document.visibilityState !== 'visible') return;
-  if (switchedWhileHidden) {
-    switchedWhileHidden = false;
-    reloadForAccountSwitch();
-    return;
-  }
   const expected = currentUserId();
   if (expected === null || looking || isMaintenanceModeActive()) return;
   if (Date.now() - lastLookAt < LOOK_INTERVAL_MS) return;
@@ -133,5 +122,4 @@ export function __resetSessionWatchForTests(): void {
   channel = null;
   lastLookAt = 0;
   looking = false;
-  switchedWhileHidden = false;
 }

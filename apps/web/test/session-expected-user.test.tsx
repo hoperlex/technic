@@ -274,15 +274,76 @@ describe('a reload that would loop', () => {
     expect(reload).toHaveBeenCalledTimes(2);
   });
 
-  it('with no storage there is no guard, and so no reload', () => {
+  it('with no storage there is no guard, and the reload goes ahead', () => {
     const reload = stubPageReload();
     const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new Error('storage disabled');
     });
 
-    expect(reloadForAccountSwitch()).toBe(false);
+    // The guard stands against a loop that a server defect would cause; a browser that cannot keep
+    // it must still be able to leave the account it no longer holds.
+    expect(reloadForAccountSwitch()).toBe(true);
 
-    expect(reload).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledTimes(1);
     read.mockRestore();
+  });
+});
+
+describe('a tab out of sight is not reloaded while nobody looks at it', () => {
+  /** The visibility of the document; jsdom has no way to change it by itself. */
+  function pinVisibility(initial: 'visible' | 'hidden') {
+    let state = initial;
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+    return (next: 'visible' | 'hidden') => {
+      state = next;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+  }
+
+  afterEach(() => {
+    delete (document as { visibilityState?: unknown }).visibilityState;
+  });
+
+  it('a refusal for the account, in a hidden tab, reloads it when it comes back — once', async () => {
+    const reload = stubPageReload();
+    mockHttp({ 'POST /orders': mismatch });
+    signInTab(USER_A);
+    const show = pinVisibility('hidden');
+
+    await expect(apiFetch('/orders', { method: 'POST', body: {} })).rejects.toMatchObject({
+      code: 'account_mismatch',
+    });
+    expect(reload).not.toHaveBeenCalled();
+
+    show('visible');
+    expect(reload).toHaveBeenCalledTimes(1);
+    // The mark is spent.
+    show('visible');
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('another account found by the re-check of a 401 waits for the tab to come back as well', async () => {
+    const reload = stubPageReload();
+    mockHttp({ 'GET /things': unauthorized, 'GET /auth/me': () => json(USER_B) });
+    signInTab(USER_A);
+    const show = pinVisibility('hidden');
+
+    await expect(apiFetch('/things')).rejects.toMatchObject({ status: 401 });
+    expect(reload).not.toHaveBeenCalled();
+
+    show('visible');
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('still hidden when the visibility changes: it waits for the next change', async () => {
+    const reload = stubPageReload();
+    const show = pinVisibility('hidden');
+
+    expect(reloadForAccountSwitch()).toBe(false);
+    show('hidden');
+    expect(reload).not.toHaveBeenCalled();
+
+    show('visible');
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 });

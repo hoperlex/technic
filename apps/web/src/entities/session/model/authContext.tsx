@@ -131,24 +131,25 @@ export function resetAuthBootstrap(): void {
  */
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 10_000];
 
-/** Bootstrap is waiting for the server. Module state, like `bootstrapPromise`: it belongs to the tab. */
-let bootstrapUnreachable = false;
-const unreachableListeners = new Set<() => void>();
+/** What the first look at the session waits for: a `server` that cannot answer, or an `update`; per tab. */
+export type BootstrapWait = 'server' | 'update' | null;
 
-function setBootstrapUnreachable(next: boolean): void {
-  if (bootstrapUnreachable === next) return;
-  bootstrapUnreachable = next;
-  for (const listener of unreachableListeners) listener();
+let bootstrapWait: BootstrapWait = null;
+const waitListeners = new Set<() => void>();
+
+function setBootstrapWait(next: BootstrapWait): void {
+  if (bootstrapWait === next) return;
+  bootstrapWait = next;
+  for (const listener of waitListeners) listener();
 }
 
-function subscribeUnreachable(listener: () => void): () => void {
-  unreachableListeners.add(listener);
-  return () => unreachableListeners.delete(listener);
+function subscribeWait(listener: () => void): () => void {
+  waitListeners.add(listener);
+  return () => waitListeners.delete(listener);
 }
 
-/** Whether the tab's first look at the session is waiting for the server; the loader says so. */
-export function useAuthReconnecting(): boolean {
-  return useSyncExternalStore(subscribeUnreachable, () => bootstrapUnreachable);
+export function useBootstrapWait(): BootstrapWait {
+  return useSyncExternalStore(subscribeWait, () => bootstrapWait);
 }
 
 /**
@@ -159,8 +160,8 @@ export function useAuthReconnecting(): boolean {
  * Only a server that cannot answer (or refuses for now: the 429 of the session routes) is waited
  * out. The maintenance gate's 503 is not: the window has its own screen and its own reset of the
  * bootstrap (`resetAuthBootstrap`), and a retry loop under it would never end — the same holds for
- * the single sign-on's 503 `sso_unavailable` of stage 3. Every other outcome (signed out, no
- * verdict, a page already reloading) shows the login form.
+ * the single sign-on's 503 `sso_unavailable` of stage 3. A server older than the client keeps the
+ * loader until the reload. Every other outcome (signed out, no verdict) shows the login form.
  *
  * A run replaced meanwhile by a sign-in or a sign-out answers with the replacement: its own `null`
  * would declare signed out a tab that has just signed in. A run dropped by a reset answers `null`
@@ -170,11 +171,16 @@ async function retryBootstrap(isCurrent: () => boolean): Promise<AuthUser | null
   for (let attempt = 0; ; attempt += 1) {
     const check = await checkSession();
     if (!isCurrent()) return bootstrapPromise ?? null;
+    if (check.status === 'serverOlder') {
+      // A reload is on its way: keep the loader, the login form would ask for a needless password.
+      setBootstrapWait('update');
+      return new Promise<never>(() => undefined);
+    }
     if (check.status !== 'unavailable') {
-      setBootstrapUnreachable(false);
+      setBootstrapWait(null);
       return check.status === 'user' ? (check.user as AuthUser) : null;
     }
-    setBootstrapUnreachable(true);
+    setBootstrapWait('server');
     const delay = RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)];
     await new Promise((resolve) => setTimeout(resolve, delay));
     if (!isCurrent()) return bootstrapPromise ?? null;
@@ -184,7 +190,7 @@ async function retryBootstrap(isCurrent: () => boolean): Promise<AuthUser | null
 /** Тестам: вернуть модуль в состояние «на вкладку ещё никто не входил». */
 export function __resetAuthForTests(): void {
   resetAuthBootstrap();
-  setBootstrapUnreachable(false);
+  setBootstrapWait(null);
   cachedUserId = null;
   // Вместе с учёткой забывается и её доступ: иначе первый же сценарий следующего файла сравнил бы
   // свой отпечаток с чужим и вычистил кэш там, где ничего не менялось.
@@ -194,7 +200,7 @@ export function __resetAuthForTests(): void {
 function bootstrapAuth(): Promise<AuthUser | null> {
   if (!bootstrapPromise) {
     // A run replaced while waiting may have left the flag up; the new run sets it again if needed.
-    setBootstrapUnreachable(false);
+    setBootstrapWait(null);
     const run: Promise<AuthUser | null> = retryBootstrap(() => bootstrapPromise === run).catch(
       () => null,
     );

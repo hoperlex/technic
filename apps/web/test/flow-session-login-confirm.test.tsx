@@ -11,7 +11,7 @@ import { authApi, useAuth } from '@entities/session';
 import { apiError, json, mockHttp } from './http';
 import { renderWithSession } from './render';
 import { authUser, loginResponse } from './factories/auth';
-import { noSession, stubPageReload, unauthorized } from './session-routes';
+import { noSession, pageReplace, stubPageReload, unauthorized } from './session-routes';
 import { waitFor } from '@testing-library/react';
 
 /**
@@ -183,10 +183,12 @@ describe('a sign-in whose confirmation cannot be read', () => {
     });
 
     await expect(login()).rejects.toMatchObject({ status: 401 });
-    // The reload of a rolled-back server waits a random pause of up to ten seconds.
+    // The reload of a rolled-back server waits a random pause of up to ten seconds, and returns to
+    // the address the tab was on (`location.replace`).
     await vi.advanceTimersByTimeAsync(10_000);
 
-    expect(reload).toHaveBeenCalledTimes(1);
+    expect(pageReplace()).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
     expect(http.countOf('GET /auth/me')).toBe(1);
   });
 

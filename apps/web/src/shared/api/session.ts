@@ -170,9 +170,10 @@ const ACCOUNT_SWITCH_LOOP_MS = 10_000;
 
 /**
  * Take the right to reload, kept in `sessionStorage` (it survives a reload of the tab): `refuses`
- * is told what the previous reload stored under `key`, and `mark` is stored for the next one. When
- * the storage cannot be written there is no guard, and no reload either — a loop of reloads is
- * worse than an error the person can read.
+ * is told what the previous reload stored under `key`, and `mark` is stored for the next one. The
+ * guard exists only against a loop that a server defect would cause; when the storage cannot be
+ * read or written there is no guard, and the reload goes ahead — a switch of accounts or a rollback
+ * that is never answered is the worse outcome.
  */
 function claimReload(
   key: string,
@@ -182,10 +183,10 @@ function claimReload(
   try {
     if (refuses(sessionStorage.getItem(key))) return false;
     sessionStorage.setItem(key, mark);
-    return true;
   } catch {
-    return false;
+    /* no storage, no guard */
   }
+  return true;
 }
 
 /**
@@ -199,17 +200,29 @@ function claimReload(
 const SERVER_OLDER_JITTER_MS = 10_000;
 
 /**
+ * The address the tab was on when the old server was found, while its reload is pending: the page is
+ * going away and everything in it must keep still until then.
+ */
+let olderServerHref: string | null = null;
+
+/**
  * The server is older than this client (a rollback of stage 1 while tabs run the new client): it
  * reads only `Authorization`, so every request is a 401 and the exchange answers 404. The one cure
  * is to reload and fetch the old client, after a random pause (see above). Returns whether a reload
- * was started.
+ * is on its way.
  *
- * Once per tab, and the guard is set BEFORE the pause, so a second caller during it is refused: if
- * the reload comes back to the same refusal, a second one would loop forever.
+ * Once per tab, and the guard is set BEFORE the pause: if the reload comes back to the same refusal,
+ * a second one would loop forever. During the pause every later caller is answered `true` — the
+ * same refusal met again is no reason to give up the reload, and every session check keeps
+ * reporting `serverOlder` instead of `signedOut`, so nothing ends the session or sends the person
+ * to the login form, where the old client would ask for a password its refresh cookie makes
+ * needless. The reload goes to the address captured here, not to wherever the tab is by then.
  */
 export function reloadForOlderServer(): boolean {
+  if (olderServerHref !== null) return true;
   if (!claimReload(SERVER_OLDER_FLAG, (stored) => stored !== null, '1')) return false;
-  setTimeout(() => window.location.reload(), Math.random() * SERVER_OLDER_JITTER_MS);
+  const href = (olderServerHref = window.location.href);
+  setTimeout(() => window.location.replace(href), Math.random() * SERVER_OLDER_JITTER_MS);
   return true;
 }
 
@@ -230,6 +243,11 @@ export function clearOlderServerGuard(): void {
  * cookies are shared by every tab. The tab cannot tell what is open in it that belongs to the
  * previous account, so it starts over. Returns whether a reload was started.
  *
+ * A tab out of sight is not reloaded now but when it comes back, whoever found the other account
+ * (an announcement, a re-check, the refusal of a request): nobody is looking at it, and the reload
+ * would throw away a draft that its owner may still return to save. Meanwhile the server's check of
+ * `X-Expected-User` refuses everything it sends, so nothing is written as the other account.
+ *
  * After the reload the tab asks for its account anew and nothing is left to disagree with — unless
  * something keeps answering with the wrong account, and then every reload would meet the same
  * mismatch. So a second reload within ten seconds is refused: the callers that have a refusal in
@@ -237,6 +255,11 @@ export function clearOlderServerGuard(): void {
  * every request, which the transport throws like any refusal.
  */
 export function reloadForAccountSwitch(): boolean {
+  if (document.visibilityState === 'hidden') {
+    // The same function is added at most once, however many callers find the other account.
+    document.addEventListener('visibilitychange', resumeAccountSwitch);
+    return false;
+  }
   const now = Date.now();
   const tooSoon = (stored: string | null) => {
     const age = now - Number(stored);
@@ -247,10 +270,18 @@ export function reloadForAccountSwitch(): boolean {
   return true;
 }
 
+/** The tab has changed its visibility: ask again, which defers once more if it is still hidden. */
+function resumeAccountSwitch(): void {
+  document.removeEventListener('visibilitychange', resumeAccountSwitch);
+  reloadForAccountSwitch();
+}
+
 /** For tests: back to the state «nobody has signed in on this tab». */
 export function __resetSessionForTests(): void {
   generation = 0;
   accountId = null;
+  olderServerHref = null;
+  document.removeEventListener('visibilitychange', resumeAccountSwitch);
   expiredHandlers.clear();
   userHandlers.clear();
 }

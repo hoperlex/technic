@@ -8,10 +8,16 @@ import {
   type PortalSectionId,
   type SectionAccess,
 } from '@technic/contracts';
-import { useAuth, useAuthReconnecting } from '@entities/session';
+import { useAuth, useBootstrapWait } from '@entities/session';
 // Экран «разделов нет» — из `pages`: стартовая страница его рисует, а не уводит на него, и своего
 // адреса у него нет вовсе.
 import { NoSectionsPage } from '@pages/no-sections';
+
+/** What the loader says while the first look at the session waits (ADR 0233, ADR 0261). */
+const WAIT_NOTES = {
+  server: 'Нет связи с сервером. Повторяем подключение…',
+  update: 'Портал обновляется…',
+};
 
 function FullScreenSpin({ note }: { note?: string }) {
   return (
@@ -35,18 +41,12 @@ function FullScreenSpin({ note }: { note?: string }) {
 
 export function ProtectedRoute() {
   const { status, user } = useAuth();
-  const reconnecting = useAuthReconnecting();
+  const wait = useBootstrapWait();
   const location = useLocation();
 
   // While the server cannot answer, the tab keeps retrying instead of sending the person to sign
   // in: the session is intact, and signing in would hit the same unavailable server (ADR 0233).
-  if (status === 'loading') {
-    return (
-      <FullScreenSpin
-        note={reconnecting ? 'Нет связи с сервером. Повторяем подключение…' : undefined}
-      />
-    );
-  }
+  if (status === 'loading') return <FullScreenSpin note={wait ? WAIT_NOTES[wait] : undefined} />;
   if (status === 'unauthenticated') {
     return <Navigate to="/login" replace state={{ from: location }} />;
   }

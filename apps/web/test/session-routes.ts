@@ -8,7 +8,7 @@
  * exchange is not noticed by the test itself — only the shared check after the run catches an
  * unmocked request.
  */
-import { vi } from 'vitest';
+import { vi, type Mock } from 'vitest';
 import { PORTAL_CSRF_COOKIE_NAMES, type AuthUser } from '@technic/contracts';
 import { onExpired, onRefreshedUser, startSession } from '@shared/api';
 import { apiError, json, type MockResponse, type RouteMap } from './http';
@@ -49,24 +49,39 @@ export function clearCsrfCookie(): void {
 }
 
 let restoreLocation: (() => void) | null = null;
+let replaceSpy: Mock | null = null;
 
 /**
- * Replace `window.location` with a copy whose `reload` is a spy. jsdom does not let `reload` itself
- * be spied on, and a real call would only print «not implemented: navigation». The copy keeps the
- * values the transport reads (`origin`, `href`).
+ * Replace `window.location` with a copy whose `reload` and `replace` are spies. jsdom does not let
+ * them be spied on, and a real call would only print «not implemented: navigation». The copy keeps
+ * the values the transport reads (`origin`, `href`). Returns the `reload` spy; the `replace` spy of
+ * the same stub is `pageReplace()`.
  */
 export function stubPageReload(): () => void {
   const original = window.location;
   const reload = vi.fn();
+  replaceSpy = vi.fn();
   Object.defineProperty(window, 'location', {
     configurable: true,
-    value: { ...original, origin: original.origin, href: original.href, reload },
+    value: {
+      ...original,
+      origin: original.origin,
+      href: original.href,
+      reload,
+      replace: replaceSpy,
+    },
   });
   restoreLocation = () => {
     Object.defineProperty(window, 'location', { configurable: true, value: original });
     restoreLocation = null;
+    replaceSpy = null;
   };
   return reload;
+}
+
+/** The `replace` spy of the current `stubPageReload()`: the reload for an older server goes there. */
+export function pageReplace(): Mock {
+  return replaceSpy!;
 }
 
 /** Called after each test by `setup.ts`: a stubbed location must not outlive the test that stubbed it. */

@@ -52,7 +52,7 @@ export {
   permissionChecks,
   resetAuthBootstrap,
   useAuth,
-  useAuthReconnecting,
+  useBootstrapWait,
   __resetAuthForTests,
 } from './model/authContext';
 /*
