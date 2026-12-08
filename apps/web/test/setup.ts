@@ -97,9 +97,10 @@ afterEach(() => {
   clearCsrfCookie();
   restorePageReload();
   /*
-   * Состояние сессии живёт в модулях (номер сессии, учётка, висящая проверка, чья сессия в кэше) и
-   * переживает размонтирование дерева. Не сбросив его, второй тест файла начинал бы с чужой
-   * сессии — и падал бы он, а не тот, кто её оставил.
+   * The state of the session lives in modules (the session number, the account, a check still
+   * running, whose session is in the cache) and outlives the unmounting of the tree. Left as it is,
+   * the second test of a file would start with somebody else's session — and it would be the one to
+   * fail, not the one that left the session behind.
    */
   __resetAuthForTests();
   __resetSessionForTests();

@@ -13,11 +13,11 @@
  * причина общая: отказ приходит посреди работы, любому запросу, и знать о нём должен экран, а не
  * тот, кто этот запрос отправлял.
  *
- * **Почему состояние обратимое, в отличие от `requireClientUpgrade`.** Требование обновиться
- * необратимо: совместимым ответ сервера уже не станет. Окно техработ, наоборот, кончается, и
- * вкладка обязана продолжить работу сама — без перезагрузки и без входа заново (Р4 плана): сессия
- * в cookie окно переживает (эпоха режима её не отзывает, ADR 0261, решение 8), а `POST /auth/logout`
- * из-под серверного гейта выведен насовсем.
+ * **Why the state is reversible, unlike `requireClientUpgrade`.** The demand to upgrade is
+ * irreversible: the server's answer will never become compatible again. A maintenance window, on
+ * the contrary, ends, and the tab has to go on by itself — without a reload and without signing in
+ * again (R4 of the plan): the cookie session survives the window (the mode's epoch does not revoke
+ * it, ADR 0261, decision 8), and `POST /auth/logout` is exempt from the server's gate for good.
  *
  * Ставят флаг два канала, и они не дублируют друг друга (Р6): 503 от гейта — немедленный сигнал
  * вкладке; `/maintenance.json` — единственный источник, переживающий остановку `technic-api`, и
