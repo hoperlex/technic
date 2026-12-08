@@ -151,37 +151,28 @@ export function useAuthReconnecting(): boolean {
   return useSyncExternalStore(subscribeUnreachable, () => bootstrapUnreachable);
 }
 
-const UNREACHABLE = Symbol('unreachable');
-
 /**
- * One look at the session: `/auth/me`, on a 401 one exchange, then `/auth/me` again (the sequence
- * lives in `@shared/api`: a 401 in the middle of work runs the same one).
+ * Bootstrap that waits out a server which cannot answer (ADR 0233). Each pass is one look at the
+ * session: `/auth/me`, on a 401 one exchange, then `/auth/me` again (the sequence lives in
+ * `@shared/api`: a 401 in the middle of work runs the same one).
  *
  * Only a server that cannot answer (or refuses for now: the 429 of the session routes) is waited
  * out. The maintenance gate's 503 is not: the window has its own screen and its own reset of the
  * bootstrap (`resetAuthBootstrap`), and a retry loop under it would never end — the same holds for
  * the single sign-on's 503 `sso_unavailable` of stage 3. Every other outcome (signed out, no
  * verdict, a page already reloading) shows the login form.
- */
-async function bootstrapOnce(): Promise<AuthUser | null | typeof UNREACHABLE> {
-  const check = await checkSession();
-  if (check.status === 'user') return check.user as AuthUser;
-  return check.status === 'unavailable' ? UNREACHABLE : null;
-}
-
-/**
- * Bootstrap that waits out a server which cannot answer (ADR 0233). A run replaced meanwhile by a
- * sign-in or a sign-out answers with the replacement: its own `null` would declare signed out a tab
- * that has just signed in. A run dropped by a reset answers `null` and starts nothing: only an
- * unmounted provider waits for it, and the next mount asks anew.
+ *
+ * A run replaced meanwhile by a sign-in or a sign-out answers with the replacement: its own `null`
+ * would declare signed out a tab that has just signed in. A run dropped by a reset answers `null`
+ * and starts nothing: only an unmounted provider waits for it, and the next mount asks anew.
  */
 async function retryBootstrap(isCurrent: () => boolean): Promise<AuthUser | null> {
   for (let attempt = 0; ; attempt += 1) {
-    const me = await bootstrapOnce();
+    const check = await checkSession();
     if (!isCurrent()) return bootstrapPromise ?? null;
-    if (me !== UNREACHABLE) {
+    if (check.status !== 'unavailable') {
       setBootstrapUnreachable(false);
-      return me;
+      return check.status === 'user' ? (check.user as AuthUser) : null;
     }
     setBootstrapUnreachable(true);
     const delay = RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)];

@@ -49,23 +49,19 @@ export type SessionCheck =
   /** The server answered with something that is neither a session nor a refusal of one. */
   | { status: 'failed' };
 
-type ExchangeAnswer =
-  | 'created'
-  /** 401 `no_session`: the browser holds no refresh cookie to exchange. */
-  | 'noSession'
-  /** 401 `refresh_in_flight`: another tab rotated the token a moment ago and has not stored it yet. */
-  | 'inFlight'
-  /**
-   * The server understood and refused, and repeating changes nothing: any other 401 (the token is
-   * revoked, expired or unknown) and any 4xx that is not a rate limit (`origin_mismatch`,
-   * `cross_site_refused`, ...).
-   */
-  | 'rejected'
-  | 'serverOlder'
-  | 'maintenance'
-  | 'unavailable'
-  /** A 5xx or an unreadable answer that waiting is not known to cure (ADR 0233: a 500 is a bug). */
-  | 'failed';
+/**
+ * What the exchange (`POST /auth/session`) came to, as far as the sequence is concerned:
+ * - `look`: it made a session, or said there is none to make (401 `no_session`), or refused for good
+ *   (any other 401 — the token is revoked, expired or unknown — and any 4xx that is not a rate
+ *   limit: `origin_mismatch`, `cross_site_refused`, ...). Either way one more look at `/auth/me`
+ *   decides: after any 401 of the exchange another tab may have succeeded.
+ * - `inFlight`: 401 `refresh_in_flight`, another tab rotated the token a moment ago and has not
+ *   stored it yet.
+ * - `serverOlder`: 404, the server is older than this client.
+ * - a check to return as it is: no verdict (maintenance, a server that cannot answer, or a 5xx or an
+ *   unreadable answer that waiting is not known to cure — ADR 0233: a 500 is a bug).
+ */
+type ExchangeAnswer = 'look' | 'inFlight' | 'serverOlder' | SessionCheck;
 
 /**
  * Pauses between exchange attempts while another tab is rotating the same token. They add up to the
@@ -87,19 +83,19 @@ async function exchangeSession(): Promise<ExchangeAnswer> {
   try {
     // A background request like every other one the portal makes to look after its own session.
     await sendRequest('/auth/session', { method: 'POST', background: true, identity: true });
-    return 'created';
+    return 'look';
   } catch (error) {
     const kind = failureKind(error);
-    if (kind !== 'other') return kind;
-    if (!isApiError(error)) return 'failed';
-    if (error.status === 404) return 'serverOlder';
-    if (error.status === 401) {
-      if (error.code === PORTAL_SESSION_ERROR_CODES.refreshInFlight) return 'inFlight';
-      return error.code === PORTAL_SESSION_ERROR_CODES.noSession ? 'noSession' : 'rejected';
+    if (kind !== 'other') return { status: kind };
+    if (!isApiError(error)) return { status: 'failed' };
+    const { status, code } = error;
+    if (status === 404) return 'serverOlder';
+    if (status === 401) {
+      return code === PORTAL_SESSION_ERROR_CODES.refreshInFlight ? 'inFlight' : 'look';
     }
     // The rate limit never gets here (`failureKind` took it as transient); the rest of the 4xx is a
     // verdict. Reading it as «no verdict» would keep a dead session on the screen.
-    return error.status >= 400 && error.status < 500 ? 'rejected' : 'failed';
+    return status >= 400 && status < 500 ? 'look' : { status: 'failed' };
   }
 }
 
@@ -115,7 +111,7 @@ async function run(): Promise<SessionCheck> {
   const stale: SessionCheck = { status: 'stale' };
   const isStale = () => startedAt !== currentGeneration();
 
-  let exchange: ExchangeAnswer = 'rejected';
+  let exchange: ExchangeAnswer = 'look';
   let firstAnswerAt = 0;
   const windowIsOver = () => Date.now() - firstAnswerAt >= IN_FLIGHT_WINDOW_MS;
   // The first pass is the sequence itself; each further pass is a retry of an exchange that
@@ -144,22 +140,14 @@ async function run(): Promise<SessionCheck> {
     if (attempt === 0) firstAnswerAt = Date.now();
   }
 
-  switch (exchange) {
-    case 'serverOlder':
-      // Once per tab: a second pass over the same refusal is just a refusal.
-      return reloadForOlderServer() ? { status: 'serverOlder' } : { status: 'signedOut' };
-    case 'maintenance':
-    case 'unavailable':
-    case 'failed':
-      return { status: exchange };
-    default: {
-      // The exchange made a session (`created`) or said there is none to make. Either way one more
-      // look at `/auth/me` decides: after any 401 of the exchange another tab may have succeeded.
-      const me = await readMe();
-      if (isStale()) return stale;
-      return me.status === 'denied' ? { status: 'signedOut' } : outcomeOf(me);
-    }
+  if (exchange === 'serverOlder') {
+    // Once per tab: a second pass over the same refusal is just a refusal.
+    return reloadForOlderServer() ? { status: 'serverOlder' } : { status: 'signedOut' };
   }
+  if (typeof exchange === 'object') return exchange;
+  const me = await readMe();
+  if (isStale()) return stale;
+  return me.status === 'denied' ? { status: 'signedOut' } : outcomeOf(me);
 }
 
 let running: { generation: number; promise: Promise<SessionCheck> } | null = null;
