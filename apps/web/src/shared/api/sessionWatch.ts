@@ -8,8 +8,10 @@
  *
  * - **Announcements.** The tab that signs in, signs out or changes the password says so
  *   (`announceAccount`), and every other tab compares the account with its own at once. A
- *   `BroadcastChannel` carries it; a browser without one falls back to a `storage` event, which
- *   fires in every OTHER tab of the origin and so never echoes to the sender either.
+ *   `BroadcastChannel` carries it. A browser without one (every browser the build targets has it;
+ *   some privacy settings refuse it) announces and hears nothing: there is no second channel, and
+ *   the two other lines of defence cover it — the server refuses a request whose `X-Expected-User`
+ *   names another account, and the look below finds the change when the tab comes back.
  * - **A look at a tab that comes back.** An announcement can be missed — a tab frozen in the
  *   background, a sign-in made by an old login page that knows nothing of this channel, a cookie
  *   replaced by a path that announces nothing. When the tab becomes visible it asks `/auth/me`, at
@@ -28,7 +30,6 @@ import {
 import { checkSession, settleCheck } from './sessionCheck';
 
 const CHANNEL_NAME = 'technic-session';
-const STORAGE_KEY = 'technic.session-account';
 
 /** At most one look per this long: a person switching windows all day must not poll the server. */
 const LOOK_INTERVAL_MS = 30_000;
@@ -44,7 +45,7 @@ function sharedChannel(): BroadcastChannel | null {
   try {
     channel ??= new BroadcastChannel(CHANNEL_NAME);
   } catch {
-    /* a browser without the constructor, or one that refuses it: the storage fallback is used */
+    /* a browser without the constructor, or one that refuses it: no announcements, see above */
   }
   return channel;
 }
@@ -54,18 +55,7 @@ function sharedChannel(): BroadcastChannel | null {
  * change, `null` after a sign-out.
  */
 export function announceAccount(userId: string | null): void {
-  const live = sharedChannel();
-  if (live) {
-    live.postMessage({ userId });
-    return;
-  }
-  try {
-    // The nonce makes every announcement a change: a `storage` event fires only for a new value, and
-    // two sign-outs in a row carry the same account.
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ userId, nonce: Math.random() }));
-  } catch {
-    /* no storage, no channel: the look at a returned tab is what is left */
-  }
+  sharedChannel()?.postMessage({ userId });
 }
 
 /**
@@ -127,22 +117,12 @@ export function watchSession(): () => void {
   lastLookAt = Date.now();
   const live = sharedChannel();
   const onMessage = (event: MessageEvent) => onAnnounced(event.data);
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== STORAGE_KEY || event.newValue === null) return;
-    try {
-      onAnnounced(JSON.parse(event.newValue));
-    } catch {
-      /* not an announcement */
-    }
-  };
   const onVisibility = () => void lookAtReturnedTab().catch(() => undefined);
 
-  if (live) live.addEventListener('message', onMessage);
-  else window.addEventListener('storage', onStorage);
+  live?.addEventListener('message', onMessage);
   document.addEventListener('visibilitychange', onVisibility);
   return () => {
     live?.removeEventListener('message', onMessage);
-    window.removeEventListener('storage', onStorage);
     document.removeEventListener('visibilitychange', onVisibility);
   };
 }

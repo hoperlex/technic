@@ -19,7 +19,6 @@ import { noSession, stubPageReload, unauthorized } from './session-routes';
 const USER_A = authUser({ id: 'user-a', email: 'a@example.test' });
 const USER_B = authUser({ id: 'user-b', email: 'b@example.test' });
 const CHANNEL = 'technic-session';
-const STORAGE_KEY = 'technic.session-account';
 
 function Probe() {
   const { user, status, can } = useAuth();
@@ -223,45 +222,28 @@ describe('what a tab announces', () => {
   });
 });
 
-describe('a browser without BroadcastChannel: the storage event', () => {
-  const storageEvent = (value: string | null, key = STORAGE_KEY) =>
-    window.dispatchEvent(new StorageEvent('storage', { key, newValue: value }));
-
-  it('acts on an announcement of another account', async () => {
+describe('a browser without BroadcastChannel', () => {
+  it('announces nothing and hears nothing, and breaks nothing', async () => {
     vi.stubGlobal('BroadcastChannel', undefined);
     const reload = stubPageReload();
     await openSignedIn(USER_A);
 
-    storageEvent(JSON.stringify({ userId: USER_B.id, nonce: 1 }));
+    // No second channel: nothing is written to the storage in its place, and no call throws.
+    expect(() => announceAccount(USER_B.id)).not.toThrow();
+    expect(() => announceAccount(null)).not.toThrow();
+    expect(localStorage.length).toBe(0);
 
-    expect(reload).toHaveBeenCalledTimes(1);
-  });
+    // The `storage` event of the retired fallback is not listened to any more.
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: 'technic.session-account',
+        newValue: JSON.stringify({ userId: USER_B.id, nonce: 1 }),
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
 
-  it('ends the session on a sign-out, ignores other keys, removals and garbage', async () => {
-    vi.stubGlobal('BroadcastChannel', undefined);
-    const reload = stubPageReload();
-    await openSignedIn(USER_A);
-
-    storageEvent(JSON.stringify({ userId: USER_B.id }), 'some-other-key');
-    storageEvent(null);
-    storageEvent('not json');
     expect(reload).not.toHaveBeenCalled();
     expect(screen.getByText('a@example.test')).toBeTruthy();
-
-    storageEvent(JSON.stringify({ userId: null, nonce: 2 }));
-    await screen.findByText('сессия: unauthenticated');
-  });
-
-  it('writes every announcement as a NEW value, because an unchanged one fires no event', () => {
-    vi.stubGlobal('BroadcastChannel', undefined);
-
-    announceAccount(null);
-    const first = localStorage.getItem(STORAGE_KEY);
-    announceAccount(null);
-    const second = localStorage.getItem(STORAGE_KEY);
-
-    expect(JSON.parse(first!)).toMatchObject({ userId: null });
-    expect(second).not.toBe(first);
   });
 });
 
