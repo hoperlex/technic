@@ -1,7 +1,7 @@
 import { createHmac, generateKeyPairSync, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { and, eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AUTH_CHANGED_HEADER,
   CSRF_HEADER,
@@ -970,7 +970,12 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
 
       const res = await loginWithCookiesOf(b.email, ofA);
       expect(res.statusCode, res.body).toBe(200);
-      expect((await me(ofA)).statusCode).toBe(401);
+      // Revoked after the sign-in's commit and not awaited by it (a session of another account is
+      // never touched while the signing-in account's row is held — see `revokeReplacedPortalSession`),
+      // so the answer can come first.
+      await vi.waitFor(async () => {
+        expect((await me(ofA)).statusCode).toBe(401);
+      });
       expect((await portalRowsOf(b.id)).filter((r) => r.revokedAt === null)).toHaveLength(1);
     });
 

@@ -1,7 +1,7 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   PORTAL_CSRF_COOKIE,
   PORTAL_SESSION_COOKIE,
@@ -330,10 +330,13 @@ describe.skipIf(!DB_URL)('exchange and refresh fallbacks (ADR 0261, decision 6)'
       expect(replaced).not.toBe(strangers.sessionToken);
       const asMe = await me(replaced);
       expect(asMe.json<{ id: string }>().id).toBe(mine.id);
-      // The cookies the browser held are overwritten, so the row they named is revoked in the same
-      // transaction instead of living on as an orphan; the other account's refresh sessions and
-      // anything it holds elsewhere are not touched.
-      expect((await portalRowsOf(stranger.id)).every((r) => r.revokedAt !== null)).toBe(true);
+      // The cookies the browser held are overwritten, so the row they named is revoked instead of
+      // living on as an orphan — after the exchange's commit and not awaited by it, because it is
+      // another account's row (see `revokeReplacedPortalSession`), so the answer can come first. The
+      // other account's refresh sessions and anything it holds elsewhere are not touched.
+      await vi.waitFor(async () => {
+        expect((await portalRowsOf(stranger.id)).every((r) => r.revokedAt !== null)).toBe(true);
+      });
       expect((await me(strangers.sessionToken)).statusCode).toBe(401);
       expect((await refreshRowsOf(stranger.id)).every((r) => r.revokedAt === null)).toBe(true);
     });

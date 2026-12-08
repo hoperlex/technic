@@ -6,6 +6,7 @@ import { db } from '../db/client';
 import { refreshSessions, users } from '../db/schema';
 import { AppError, err } from '../lib/errors';
 import { randomToken, sha256hex } from '../lib/crypto';
+import { logger } from '../logger';
 import {
   createPortalSession,
   findPortalSessionByToken,
@@ -42,7 +43,13 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * - **The same for the two session tables.** A path that updates both takes `refresh_sessions`
  *   first, then `portal_sessions`: sign-in inserts in that order, reuse detection and logout revoke
  *   in it, and the revoke-all helpers revoke in it. A path that went the other way would deadlock
- *   with them.
+ *   with them;
+ * - **A session row of ANOTHER account is never touched while this account's `users` row is held.**
+ *   The lock order of a path that touches two accounts is not defined, and the one existing path
+ *   with the opposite shape — a directory import, which locks the members' `users` rows and then
+ *   revokes their sessions in both tables, one transaction over many departments — would meet it
+ *   head on. Sign-in and the exchange therefore revoke the browser's previous session in their
+ *   transaction only when it is this account's own (`revokeReplacedPortalSession`).
  *
  * `FOR SHARE` and not `FOR UPDATE`: issuing a session does not change the account row, it only must
  * not let a scope change pass "through" it. A shared lock lets parallel sign-ins and rotations of
@@ -80,24 +87,63 @@ export async function lockUserShared(tx: Tx, userId: string): Promise<LockedUser
 }
 
 /**
- * Ends the portal session the request's cookie still names, inside the sign-in or exchange
- * transaction that is about to replace it: the browser's previous session on login, and on the
- * exchange the session of ANOTHER account that the new cookies overwrite. Without it the old row
- * would outlive its cookie as an orphan until its idle deadline, 14 days.
+ * Ends the portal session the request's cookie still names, because the new cookies are about to
+ * overwrite it: the browser's previous session on login, and on the exchange the session the new
+ * cookies replace. Without it the old row would outlive its cookie as an orphan until its idle
+ * deadline, 14 days.
  *
- * Runs AFTER the inserts, so the lock order holds (`users`, `refresh_sessions`, `portal_sessions`);
- * the old row may belong to another account, but it is one single-row update that waits for nothing
- * else. A dead or unknown cookie is ignored, and so is the session just created.
+ * **What happens depends on whose session it is, and the reason is the lock order.** This runs
+ * inside the sign-in or exchange transaction, which already holds the signing-in account's `users`
+ * row `FOR SHARE`.
+ *
+ *  - The previous session belongs to the SAME account: it is revoked here, after the inserts (order
+ *    `users`, `refresh_sessions`, `portal_sessions` holds). Nobody holding another account's rows is
+ *    waiting for this one.
+ *  - It belongs to ANOTHER account B: it is NOT touched here, its id is returned and the caller
+ *    revokes it after the commit (`revokeOtherAccountSessionAfterCommit`). An update of B's portal
+ *    row from inside would hold A's `users` row while it waits for B's portal row, and a directory
+ *    import does the reverse: one transaction over many departments locks the members' `users` rows
+ *    and revokes their sessions in both tables, so it can hold B's portal row and wait for A's
+ *    `users` row. PostgreSQL breaks that cycle by rolling one side back, and the person sees a
+ *    random 500 on sign-in. The wait of the revoke after the commit holds nothing.
+ *
+ * A dead or unknown cookie is ignored, and so is the session just created. The lookup is a plain
+ * read: it locks nothing.
  */
 async function revokeReplacedPortalSession(
   tx: Tx,
   rawToken: string | null | undefined,
+  accountId: string,
   created: { id: string },
-): Promise<void> {
-  if (!rawToken) return;
+): Promise<string | null> {
+  if (!rawToken) return null;
   const old = await findPortalSessionByToken(rawToken, tx);
-  if (!old || old.id === created.id || old.revokedAt) return;
+  if (!old || old.id === created.id || old.revokedAt) return null;
+  if (old.userId !== accountId) return old.id;
   await revokePortalSession(old.id, tx);
+  return null;
+}
+
+/**
+ * The second half of `revokeReplacedPortalSession`: the previous session of another account,
+ * revoked as a separate one-row update after the sign-in or exchange committed, and NOT awaited. A
+ * directory import can hold that row for as long as its transaction runs, and the person who just
+ * signed in must not wait for it; the new cookies already overwrote the old ones in the browser, so
+ * nothing but the row itself is left to end.
+ *
+ * What a failure costs: if the process dies between the commit and this update, or the update
+ * fails, the row stays alive as an orphan nobody holds a cookie for, and it idles out after its
+ * 14 days. That is the same orphan the revoke exists to avoid, only rare and harmless, which is why
+ * a failure is logged and not raised.
+ */
+function revokeOtherAccountSessionAfterCommit(sessionId: string | null): void {
+  if (!sessionId) return;
+  revokePortalSession(sessionId).catch((error: unknown) => {
+    logger.warn(
+      { err: error, sessionId },
+      'Прежняя сессия другой учётной записи не отозвана после входа: останется до простоя',
+    );
+  });
 }
 
 async function insertRefreshSession(
@@ -150,14 +196,15 @@ export interface IssuedSignIn {
  * tab reach it (ADR 0261, decision 6).
  *
  * `replacesSessionToken` is the session cookie the sign-in request carried: login passes it, and the
- * session it names is revoked in the same transaction (see `revokeReplacedPortalSession`).
+ * session it names is revoked — in the same transaction when it is this account's own, after the
+ * commit when it belongs to another account (see `revokeReplacedPortalSession`).
  */
 export async function issueSignInSessions(
   userId: string,
   ctx: { ip?: string; userAgent?: string } = {},
   replacesSessionToken?: string | null,
 ): Promise<IssuedSignIn> {
-  return db.transaction(async (tx) => {
+  const { issued, otherAccountSessionId } = await db.transaction(async (tx) => {
     const locked = await lockUserShared(tx, userId);
     // The caller has just read the account, so only a deletion in between can get here.
     if (!locked) throw err.unauthorized('Сессия недействительна');
@@ -166,9 +213,16 @@ export async function issueSignInSessions(
       refreshFamilyId: refresh.familyId,
       ...ctx,
     });
-    await revokeReplacedPortalSession(tx, replacesSessionToken, portal);
-    return { refresh, portal };
+    const otherAccountSessionId = await revokeReplacedPortalSession(
+      tx,
+      replacesSessionToken,
+      userId,
+      portal,
+    );
+    return { issued: { refresh, portal }, otherAccountSessionId };
   });
+  revokeOtherAccountSessionAfterCommit(otherAccountSessionId);
+  return issued;
 }
 
 export interface RotationResult {
@@ -390,18 +444,25 @@ export type ExchangeOutcome =
  * family that no reuse event ever reaches, while with the rotation the victim's later use of the old
  * token is reuse and ends the attacker's session with the family.
  *
- * `replacesSessionToken` is the session cookie of the request: when it names a live session (the
- * route has already ruled out a live one of the same account, which makes the exchange a no-op),
- * that session is revoked in the same transaction, because the new cookies are about to overwrite it.
+ * `replacesSessionToken` is the session cookie of the request: when it names a live session, that
+ * session is revoked, because the new cookies are about to overwrite it. The route has already ruled
+ * out a live one of the same account (that makes the exchange a no-op), so in practice it belongs
+ * to ANOTHER account and is revoked after the commit, as a separate update (see
+ * `revokeReplacedPortalSession` for why not inside the transaction).
  */
 export async function exchangeRefreshForPortalSession(
   rawToken: string,
   ctx: { ip?: string; userAgent?: string } = {},
   replacesSessionToken?: string | null,
 ): Promise<ExchangeOutcome> {
-  return db.transaction<ExchangeOutcome>(async (tx) => {
+  const { outcome, otherAccountSessionId } = await db.transaction<{
+    outcome: ExchangeOutcome;
+    otherAccountSessionId: string | null;
+  }>(async (tx) => {
     const rotation = await rotateInTx(tx, rawToken, ctx);
-    if (rotation.kind !== 'rotated') return { kind: rotation.kind };
+    if (rotation.kind !== 'rotated') {
+      return { outcome: { kind: rotation.kind }, otherAccountSessionId: null };
+    }
     // The rotation holds `FOR SHARE` on the account already; asking again is free and returns the
     // `auth_version` the new session starts from, read under that lock.
     const locked = await lockUserShared(tx, rotation.result.userId);
@@ -410,9 +471,19 @@ export async function exchangeRefreshForPortalSession(
       refreshFamilyId: rotation.familyId,
       ...ctx,
     });
-    await revokeReplacedPortalSession(tx, replacesSessionToken, portal);
-    return { kind: 'exchanged', refresh: rotation.result, portal };
+    const otherAccountSessionId = await revokeReplacedPortalSession(
+      tx,
+      replacesSessionToken,
+      rotation.result.userId,
+      portal,
+    );
+    return {
+      outcome: { kind: 'exchanged', refresh: rotation.result, portal },
+      otherAccountSessionId,
+    };
   });
+  revokeOtherAccountSessionAfterCommit(otherAccountSessionId);
+  return outcome;
 }
 
 /**

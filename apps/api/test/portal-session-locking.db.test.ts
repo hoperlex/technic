@@ -2,7 +2,7 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { applyMigrations } from '../src/db/migration-journal';
 // Types only: the values are taken by `await import` after the environment is set.
 import type { db as AppDb } from '../src/db/client';
@@ -33,6 +33,14 @@ import type * as SessionsNs from '../src/auth/sessions';
  * **3. Logout of two accounts.** A refresh cookie of one account with a session cookie of another is
  * finished account by account, not in one transaction that would lock two `users` rows: the first
  * account's revoke is committed while the second waits.
+ *
+ * **4. The previous session of ANOTHER account.** Sign-in and the exchange end the session the
+ * request's cookie still names. When it is another account's, they must not touch it inside the
+ * transaction that holds the signing-in account's `users` row: a directory import (one transaction
+ * over many departments, `users` rows first and then their sessions in both tables) can hold that
+ * other account's portal row and wait for ours, while we hold ours and wait for theirs. The holder
+ * keeps the other account's PORTAL row; the sign-in (and the exchange) must complete without waiting
+ * for it, and the revoke must land after the holder lets go.
  *
  * **What is NOT proved.** The post-commit race of `revokeAllForUser` with a sign-in whose password
  * check ran before it (ADR 0261, decision 1, «One exception, old and unchanged»): that path takes no
@@ -146,8 +154,10 @@ const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(
 
 /** The row a holder keeps: an account, or a refresh session. A closed list, so it is safe in SQL. */
 interface HolderTarget {
-  table: 'users' | 'refresh_sessions';
+  table: 'users' | 'refresh_sessions' | 'portal_sessions';
   id: string;
+  /** Default `FOR NO KEY UPDATE`; `FOR UPDATE` is the strongest lock a revoke can meet. */
+  lock?: 'FOR NO KEY UPDATE' | 'FOR UPDATE';
 }
 
 /** A third session that holds a row while the rivals queue behind it. */
@@ -163,7 +173,10 @@ async function openHolder(
   // `FOR NO KEY UPDATE` is what an `UPDATE` of the row takes: it conflicts with the `FOR SHARE` of
   // issuing sessions and with the update of a revoke, and not with the `FOR KEY SHARE` of the
   // foreign keys, so it parks the code under test on ITS lock and not on a foreign-key check.
-  await client.query(`SELECT id FROM ${target.table} WHERE id = $1 FOR NO KEY UPDATE`, [target.id]);
+  await client.query(
+    `SELECT id FROM ${target.table} WHERE id = $1 ${target.lock ?? 'FOR NO KEY UPDATE'}`,
+    [target.id],
+  );
   let closed = false;
   return {
     pid,
@@ -528,6 +541,75 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
         const outcome = await logout;
         expect(outcome.ok, String(!outcome.ok && outcome.error)).toBe(true);
         // B's presented session is gone; B's refresh token was not presented, so it lives.
+        expect(await liveCounts(b)).toEqual({ refresh: 1, portal: 0 });
+      } finally {
+        await holder.release();
+      }
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  /** How long a path that does NOT wait for the held row has to finish: its whole run is a few queries. */
+  const SETTLE_MS = 8_000;
+
+  /**
+   * The browser carries the session cookie of account B, and account A signs in (or exchanges its
+   * refresh cookie) over it. B's portal row is held by a third session, as a directory import holds
+   * it. The path must finish while B's row is still held — a path that revoked it inside its own
+   * transaction would sit on A's `users` row waiting for B's portal row, which is half of the
+   * deadlock with the import — and B's session must be revoked once the holder lets go.
+   */
+  it.each(['sign-in', 'exchange'] as const)(
+    '%s over the session cookie of ANOTHER account does not wait for that account row, and revokes it afterwards',
+    async (path) => {
+      const a = await newUser();
+      const b = await newUser();
+      const ofB = await ctx.sessions.issueSignInSessions(b);
+      // The exchange needs the refresh cookie of a browser that has no session yet; the sign-in does not.
+      const refreshOfA = path === 'exchange' ? await ctx.sessions.createRefreshSession(a) : null;
+      const revokedAtOfB = async (): Promise<Date | null> => {
+        const [row] = await ctx.db
+          .select({ revokedAt: ctx.schema.portalSessions.revokedAt })
+          .from(ctx.schema.portalSessions)
+          .where(eq(ctx.schema.portalSessions.id, ofB.portal.id));
+        return row!.revokedAt;
+      };
+
+      const holder = await openHolder({
+        table: 'portal_sessions',
+        id: ofB.portal.id,
+        lock: 'FOR UPDATE',
+      });
+      try {
+        const run = capture(
+          path === 'sign-in'
+            ? ctx.sessions.issueSignInSessions(a, {}, ofB.portal.token)
+            : ctx.sessions.exchangeRefreshForPortalSession(refreshOfA!.token, {}, ofB.portal.token),
+        );
+        const settled = await Promise.race([run, wait(SETTLE_MS).then(() => null)]);
+        expect(
+          settled,
+          `${path} did not finish while another account's portal row was held: it revokes that row ` +
+            "inside the transaction that holds its own account's `users` row",
+        ).not.toBeNull();
+        expectNoDeadlock(path, settled!);
+        expect(settled!.ok, String(!settled!.ok && settled!.error)).toBe(true);
+        // The sign-in is complete for the person: both of its sessions are alive.
+        expect(await liveCounts(a)).toEqual({ refresh: 1, portal: 1 });
+
+        // B's row is still held, so its revoke is queued behind the holder — after the commit, as a
+        // separate statement — and has not landed yet.
+        await waitBlockedBy(holder.pid, 1, `${path}: the revoke of the other account's session`);
+        expect(await revokedAtOfB()).toBeNull();
+
+        await holder.release();
+        await vi.waitFor(
+          async () => {
+            expect(await revokedAtOfB()).not.toBeNull();
+          },
+          { timeout: BLOCK_TIMEOUT_MS },
+        );
+        // Only B's cookie session went: B's refresh session is not part of what the cookie named.
         expect(await liveCounts(b)).toEqual({ refresh: 1, portal: 0 });
       } finally {
         await holder.release();

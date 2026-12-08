@@ -98,8 +98,15 @@ first.
      refresh cookie for old tabs, and the new session is bound to the NEW refresh family issued in
      the same transaction, like a login's (so a logout of an old tab reaches it). Password-reset
      confirm only revokes. A login also revokes the session its own request's cookie still names (the
-     browser's previous session, of this or another account), in the same transaction and after the
-     inserts: the new cookies overwrite it, and its row would otherwise live on as an orphan.
+     browser's previous session): the new cookies overwrite it, and its row would otherwise live on as
+     an orphan. A previous session of the SAME account is revoked in the sign-in's transaction, after
+     the inserts. A previous session of ANOTHER account is revoked after the commit, as a separate
+     one-row update that the answer does not wait for. The reason is the lock order: the sign-in
+     holds its own account's `users` row, and an update of another account's portal row from inside
+     would wait for it while a directory import (one transaction over many departments: members'
+     `users` rows first, then their sessions in both tables) holds that row and waits for ours; the
+     cycle ends in a rollback of one side and a 500 on sign-in. A process that dies between the
+     commit and that update leaves an orphan that idles out after its 14 days.
 
 2. **Cookie.** Named `technic_session` and, for the CSRF cookie of decision 3, `technic_csrf`
    (constants `PORTAL_SESSION_COOKIE`, `PORTAL_CSRF_COOKIE` in
@@ -222,8 +229,9 @@ first.
    2. a tab with a valid refresh cookie and no live session cookie exchanges it by
       `POST /api/v1/auth/session`. A session cookie that does not resolve to a live row counts as
       absent and does not block the exchange; one that resolves to a live row of another user does
-      not block it either, and the exchange replaces it: that row is revoked in the exchange's own
-      transaction, after the inserts, since the new cookies overwrite it. One that resolves to a live row of the
+      not block it either, and the exchange replaces it: that row is revoked after the exchange's
+      commit, as a separate update (decision 1 says why not inside the transaction), since the new
+      cookies overwrite it. One that resolves to a live row of the
       same user makes the exchange a no-op: it answers 204, rotates nothing and creates no
       session, because a parallel tab has already done the work. Otherwise the exchange **rotates** the presented token within
       its family exactly like `/auth/refresh` — a successor T1 in the same family and a new refresh
