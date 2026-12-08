@@ -8,7 +8,9 @@ import { authUser, loginResponse } from './factories/auth';
 import { AppLayout } from '../src/app/layout';
 import { HomeRedirect, ProtectedRoute, RequireSection } from '../src/app/routing/ProtectedRoute';
 import { LoginPage } from '../src/pages/auth';
-import { ChangePasswordPage } from '../src/pages/auth';
+// The page itself, not the lazy entry: this tree mirrors the routing of `App`, whose spinner and
+// import boundary `auth-pages-lazy.test.tsx` covers.
+import { ChangePasswordPage } from '../src/pages/auth/ChangePasswordPage';
 
 /**
  * Куда портал приземляет вошедшего (`docs/portal-sections-plan.md` §6).

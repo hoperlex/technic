@@ -66,23 +66,72 @@ function DriverCabinetShell() {
   );
 }
 
+/**
+ * The lazy pages of the sign-in family (registration, the mail links, the password) stand outside
+ * AppLayout, so there is no shell to keep visible while one loads: the spinner takes the screen, as
+ * in the driver cabinet. The boundary also keeps an import failure local, with the update banner
+ * above it still working.
+ */
+function AuthPage({ children }: { children: ReactNode }) {
+  return (
+    <AsyncContent fallback={<Spin style={{ margin: '40vh auto', display: 'block' }} />}>
+      {children}
+    </AsyncContent>
+  );
+}
+
 export default function App() {
   return (
     <>
       <AppUpdateBanner />
       <Routes>
         <Route path="/login" element={<LoginPage />} />
-        <Route path="/register" element={<RegisterPage />} />
+        <Route
+          path="/register"
+          element={
+            <AuthPage>
+              <RegisterPage />
+            </AuthPage>
+          }
+        />
         {/* Mail links must work before authentication: their recipients may be unable to log in. */}
         {/* With EMAIL_VERIFICATION_ENABLED off, old links fall through to login via `*`.
             The server still accepts verification links; only this page is disabled. */}
         {EMAIL_VERIFICATION_ENABLED ? (
-          <Route path="/verify-email" element={<VerifyEmailPage />} />
+          <Route
+            path="/verify-email"
+            element={
+              <AuthPage>
+                <VerifyEmailPage />
+              </AuthPage>
+            }
+          />
         ) : null}
-        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-        <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route
+          path="/forgot-password"
+          element={
+            <AuthPage>
+              <ForgotPasswordPage />
+            </AuthPage>
+          }
+        />
+        <Route
+          path="/reset-password"
+          element={
+            <AuthPage>
+              <ResetPasswordPage />
+            </AuthPage>
+          }
+        />
         <Route element={<ProtectedRoute />}>
-          <Route path="/change-password" element={<ChangePasswordPage />} />
+          <Route
+            path="/change-password"
+            element={
+              <AuthPage>
+                <ChangePasswordPage />
+              </AuthPage>
+            }
+          />
           {/* The driver cabinet is outside AppLayout: no sidebar, sections or bottom navigation.
               It is a second portal shell with its own layout and index, so its branch is composed
               explicitly. Only the entry condition is shared: RequireSection reads the role and
