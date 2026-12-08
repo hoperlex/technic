@@ -9,7 +9,7 @@
  */
 import { PORTAL_SESSION_ERROR_CODES } from './portalSession';
 import { checkSession, settleCheck } from './sessionCheck';
-import { currentGeneration, currentUserId, publishUser, reloadForAccountSwitch } from './session';
+import { currentGeneration, currentUserId, reloadForAccountSwitch } from './session';
 import {
   isApiError,
   readMe,
@@ -29,85 +29,6 @@ export {
   type RequestOptions,
 } from './transport';
 
-/**
- * A 401 on an ordinary request: before the session is declared over, the browser's current cookies
- * are asked once, with the same sequence a tab bootstraps with (ADR 0261, decision 9).
- *
- * If it ends in a 200 for the same account while the session number is unchanged, the request left
- * with a cookie that another tab has replaced since (a password changed in another tab, an
- * exchange): it is repeated once. A 401 is decided before the handler runs, so the repeat never
- * writes twice. Only a refusal from the sequence itself ends the session; another account found by
- * it is an account switch, which reloads (`settleCheck`).
- */
-async function retryAfterUnauthorized(
-  path: string,
-  options: RequestOptions,
-  refusal: ApiError,
-  startedAt: number,
-  expectedUser: string,
-): Promise<Response> {
-  const verdict = settleCheck(await checkSession(), startedAt, expectedUser);
-  if (verdict === 'alive') return sendRequest(path, options);
-  if (verdict === 'unavailable') {
-    /*
-     * The server could not say whether the session is alive (a failover, a dropped connection, a
-     * maintenance window). The person stays on the screen with the form they were filling, and only
-     * this action fails: the next request after recovery gets its 401 again and checks by itself.
-     * The 401 at hand would read «Требуется авторизация», which is not what happened.
-     */
-    throw {
-      code: SERVER_UNREACHABLE_CODE,
-      message: SERVER_UNREACHABLE_MESSAGE,
-      status: 503,
-    } as ApiError;
-  }
-  // The session is over, another account took the browser, or the check could not tell: the refusal
-  // stands (`settleCheck` has ended the session or started the reload where that is due).
-  throw refusal;
-}
-
-/**
- * 403 `csrf_failed`: the CSRF cookie is lost or stale. The recovery is `/auth/me` alone, which
- * re-issues it — not the whole sequence: the session is live, so there is no exchange and nothing
- * to rotate. The request is repeated once, and only for the same account with the session number
- * unchanged. The refusal is decided before the handler runs, so nothing was written; a second
- * refusal is an error. (`origin_mismatch` is never retried: it is a drifted server configuration,
- * and repeating changes nothing.)
- */
-async function retryAfterCsrfRefusal(
-  path: string,
-  options: RequestOptions,
-  refusal: ApiError,
-  startedAt: number,
-  expectedUser: string,
-): Promise<Response> {
-  const me = await readMe();
-  if (me.kind === 'user' && currentGeneration() === startedAt) {
-    if (me.id === expectedUser) {
-      publishUser(me.user, startedAt);
-      return sendRequest(path, options);
-    }
-    // Another account signed in in this browser.
-    reloadForAccountSwitch();
-  }
-  throw refusal;
-}
-
-/**
- * 403 `account_mismatch`: the request named the account this tab shows (`X-Expected-User`), and the
- * session of the browser belongs to another — somebody signed in as another account in another tab,
- * and cookies are shared. Nothing was written. The tab starts over under the account that is really
- * there and never repeats the request: repeating it under the other person's cookie is exactly what
- * the claim exists to prevent.
- *
- * Only for the session the request was sent in: a refusal that comes back after this tab itself
- * signed out and in belongs to the previous session, and nothing is left to disagree with.
- */
-function refuseAfterAccountMismatch(refusal: ApiError, startedAt: number): never {
-  if (currentGeneration() === startedAt) reloadForAccountSwitch();
-  throw refusal;
-}
-
 /** A request with the session's recoveries and the reading of its refusal; callers read the body. */
 async function request(path: string, options: RequestOptions): Promise<Response> {
   // Taken BEFORE the request: during it the person may sign out and somebody else may sign in, and
@@ -120,13 +41,58 @@ async function request(path: string, options: RequestOptions): Promise<Response>
     // A tab with no account has no session to confirm or to end: the refusal is the answer.
     if (!isApiError(error) || expectedUser === null) throw error;
     if (error.status === 401 && !options.noRecheck) {
-      return retryAfterUnauthorized(path, options, error, startedAt, expectedUser);
-    }
-    if (error.status === 403 && error.code === PORTAL_SESSION_ERROR_CODES.accountMismatch) {
-      return refuseAfterAccountMismatch(error, startedAt);
-    }
-    if (error.status === 403 && error.code === PORTAL_SESSION_ERROR_CODES.csrfFailed) {
-      return retryAfterCsrfRefusal(path, options, error, startedAt, expectedUser);
+      /*
+       * Before the session is declared over, the browser's current cookies are asked once, with the
+       * same sequence a tab bootstraps with (ADR 0261, decision 9).
+       *
+       * If it ends in a 200 for the same account while the session number is unchanged, the request
+       * left with a cookie that another tab has replaced since (a password changed in another tab,
+       * an exchange): it is repeated once. A 401 is decided before the handler runs, so the repeat
+       * never writes twice. Only a refusal from the sequence itself ends the session; another
+       * account found by it is an account switch, which reloads (`settleCheck`).
+       */
+      const verdict = settleCheck(await checkSession(), startedAt, expectedUser);
+      if (verdict === 'alive') return sendRequest(path, options);
+      if (verdict === 'unavailable') {
+        /*
+         * The server could not say whether the session is alive (a failover, a dropped connection,
+         * a maintenance window). The person stays on the screen with the form they were filling,
+         * and only this action fails: the next request after recovery gets its 401 again and
+         * checks by itself. The 401 at hand would read «Требуется авторизация», which is not what
+         * happened.
+         */
+        throw {
+          code: SERVER_UNREACHABLE_CODE,
+          message: SERVER_UNREACHABLE_MESSAGE,
+          status: 503,
+        } as ApiError;
+      }
+      // The session is over, another account took the browser, or the check could not tell: the
+      // refusal stands (`settleCheck` has ended the session or started the reload where that is
+      // due).
+    } else if (error.status === 403 && error.code === PORTAL_SESSION_ERROR_CODES.accountMismatch) {
+      /*
+       * The request named the account this tab shows (`X-Expected-User`), and the session of the
+       * browser belongs to another — somebody signed in as another account in another tab, and
+       * cookies are shared. Nothing was written. The tab starts over under the account that is
+       * really there and never repeats the request: repeating it under the other person's cookie is
+       * exactly what the claim exists to prevent. Only for the session the request was sent in: a
+       * refusal that comes back after this tab itself signed out and in belongs to the previous
+       * session, and nothing is left to disagree with.
+       */
+      if (currentGeneration() === startedAt) reloadForAccountSwitch();
+    } else if (error.status === 403 && error.code === PORTAL_SESSION_ERROR_CODES.csrfFailed) {
+      /*
+       * The CSRF cookie is lost or stale. The recovery is `/auth/me` alone, which re-issues it — not
+       * the whole sequence: the session is live, so there is no exchange and nothing to rotate. The
+       * request is repeated once, and only for the same account with the session number unchanged.
+       * The refusal is decided before the handler runs, so nothing was written; a second refusal is
+       * an error. (`origin_mismatch` is never retried: it is a drifted server configuration, and
+       * repeating changes nothing.)
+       */
+      if (settleCheck(await readMe(), startedAt, expectedUser) === 'alive') {
+        return sendRequest(path, options);
+      }
     }
     throw error;
   }

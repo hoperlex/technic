@@ -270,6 +270,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [queryClient],
   );
 
+  /**
+   * The tab leaves the session: the person signed out, or the session ended in the middle of work.
+   * One body for both, because they must leave exactly the same state behind — the bootstrap
+   * answer, the session number, the cache and the screen.
+   */
+  const signOutScreen = useCallback(() => {
+    bootstrapPromise = Promise.resolve(null);
+    clearSession();
+    adoptSession(null);
+    setUser(null);
+    setStatus('unauthenticated');
+  }, [adoptSession, setUser]);
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -299,14 +312,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // The session announces its own end, after checking that the one that ended is the one the
     // request belonged to. What is left here is the React part: forget the user, drop the cache and
     // go to the login form.
-    return onExpired(() => {
-      bootstrapPromise = Promise.resolve(null);
-      clearSession();
-      adoptSession(null);
-      setUser(null);
-      setStatus('unauthenticated');
-    });
-  }, [adoptSession, setUser]);
+    return onExpired(signOutScreen);
+  }, [signOutScreen]);
 
   // The tabs share one session: another account signing in, or out, in another tab changes whose
   // requests this tab sends. `watchSession` reacts: a reload, or `onExpired` above for a sign-out.
@@ -371,11 +378,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       async logout() {
         await authApi.logout().catch(() => {});
-        bootstrapPromise = Promise.resolve(null);
-        clearSession();
-        adoptSession(null);
-        setUser(null);
-        setStatus('unauthenticated');
+        signOutScreen();
       },
       setUser,
       async refreshUser() {
@@ -387,7 +390,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       ...permissionChecks(user),
     }),
-    [user, status, adoptSession, setUser],
+    [user, status, adoptSession, setUser, signOutScreen],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

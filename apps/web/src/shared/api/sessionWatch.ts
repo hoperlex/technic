@@ -72,10 +72,8 @@ export function announceAccount(userId: string | null): void {
 
 /** The account of an announcement, or `undefined` when the message is not one (it is not ours to trust). */
 function announcedUser(data: unknown): string | null | undefined {
-  if (typeof data !== 'object' || data === null || !('userId' in data)) return undefined;
-  const { userId } = data as { userId: unknown };
-  if (userId === null) return null;
-  return typeof userId === 'string' && userId !== '' ? userId : undefined;
+  const userId = (data as { userId?: unknown } | null | undefined)?.userId;
+  return userId === null || (typeof userId === 'string' && userId !== '') ? userId : undefined;
 }
 
 function onAnnounced(userId: string | null): void {

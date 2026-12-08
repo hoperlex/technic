@@ -33,15 +33,7 @@ import {
   CSRF_HEADER,
   EXPECTED_USER_HEADER,
 } from './portalSession';
-import {
-  currentGeneration,
-  currentUserId,
-  isServerUnreachableStatus,
-  publishUser,
-  readCsrfToken,
-  reloadForAccountSwitch,
-  userIdOf,
-} from './session';
+import { adoptUser, currentGeneration, currentUserId, readCsrfToken, userIdOf } from './session';
 
 /** The tab could not reach the server; the session is intact and the action may be repeated. */
 export const SERVER_UNREACHABLE_CODE = 'server_unreachable';
@@ -226,35 +218,24 @@ async function readRefusal(res: Response): Promise<ApiError> {
   };
 }
 
-/** One round trip: the answer as it came, and its refusal in the portal's shape when it is one. */
-async function roundTrip(
-  path: string,
-  options: RequestOptions,
-): Promise<{ res: Response; refusal: ApiError | null }> {
-  refuseWhileClosed(path, options.method ?? 'GET');
-  const res = await doFetch(buildUrl(path, options.query), options);
-  return { res, refusal: res.ok ? null : await readRefusal(res) };
-}
-
 /**
  * One request, with no judgement about the session: a refusal is thrown as it came. What a 401 or a
  * lost CSRF cookie means is decided by the caller (`http.ts`), which may ask the session check — and
  * the session check is itself made of requests like this one, which must not be re-checked in turn.
- */
-export async function sendRequest(path: string, options: RequestOptions): Promise<Response> {
-  const { res, refusal } = await roundTrip(path, options);
-  if (res.headers.get(AUTH_CHANGED_HEADER) === '1') scheduleUserReread();
-  if (refusal) throw refusal;
-  return res;
-}
-
-/**
- * The same, for the one request that is the answer to the rights-changed signal. `/auth/me` stores
- * the version it reported and never carries the signal, so it is not watched: a re-read that could
+ *
+ * `watched` is off only for the one request that is the answer to the rights-changed signal:
+ * `/auth/me` stores the version it reported and never carries the signal, so a re-read that could
  * schedule a re-read would be a loop waiting for a server bug.
  */
-async function sendUnwatched(path: string, options: RequestOptions): Promise<Response> {
-  const { res, refusal } = await roundTrip(path, options);
+export async function sendRequest(
+  path: string,
+  options: RequestOptions,
+  watched = true,
+): Promise<Response> {
+  refuseWhileClosed(path, options.method ?? 'GET');
+  const res = await doFetch(buildUrl(path, options.query), options);
+  const refusal = res.ok ? null : await readRefusal(res);
+  if (watched && res.headers.get(AUTH_CHANGED_HEADER) === '1') scheduleUserReread();
   if (refusal) throw refusal;
   return res;
 }
@@ -262,12 +243,17 @@ async function sendUnwatched(path: string, options: RequestOptions): Promise<Res
 /** What went wrong with a request, as far as «wait and ask again» is concerned. */
 export type FailureKind = 'maintenance' | 'unavailable' | 'other';
 
-/** 429: the rate limit of the session routes (10 a minute per address, shared with sign-in). */
-const RATE_LIMITED_STATUS = 429;
+/**
+ * Statuses of a server that is there but cannot answer now: nginx without a live API (502), the API
+ * without a database (503 `db_unavailable`), nginx giving up on the API (504), and 429, the rate
+ * limit of the session routes (10 a minute per address, shared with sign-in). A 500 is not one of
+ * them: that is a bug, and repeating would not cure it.
+ */
+const WAIT_STATUSES: readonly number[] = [429, 502, 503, 504];
 
 /**
- * Whether waiting can cure the failure. No answer at all (`fetch` rejects with a `TypeError`),
- * 502/503/504 and a 429 can; the maintenance gate's 503 is told apart because the window has its own
+ * Whether waiting can cure the failure. No answer at all (`fetch` rejects with a `TypeError`) and the
+ * statuses above can; the maintenance gate's 503 is told apart because the window has its own
  * screen and its own reset of the bootstrap, and a retry loop in front of it would never end.
  *
  * The 429 is here because a whole office sits behind one address: right after a deploy every tab
@@ -278,18 +264,17 @@ export function failureKind(error: unknown): FailureKind {
   if (error instanceof TypeError) return 'unavailable';
   if (!isApiError(error)) return 'other';
   if (isMaintenanceModeResponse(error.status, error.code)) return 'maintenance';
-  if (error.status === RATE_LIMITED_STATUS) return 'unavailable';
-  return isServerUnreachableStatus(error.status) ? 'unavailable' : 'other';
+  return WAIT_STATUSES.includes(error.status) ? 'unavailable' : 'other';
 }
 
 /** What `/auth/me` said. */
 export type MeAnswer =
-  | { kind: 'user'; user: unknown; id: string }
+  | { status: 'user'; user: unknown; id: string }
   /** 401: the cookies the browser holds name no live session. */
-  | { kind: 'denied'; error: ApiError }
-  | { kind: 'maintenance' }
-  | { kind: 'unavailable' }
-  | { kind: 'failed' };
+  | { status: 'denied'; error: ApiError }
+  | { status: 'maintenance' }
+  | { status: 'unavailable' }
+  | { status: 'failed' };
 
 /**
  * Ask the server who is signed in. It also re-issues the CSRF cookie, which is why the recovery of
@@ -302,16 +287,16 @@ export type MeAnswer =
  */
 export async function readMe(): Promise<MeAnswer> {
   try {
-    const res = await sendUnwatched(ME_PATH, { background: true, identity: true });
+    const res = await sendRequest(ME_PATH, { background: true, identity: true }, false);
     const user: unknown = await res.json();
     const id = userIdOf(user);
-    return id === null ? { kind: 'failed' } : { kind: 'user', user, id };
+    return id === null ? { status: 'failed' } : { status: 'user', user, id };
   } catch (error) {
     const kind = failureKind(error);
-    if (kind !== 'other') return { kind };
+    if (kind !== 'other') return { status: kind };
     return isApiError(error) && error.status === 401
-      ? { kind: 'denied', error }
-      : { kind: 'failed' };
+      ? { status: 'denied', error }
+      : { status: 'failed' };
   }
 }
 
@@ -321,19 +306,20 @@ export async function readMe(): Promise<MeAnswer> {
  */
 const REREAD_DELAY_MS = 250;
 
+/** Set from the scheduling of a re-read until it has finished: one re-read at a time. */
 let rereadTimer: ReturnType<typeof setTimeout> | null = null;
-let rereadInFlight = false;
 
 /**
  * `X-Auth-Changed: 1` — the rights of the account changed since the tab was last told (ADR 0261,
- * decision 7). One re-read at a time: while it is in flight, answers that carry the signal add
- * nothing, and once it has stored the version on the server the signal stops by itself.
+ * decision 7). While a re-read is waiting or in flight, answers that carry the signal add nothing,
+ * and once it has stored the version on the server the signal stops by itself.
  */
 function scheduleUserReread(): void {
-  if (rereadTimer !== null || rereadInFlight) return;
+  if (rereadTimer !== null) return;
   rereadTimer = setTimeout(() => {
-    rereadTimer = null;
-    void rereadUser();
+    void rereadUser().finally(() => {
+      rereadTimer = null;
+    });
   }, REREAD_DELAY_MS);
 }
 
@@ -342,21 +328,13 @@ async function rereadUser(): Promise<void> {
   const expected = currentUserId();
   // A tab with no account has nothing to refresh, and the next sign-in reads everything anyway.
   if (expected === null) return;
-  rereadInFlight = true;
-  try {
-    const me = await readMe();
-    // A failed re-read is not an event: the server keeps marking answers until it succeeds.
-    if (me.kind !== 'user' || startedAt !== currentGeneration()) return;
-    if (me.id === expected) publishUser(me.user, startedAt);
-    else reloadForAccountSwitch();
-  } finally {
-    rereadInFlight = false;
-  }
+  const me = await readMe();
+  // A failed re-read is not an event: the server keeps marking answers until it succeeds.
+  if (me.status === 'user') adoptUser(me.id, me.user, startedAt, expected);
 }
 
 /** For tests: no re-read left pending from the previous test. */
 export function __resetTransportForTests(): void {
   if (rereadTimer !== null) clearTimeout(rereadTimer);
   rereadTimer = null;
-  rereadInFlight = false;
 }

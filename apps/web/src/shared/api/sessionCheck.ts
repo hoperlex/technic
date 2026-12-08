@@ -13,10 +13,11 @@
  */
 import { PORTAL_SESSION_ERROR_CODES } from './portalSession';
 import {
+  adoptUser,
+  clear,
   clearOlderServerGuard,
   currentGeneration,
   expireIfCurrent,
-  publishUser,
   reloadForAccountSwitch,
   reloadForOlderServer,
 } from './session';
@@ -103,13 +104,10 @@ async function exchangeSession(): Promise<ExchangeAnswer> {
 }
 
 /** `/auth/me` answered with anything but a refusal of the session. */
-function outcomeOf(me: Exclude<MeAnswer, { kind: 'denied' }>): SessionCheck {
-  if (me.kind === 'user') {
-    // The server answered as a current one: a later rollback may reload again.
-    clearOlderServerGuard();
-    return { status: 'user', user: me.user, id: me.id };
-  }
-  return { status: me.kind };
+function outcomeOf(me: Exclude<MeAnswer, { status: 'denied' }>): SessionCheck {
+  // The server answered as a current one: a later rollback may reload again.
+  if (me.status === 'user') clearOlderServerGuard();
+  return me;
 }
 
 async function run(): Promise<SessionCheck> {
@@ -117,36 +115,33 @@ async function run(): Promise<SessionCheck> {
   const stale: SessionCheck = { status: 'stale' };
   const isStale = () => startedAt !== currentGeneration();
 
-  let me = await readMe();
-  if (isStale()) return stale;
-  if (me.kind !== 'denied') return outcomeOf(me);
-
-  let exchange = await exchangeSession();
-  if (isStale()) return stale;
-
-  if (exchange === 'inFlight') {
-    const firstAnswerAt = Date.now();
-    const windowIsOver = () => Date.now() - firstAnswerAt >= IN_FLIGHT_WINDOW_MS;
-    for (const delay of IN_FLIGHT_DELAYS_MS) {
+  let exchange: ExchangeAnswer = 'rejected';
+  let firstAnswerAt = 0;
+  const windowIsOver = () => Date.now() - firstAnswerAt >= IN_FLIGHT_WINDOW_MS;
+  // The first pass is the sequence itself; each further pass is a retry of an exchange that
+  // answered `inFlight`, after the next of the pauses.
+  for (let attempt = 0; attempt <= IN_FLIGHT_DELAYS_MS.length; attempt += 1) {
+    if (attempt > 0) {
       if (windowIsOver()) break;
-      await sleep(delay);
+      await sleep(IN_FLIGHT_DELAYS_MS[attempt - 1]!);
       if (isStale()) return stale;
       // Checked AFTER the pause: the last pause ends at the edge of the window, and an exchange sent
       // there is a replay of a spent token, which the server reads as reuse and answers by revoking
       // the family.
       if (windowIsOver()) break;
-      /*
-       * Read before EVERY retry and stop on a 200: a parallel tab may have stored a session
-       * meanwhile, and an exchange retried with the spent token would turn into reuse once the 30 s
-       * pass and revoke that session.
-       */
-      me = await readMe();
-      if (isStale()) return stale;
-      if (me.kind !== 'denied') return outcomeOf(me);
-      exchange = await exchangeSession();
-      if (isStale()) return stale;
-      if (exchange !== 'inFlight') break;
     }
+    /*
+     * Read before EVERY exchange and stop on a 200: a parallel tab may have stored a session
+     * meanwhile, and an exchange retried with the spent token would turn into reuse once the 30 s
+     * pass and revoke that session.
+     */
+    const me = await readMe();
+    if (isStale()) return stale;
+    if (me.status !== 'denied') return outcomeOf(me);
+    exchange = await exchangeSession();
+    if (isStale()) return stale;
+    if (exchange !== 'inFlight') break;
+    if (attempt === 0) firstAnswerAt = Date.now();
   }
 
   switch (exchange) {
@@ -157,12 +152,13 @@ async function run(): Promise<SessionCheck> {
     case 'unavailable':
     case 'failed':
       return { status: exchange };
-    default:
+    default: {
       // The exchange made a session (`created`) or said there is none to make. Either way one more
       // look at `/auth/me` decides: after any 401 of the exchange another tab may have succeeded.
-      me = await readMe();
+      const me = await readMe();
       if (isStale()) return stale;
-      return me.kind === 'denied' ? { status: 'signedOut' } : outcomeOf(me);
+      return me.status === 'denied' ? { status: 'signedOut' } : outcomeOf(me);
+    }
   }
 }
 
@@ -200,28 +196,20 @@ export type CheckVerdict =
 /**
  * Apply the result of a check to the tab that asked for it. The one place that decides it, for the
  * re-check of a 401 and for the look at a tab that has come back to the screen alike (ADR 0261,
- * decision 9): the two must not read the same answer differently.
+ * decision 9): the two must not read the same answer differently. A bare `/auth/me` answer is read
+ * the same way (the recovery of a lost CSRF cookie), where a refusal of the session is no verdict.
  *
  * Only a refusal from the sequence ends the session. Another account found with the session number
- * unchanged is NOT an end: cookies are shared by every tab, somebody has signed in as another person
- * in one of them, and the cure is to start over under that person — the same as for a lost CSRF
- * cookie and for the rights-changed signal, where the same answer is read the same way.
+ * unchanged is NOT an end (`adoptUser`).
  */
 export function settleCheck(
-  check: SessionCheck,
+  check: SessionCheck | MeAnswer,
   startedAt: number,
   expectedUser: string,
 ): CheckVerdict {
   switch (check.status) {
     case 'user':
-      if (currentGeneration() !== startedAt) return 'inconclusive';
-      if (check.id !== expectedUser) {
-        reloadForAccountSwitch();
-        return 'switched';
-      }
-      // Rights may have changed while the cookie was being replaced: the account reaches the screen.
-      publishUser(check.user, startedAt);
-      return 'alive';
+      return adoptUser(check.id, check.user, startedAt, expectedUser);
     case 'signedOut':
       // Without this the page stays on screen as signed in, and every action answers «Требуется
       // авторизация»: the message is right, but it reads as a broken print or export, not as the end
@@ -232,53 +220,61 @@ export function settleCheck(
     case 'maintenance':
       return 'unavailable';
     default:
-      // `serverOlder` (the page is reloading), `stale` (another session took over) and `failed` (no
-      // verdict): the session is left alone.
+      // `serverOlder` (the page is reloading), `stale` (another session took over), `failed` (no
+      // verdict) and `denied` (a bare `/auth/me` has no sequence to end the session by): the session
+      // is left alone.
       return 'inconclusive';
   }
 }
 
-export type SignInConfirmation =
-  | { status: 'user'; user: unknown }
-  /** 401 right after a successful sign-in: the cookie did not come back. */
-  | { status: 'denied'; error: ApiError }
-  /** No verdict: the server could not answer, or answered with something unreadable. */
-  | { status: 'inconclusive' }
-  /** The session number changed while it was asked: another sign-in or sign-out took over. */
-  | { status: 'stale' }
-  /** `/auth/me` names another account than the sign-in returned; the page is reloading. */
-  | { status: 'switched' };
+/** The sign-in was overtaken by another one in this browser; the person signs in again. */
+const SESSION_CHANGED = {
+  code: 'session_changed',
+  message: 'Учётная запись в браузере сменилась. Повторите вход.',
+  status: 409,
+} as ApiError;
 
 /** Short pauses: the sign-in has succeeded, and the person is waiting for the portal to open. */
 const CONFIRM_DELAYS_MS = [500, 1_000, 2_000];
 
 /**
- * Confirm a sign-in by `/auth/me` before the tab believes it (ADR 0261, decision 9). Only a 401 means
- * something — the server did not accept the cookie it has just set, which is a server older than this
- * client. A server that cannot answer right now is waited out a few times; if it still cannot, the
- * caller goes on with the account the sign-in itself returned, because the browser IS signed in and an
- * error under the login form would tell the person the opposite. The maintenance gate is the same: the
- * boundary has been told (`readMe` goes through the transport) and takes the screen over.
+ * Confirm a sign-in by `/auth/me` before the tab believes it (ADR 0261, decision 9). Returns the
+ * account `/auth/me` reported, or `null` when the server gave no verdict.
+ *
+ * Only a 401 means something — the server did not accept the cookie it has just set, which is a
+ * server older than this client (a rollback of stage 1): the session is ended and one reload fetches
+ * the old client, and the refusal is thrown. A server that cannot answer right now is waited out a
+ * few times; if it still cannot, `null` tells the caller to go on with the account the sign-in
+ * itself returned, because the browser IS signed in and an error under the login form would tell
+ * the person the opposite. The maintenance gate is the same: the boundary has been told (`readMe`
+ * goes through the transport) and takes the screen over.
+ *
+ * Two outcomes void the sign-in, and both throw `session_changed`: another sign-in or sign-out took
+ * the session over (a session of another number is not ours to end, so it is left alone), or the
+ * browser holds another account than the sign-in returned. Cookies are shared: another tab may have
+ * signed in as somebody else a moment after this sign-in, and taking that account in silence would
+ * show it under the one the person typed. The other account's reload has begun.
  */
-export async function confirmSignIn(accountId: string): Promise<SignInConfirmation> {
+export async function confirmSignIn(accountId: string): Promise<unknown> {
   const startedAt = currentGeneration();
   for (let attempt = 0; ; attempt += 1) {
     const me = await readMe();
-    if (startedAt !== currentGeneration()) return { status: 'stale' };
-    if (me.kind === 'user') {
-      // Cookies are shared: another tab may have signed in as somebody else a moment after this
-      // sign-in. Taking that account in silence would show it under the one the person typed.
+    if (startedAt !== currentGeneration()) throw SESSION_CHANGED;
+    if (me.status === 'user') {
       if (me.id !== accountId) {
         reloadForAccountSwitch();
-        return { status: 'switched' };
+        clear();
+        throw SESSION_CHANGED;
       }
       clearOlderServerGuard();
-      return { status: 'user', user: me.user };
+      return me.user;
     }
-    if (me.kind === 'denied') return { status: 'denied', error: me.error };
-    if (me.kind !== 'unavailable' || attempt >= CONFIRM_DELAYS_MS.length) {
-      return { status: 'inconclusive' };
+    if (me.status === 'denied') {
+      clear();
+      reloadForOlderServer();
+      throw me.error;
     }
+    if (me.status !== 'unavailable' || attempt >= CONFIRM_DELAYS_MS.length) return null;
     await sleep(CONFIRM_DELAYS_MS[attempt]!);
   }
 }

@@ -15,17 +15,15 @@ import {
   apiFetch,
   clear as clearSession,
   confirmSignIn,
-  reloadForOlderServer,
   startSession,
-  type ApiError,
 } from '@shared/api';
 
-/** The sign-in was overtaken by another one in this browser; the person signs in again. */
-const SESSION_CHANGED = {
-  code: 'session_changed',
-  message: 'Учётная запись в браузере сменилась. Повторите вход.',
-  status: 409,
-} as ApiError;
+/**
+ * A POST of someone who has no session to re-check (registration, the letters, the reset of a
+ * password): a refusal there is an answer.
+ */
+const postOpen = <T>(path: string, body: unknown): Promise<T> =>
+  apiFetch<T>(path, { method: 'POST', body, noRecheck: true });
 
 export const authApi = {
   /**
@@ -58,56 +56,37 @@ export const authApi = {
     });
     // A sign-in is a new session: its number devalues a re-check begun by the previous one.
     startSession(result.user.id);
-    const confirmed = await confirmSignIn(result.user.id);
-    if (confirmed.status === 'denied') {
-      clearSession();
-      reloadForOlderServer();
-      throw confirmed.error;
-    }
-    // Void: another sign-in or sign-out took the session over, or the browser holds another
-    // account. Nothing is announced and nothing adopted; a session of another number is not ours to
-    // end, the other account's reload has begun.
-    if (confirmed.status === 'stale' || confirmed.status === 'switched') {
-      if (confirmed.status === 'switched') clearSession();
-      throw SESSION_CHANGED;
-    }
-    const user = confirmed.status === 'user' ? (confirmed.user as AuthUser) : result.user;
+    // No verdict from the server (`null`): the browser IS signed in, so the account the sign-in
+    // itself returned stands.
+    const user = ((await confirmSignIn(result.user.id)) ?? result.user) as AuthUser;
     // Every other tab of this browser shares the cookie that has just changed hands.
     announceAccount(user.id);
     return { ...result, user };
   },
 
   register(input: RegisterInput): Promise<{ ok: boolean; message: string }> {
-    return apiFetch('/auth/register', { method: 'POST', body: input, noRecheck: true });
+    return postOpen('/auth/register', input);
   },
 
   /** Подтверждение адреса по ссылке из письма (ADR 0072). */
   verifyEmail(input: VerifyEmailInput): Promise<{ ok: boolean; message: string }> {
-    return apiFetch('/auth/verify-email', { method: 'POST', body: input, noRecheck: true });
+    return postOpen('/auth/verify-email', input);
   },
 
   resendVerification(input: ResendVerificationInput): Promise<{ ok: boolean; message: string }> {
-    return apiFetch('/auth/verify-email/resend', { method: 'POST', body: input, noRecheck: true });
+    return postOpen('/auth/verify-email/resend', input);
   },
 
   requestPasswordReset(
     input: PasswordResetRequestInput,
   ): Promise<{ ok: boolean; message: string }> {
-    return apiFetch('/auth/password-reset/request', {
-      method: 'POST',
-      body: input,
-      noRecheck: true,
-    });
+    return postOpen('/auth/password-reset/request', input);
   },
 
   confirmPasswordReset(
     input: PasswordResetConfirmInput,
   ): Promise<{ ok: boolean; message: string }> {
-    return apiFetch('/auth/password-reset/confirm', {
-      method: 'POST',
-      body: input,
-      noRecheck: true,
-    });
+    return postOpen('/auth/password-reset/confirm', input);
   },
 
   /** Who the browser is signed in as, whoever this tab believes it is: no claim goes with it. */

@@ -13,17 +13,6 @@
  */
 import { PORTAL_CSRF_COOKIE_NAMES } from './portalSession';
 
-/**
- * Statuses of a server that is there but cannot answer now: nginx without a live API (502), the API
- * without a database (503 `db_unavailable`), nginx giving up on the API (504). A 500 is not one of
- * them: that is a bug, and repeating would not cure it.
- */
-const UNREACHABLE_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
-
-export function isServerUnreachableStatus(status: number): boolean {
-  return UNREACHABLE_STATUSES.has(status);
-}
-
 let generation = 0;
 /**
  * The account the tab was told it is. The transport compares it with what `/auth/me` answers after
@@ -121,6 +110,40 @@ export function publishUser(user: unknown, expectedGeneration: number): boolean 
   return true;
 }
 
+/** What a re-read of the account came to; see {@link adoptUser}. */
+export type AdoptVerdict =
+  /** The same account, the same session: its rights have been published to the screen. */
+  | 'alive'
+  /** Another account holds the browser: the page is reloading. */
+  | 'switched'
+  /** The session changed meanwhile: the answer belongs to another one and is dropped. */
+  | 'inconclusive';
+
+/**
+ * Apply an account that `/auth/me` reported to the tab that asked for it. The one place that reads
+ * such an answer, for the re-check of a 401, the recovery of a lost CSRF cookie, the rights-changed
+ * signal and the look at a returned tab alike: they must not read the same answer differently.
+ *
+ * Another account found with the session number unchanged is NOT an end of the session: cookies are
+ * shared by every tab, somebody has signed in as another person in one of them, and the cure is to
+ * start over under that person.
+ */
+export function adoptUser(
+  id: string,
+  user: unknown,
+  startedAt: number,
+  expectedUser: string,
+): AdoptVerdict {
+  if (startedAt !== generation) return 'inconclusive';
+  if (id !== expectedUser) {
+    reloadForAccountSwitch();
+    return 'switched';
+  }
+  // Rights may have changed while the cookie was being replaced: the account reaches the screen.
+  publishUser(user, startedAt);
+  return 'alive';
+}
+
 /** The only thing the transport reads from an account: its id, to tell «the same person» from «another». */
 export function userIdOf(user: unknown): string | null {
   if (typeof user !== 'object' || user === null) return null;
@@ -137,10 +160,9 @@ export function userIdOf(user: unknown): string | null {
 export function readCsrfToken(): string | null {
   const parts = document.cookie.split('; ');
   for (const name of PORTAL_CSRF_COOKIE_NAMES) {
-    for (const part of parts) {
-      const eq = part.indexOf('=');
-      if (eq > 0 && part.slice(0, eq) === name && eq < part.length - 1) return part.slice(eq + 1);
-    }
+    const prefix = `${name}=`;
+    const found = parts.find((part) => part.startsWith(prefix) && part.length > prefix.length);
+    if (found) return found.slice(prefix.length);
   }
   return null;
 }
