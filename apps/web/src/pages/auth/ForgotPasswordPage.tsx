@@ -2,8 +2,7 @@ import { useState } from 'react';
 import { App, Button, Card, Form, Input, Result, Typography } from 'antd';
 import { normalizeEmail } from '@technic/contracts';
 import { authApi } from '@entities/session';
-import { CaptchaField } from '@entities/session';
-import { useCaptcha } from '@entities/session';
+import { CaptchaField, useCaptcha } from '@features/captcha';
 import { errorFields } from '@shared/lib';
 import { sessionErrorMessage } from '@entities/session';
 import {

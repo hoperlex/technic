@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { Typography } from 'antd';
 import { useAuth } from '@entities/session';
-import type { CaptchaState } from '@entities/session';
+import type { CaptchaState } from '@features/captcha';
 
 /**
  * Общее для трёх страниц с капчей: регистрация, «Забыли пароль?», подтверждение адреса

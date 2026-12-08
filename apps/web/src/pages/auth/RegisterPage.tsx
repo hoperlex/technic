@@ -13,8 +13,7 @@ import {
 } from '@technic/contracts';
 import { authApi } from '@entities/session';
 import { AutoSelect } from '@shared/ui';
-import { CaptchaField } from '@entities/session';
-import { useCaptcha } from '@entities/session';
+import { CaptchaField, useCaptcha } from '@features/captcha';
 import { PasswordField } from '@entities/user-account';
 import { PersonNameFields } from '@entities/user-account';
 import { PhoneField } from '@entities/user-account';
