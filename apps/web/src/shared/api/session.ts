@@ -170,13 +170,25 @@ export function readCsrfToken(): string | null {
 const SERVER_OLDER_FLAG = 'technic.server-older-reload';
 
 /**
+ * How long a tab may wait, at most, before the reload of `reloadForOlderServer`. Every tab of the
+ * browser finds the old server in the same second, and each reload ends in the OLD client's
+ * `/auth/refresh` with the one refresh cookie the tabs share. The old server has no grace window
+ * for a token replaced a moment ago: the second tab to present it is read as a replay of a stolen
+ * one, and the whole family of the session is revoked — everyone signed out. A random pause spreads
+ * the tabs so that each reads the cookie jar after the previous one has stored its successor.
+ */
+const SERVER_OLDER_JITTER_MS = 10_000;
+
+/**
  * The server is older than this client (a rollback of stage 1 while tabs run the new client): it
  * reads only `Authorization`, so every request is a 401 and the exchange answers 404. The one cure
- * is to reload and fetch the old client. Returns whether a reload was started.
+ * is to reload and fetch the old client, after a random pause (see above). Returns whether a reload
+ * was started.
  *
- * Once per tab, kept in `sessionStorage`: if the reload comes back to the same refusal, a second
- * one would loop forever. When the storage cannot be written there is no guard, and no reload
- * either — a loop is worse than an error the person can read.
+ * Once per tab, kept in `sessionStorage` and set BEFORE the pause, so a second caller during it is
+ * refused: if the reload comes back to the same refusal, a second one would loop forever. When the
+ * storage cannot be written there is no guard, and no reload either — a loop is worse than an error
+ * the person can read.
  */
 export function reloadForOlderServer(): boolean {
   try {
@@ -185,7 +197,7 @@ export function reloadForOlderServer(): boolean {
   } catch {
     return false;
   }
-  window.location.reload();
+  setTimeout(() => window.location.reload(), Math.random() * SERVER_OLDER_JITTER_MS);
   return true;
 }
 

@@ -175,6 +175,7 @@ describe('a sign-in whose confirmation cannot be read', () => {
   });
 
   it('only a 401 is the rollback: one reload, and the sign-in fails', async () => {
+    useClock();
     const reload = stubPageReload();
     const http = mockHttp({
       'POST /auth/login': () => json(loginResponse(USER)),
@@ -182,6 +183,8 @@ describe('a sign-in whose confirmation cannot be read', () => {
     });
 
     await expect(login()).rejects.toMatchObject({ status: 401 });
+    // The reload of a rolled-back server waits a random pause of up to ten seconds.
+    await vi.advanceTimersByTimeAsync(10_000);
 
     expect(reload).toHaveBeenCalledTimes(1);
     expect(http.countOf('GET /auth/me')).toBe(1);
