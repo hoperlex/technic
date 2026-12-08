@@ -218,24 +218,24 @@ async function readRefusal(res: Response): Promise<ApiError> {
   };
 }
 
+/** One round trip: the answer as it came, and its refusal in the portal's shape when it is one. */
+async function roundTrip(
+  path: string,
+  options: RequestOptions,
+): Promise<{ res: Response; refusal: ApiError | null }> {
+  refuseWhileClosed(path, options.method ?? 'GET');
+  const res = await doFetch(buildUrl(path, options.query), options);
+  return { res, refusal: res.ok ? null : await readRefusal(res) };
+}
+
 /**
  * One request, with no judgement about the session: a refusal is thrown as it came. What a 401 or a
  * lost CSRF cookie means is decided by the caller (`http.ts`), which may ask the session check — and
  * the session check is itself made of requests like this one, which must not be re-checked in turn.
- *
- * `watched` is off only for the one request that is the answer to the rights-changed signal:
- * `/auth/me` stores the version it reported and never carries the signal, so a re-read that could
- * schedule a re-read would be a loop waiting for a server bug.
  */
-export async function sendRequest(
-  path: string,
-  options: RequestOptions,
-  watched = true,
-): Promise<Response> {
-  refuseWhileClosed(path, options.method ?? 'GET');
-  const res = await doFetch(buildUrl(path, options.query), options);
-  const refusal = res.ok ? null : await readRefusal(res);
-  if (watched && res.headers.get(AUTH_CHANGED_HEADER) === '1') scheduleUserReread();
+export async function sendRequest(path: string, options: RequestOptions): Promise<Response> {
+  const { res, refusal } = await roundTrip(path, options);
+  if (res.headers.get(AUTH_CHANGED_HEADER) === '1') scheduleUserReread();
   if (refusal) throw refusal;
   return res;
 }
@@ -287,7 +287,13 @@ export type MeAnswer =
  */
 export async function readMe(): Promise<MeAnswer> {
   try {
-    const res = await sendRequest(ME_PATH, { background: true, identity: true }, false);
+    // Not `sendRequest`: `/auth/me` stores the version it reported and never carries the
+    // rights-changed signal, so it is not watched — a re-read that could schedule a re-read would
+    // be a loop waiting for a server bug. It is also why this is not a flag of `sendRequest`: the
+    // timer ratchet (`scripts/quality.mjs`) reads a timer whose callback can reach its own scheduler
+    // as a poller, and a flag would make `readMe` reach it.
+    const { res, refusal } = await roundTrip(ME_PATH, { background: true, identity: true });
+    if (refusal) throw refusal;
     const user: unknown = await res.json();
     const id = userIdOf(user);
     return id === null ? { status: 'failed' } : { status: 'user', user, id };
