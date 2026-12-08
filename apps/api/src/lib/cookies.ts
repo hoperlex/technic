@@ -13,6 +13,26 @@ import { err } from './errors';
 export const REFRESH_COOKIE = 'refresh_token';
 const REFRESH_PATH = '/api/v1/auth';
 
+/**
+ * The lifetime attributes of a cookie that dies at `deadline`: `Expires` AND `Max-Age`.
+ *
+ * `Expires` is an absolute date, and the browser compares it with its OWN clock. A device whose
+ * clock runs far ahead of the server's (a phone that lost its time, a workstation set to a wrong
+ * date) would read the deadline as already passed and drop the cookie the moment it arrives, and
+ * the person would be signed out right after signing in, with nothing in the portal to say why.
+ * `Max-Age` is a number of seconds from the moment the cookie was received, so it does not depend
+ * on the browser's date; a browser that knows both uses `Max-Age`. `Expires` stays for the rest.
+ *
+ * Seconds are rounded down, and a deadline already in the past gives 0, which the browser reads as
+ * «delete» — the right answer for a deadline that has passed.
+ */
+function lifetimeUntil(deadline: Date): { expires: Date; maxAge: number } {
+  return {
+    expires: deadline,
+    maxAge: Math.max(0, Math.floor((deadline.getTime() - Date.now()) / 1000)),
+  };
+}
+
 export function setRefreshCookie(reply: FastifyReply, token: string, expiresAt: Date): void {
   // The token is already opaque (32 bytes, base64url), so a separate HMAC signature is not needed.
   // `signed: true` broke refresh once: the base64 signature's "+" and "/" were mangled in the Cookie
@@ -22,7 +42,7 @@ export function setRefreshCookie(reply: FastifyReply, token: string, expiresAt: 
     secure: config.isProd,
     sameSite: 'lax',
     path: REFRESH_PATH,
-    expires: expiresAt,
+    ...lifetimeUntil(expiresAt),
   });
 }
 
@@ -50,10 +70,10 @@ export function readRefreshCookie(req: FastifyRequest): string | null {
  *   - the CSRF cookie, readable by script on purpose: `HMAC(CSRF_SECRET, session id)`, which the tab
  *     echoes in `X-CSRF-Token`.
  *
- * Both carry `Expires = idle_expires_at` and are set again whenever the throttled slide of the row
- * is written and on `GET /auth/me`. Without it the browser would keep them only until the first
- * deadline while the row lives on, and a person who works every day would be signed out two weeks
- * after login.
+ * Both die at `idle_expires_at` (`Expires` and `Max-Age`, see `lifetimeUntil`) and are set again
+ * whenever the throttled slide of the row is written and on `GET /auth/me`. Without it the browser
+ * would keep them only until the first deadline while the row lives on, and a person who works
+ * every day would be signed out two weeks after login.
  */
 
 const sessionCookieName = (): string => portalCookieName(PORTAL_SESSION_COOKIE, config.isProd);
@@ -81,7 +101,7 @@ export function setPortalSessionCookies(reply: FastifyReply, session: PortalCook
     secure: config.isProd,
     sameSite: 'lax',
     path: '/',
-    expires: session.idleExpiresAt,
+    ...lifetimeUntil(session.idleExpiresAt),
   } as const;
   reply.setCookie(sessionCookieName(), session.token, { ...common, httpOnly: true });
   // Not httpOnly: the tab has to read it to echo it.

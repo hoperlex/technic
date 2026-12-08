@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 /**
@@ -27,6 +27,7 @@ const {
   isUnsafeMethod,
   readPortalSessionCookie,
   setPortalSessionCookies,
+  setRefreshCookie,
 } = await import('../src/lib/cookies');
 
 interface Call {
@@ -93,6 +94,17 @@ describe('csrfTokenFor', () => {
 
 describe('setPortalSessionCookies', () => {
   const expiresAt = new Date('2026-12-21T10:00:00.000Z');
+  /** Exactly the 14-day idle window before the deadline above, so Max-Age is a round number. */
+  const FOURTEEN_DAYS_S = 14 * 24 * 60 * 60;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T10:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   it('sets an httpOnly session cookie and a script-readable CSRF cookie, bare names outside production', () => {
     const { reply, set } = fakeReply();
@@ -101,14 +113,43 @@ describe('setPortalSessionCookies', () => {
       {
         name: 'technic_session',
         value: 'tok',
-        opts: { secure: false, sameSite: 'lax', path: '/', expires: expiresAt, httpOnly: true },
+        opts: {
+          secure: false,
+          sameSite: 'lax',
+          path: '/',
+          expires: expiresAt,
+          maxAge: FOURTEEN_DAYS_S,
+          httpOnly: true,
+        },
       },
       {
         name: 'technic_csrf',
         value: csrfTokenFor('sid'),
-        opts: { secure: false, sameSite: 'lax', path: '/', expires: expiresAt, httpOnly: false },
+        opts: {
+          secure: false,
+          sameSite: 'lax',
+          path: '/',
+          expires: expiresAt,
+          maxAge: FOURTEEN_DAYS_S,
+          httpOnly: false,
+        },
       },
     ]);
+  });
+
+  it('sets Max-Age as the seconds left to the deadline, rounded down, and never negative', () => {
+    // The browser applies Max-Age from ITS clock at the moment it receives the cookie, so a device
+    // whose date runs far ahead does not read the absolute `Expires` as already past.
+    const maxAgeAt = (deadline: Date): unknown[] => {
+      const { reply, set } = fakeReply();
+      setPortalSessionCookies(reply, { id: 'sid', token: 'tok', idleExpiresAt: deadline });
+      return set.map((c) => c.opts.maxAge);
+    };
+    const now = Date.now();
+    expect(maxAgeAt(new Date(now + 1900))).toEqual([1, 1]);
+    expect(maxAgeAt(new Date(now + 60_000))).toEqual([60, 60]);
+    // A deadline that has passed is 0, which the browser reads as «delete», not a negative number.
+    expect(maxAgeAt(new Date(now - 5_000))).toEqual([0, 0]);
   });
 
   it('is Secure with the __Host- prefix in production', () => {
@@ -119,6 +160,37 @@ describe('setPortalSessionCookies', () => {
     expect(set.every((c) => c.opts.secure === true && c.opts.path === '/')).toBe(true);
     // `__Host-` forbids a Domain attribute: the browser drops the cookie if there is one.
     expect(set.some((c) => 'domain' in c.opts)).toBe(false);
+  });
+});
+
+describe('setRefreshCookie', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T10:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('carries Expires and Max-Age to the same deadline, on the auth path only', () => {
+    const { reply, set } = fakeReply();
+    const expiresAt = new Date('2026-12-21T10:00:00.000Z');
+    setRefreshCookie(reply, 'refresh-token', expiresAt);
+    expect(set).toEqual([
+      {
+        name: 'refresh_token',
+        value: 'refresh-token',
+        opts: {
+          httpOnly: true,
+          secure: false,
+          sameSite: 'lax',
+          path: '/api/v1/auth',
+          expires: expiresAt,
+          maxAge: 14 * 24 * 60 * 60,
+        },
+      },
+    ]);
   });
 });
 
