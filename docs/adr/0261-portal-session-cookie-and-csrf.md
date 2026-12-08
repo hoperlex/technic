@@ -363,10 +363,14 @@ first.
      and logout. A 403 `account_mismatch` is never retried: the tab treats it as an account switch
      and reloads, as for a different user in the re-check above, and nothing was written. Two more
      signals shorten the window in which a tab shows the wrong account: a `BroadcastChannel` named
-     `technic-session` (a `storage` event as the fallback where it does not exist) announces the
-     account on login, logout and change-password, and a tab that hears another account than its
-     own reloads; and a tab that becomes visible again re-reads `/auth/me` and does the same on a
-     different user id. They are a convenience; the header is what makes the answer safe.
+     `technic-session` announces the account on login, logout and change-password, and a tab that
+     hears another account than its own reloads (a hidden tab reloads when it becomes visible, so
+     an unsaved draft is not thrown away behind the person's back); and a tab that becomes visible
+     again re-reads `/auth/me` and does the same on a different user id. They are a convenience;
+     the header is what makes the answer safe. There is no `storage`-event fallback: where
+     `BroadcastChannel` is missing (Safari before 15.4) a tab announces nothing and hears nothing,
+     and the header and the visibility look still cover it — the owner dropped the fallback on
+     08.12.2026 to keep the entry chunk inside its budget.
    - **A lost CSRF cookie.** On 403 `csrf_failed` the transport reads `/auth/me` once, which
      re-issues the CSRF cookie. That is `/auth/me` alone, not the bootstrap sequence of the re-check
      above: the session is live, so there is no exchange and no rotation. It retries the request
@@ -574,6 +578,13 @@ first.
 
 - Stage 1 touches every request of the portal. The bundle budget, `check:cache-invalidation` and
   the route-authorization test all see it, and stage 1a runs `pnpm check` and `pnpm check:db`.
+- **The entry chunk.** The session client lives in the entry (it must run before the first
+  page). To keep the byte-exact budget without raising a limit (owner, 08.12.2026), stage 1a also
+  loads the public account pages on demand — registration, forgot and reset password, e-mail
+  verification and the password change, behind the spinner the driver cabinet uses; `/login`
+  stays in the entry and renders without a round trip — and moves the captcha field and hook from
+  `@entities/session` to their own slice `@features/captcha`, which only those pages import.
+  Measured in the main tree: the entry grew by about 350 B gzip over the pre-1a build.
 - A cookie-authenticated GET sent from another site is refused. Stage 1a checks that no portal
   letter links straight to an API GET (letters are meant to open the portal's pages, which then
   call the API from the same origin).
