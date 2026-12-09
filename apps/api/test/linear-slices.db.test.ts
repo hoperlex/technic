@@ -9,6 +9,7 @@ import { issueRouteWaybill } from './waybill-issue-helper';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Срезы и отборы по линейному заказу (ADR 0100 §12) — на живой схеме и настоящими путями.
@@ -60,7 +61,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   objectId: string;
   /** Машина назначения линейных заказов: та самая, что «занята весь срок» больше не бывает. */
   assignedVehicle: Vehicle;
@@ -193,7 +194,7 @@ async function createType(app: Ctx['app'], auth: Ctx['auth'], kindId: string, is
   const res = await app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: auth,
+    ...auth,
     payload: {
       kindId,
       code: `${TYPE_PREFIX}_${isLinear ? 'lin' : 'plain'}`,
@@ -212,7 +213,7 @@ async function approve(request: { id: string; version: number }): Promise<number
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -233,7 +234,7 @@ async function requestInProgress(typeId: string, vehicleId: string): Promise<Req
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -252,7 +253,7 @@ async function requestInProgress(typeId: string, vehicleId: string): Promise<Req
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -290,7 +291,7 @@ async function planDay(requestId: string, date: string, vehicleId?: string): Pro
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/days/${date}/route`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       newRoute: { vehicleId: vehicleId ?? ctx.dayVehicle.id, driverPersonId: ctx.driverId },
     },
@@ -304,6 +305,17 @@ async function planDay(requestId: string, date: string, vehicleId?: string): Pro
 }
 
 /**
+ * `waybill-issue-helper` takes plain headers only, so the session cookies travel as a Cookie header
+ * (what the cookie client sends anyway); the CSRF header rides along in `auth.headers`.
+ */
+function cookieHeaders(auth: RequestAuth): Record<string, string> {
+  const cookie = Object.entries(auth.cookies)
+    .map(([name, value]) => `${name}=${value}`)
+    .join('; ');
+  return { ...auth.headers, cookie };
+}
+
+/**
  * Выписать лист по рейсу: им рейс замораживается — день из выданного бланка уже не исчезает.
  *
  * Через помощника, потому что здесь бумага — декорация: предмет проверки ниже, а рукопожатие
@@ -313,12 +325,12 @@ async function issueWaybill(routeId: string): Promise<void> {
   const route = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-routes/${routeId}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(route.statusCode, route.body).toBe(200);
   await issueRouteWaybill({
     app: ctx.app,
-    headers: ctx.auth,
+    headers: cookieHeaders(ctx.auth),
     routeId,
     payload: { version: route.json().version as number },
   });
@@ -345,7 +357,7 @@ async function garageRow(vehicle: Vehicle): Promise<GarageRow> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/garage/vehicles?on=${ctx.today}&pageSize=500&search=${encodeURIComponent(vehicle.registrationNumber)}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   const row = (res.json().items as GarageRow[]).find((v) => v.id === vehicle.id);
@@ -373,7 +385,7 @@ async function onSiteRow(request: Request): Promise<OnSiteRow> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/on-site?num=${request.num}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   const items = res.json().items as OnSiteRow[];
@@ -399,7 +411,7 @@ async function findByVehicle(
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests${path}?vehicleId=${vehicleId}&num=${request.num}${extra}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   const items = res.json().items as ({ kind?: string; order?: FoundRow } & FoundRow)[];
@@ -412,7 +424,7 @@ async function summaryByVehicle(vehicleId: string): Promise<Record<string, numbe
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/summary?vehicleId=${vehicleId}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as Record<string, number>;
@@ -428,13 +440,8 @@ describe.skipIf(!DB_URL)('срезы и отборы линейного зака
     const { db, closeDb } = await import('../src/db/client');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
-    const auth = { authorization: `Bearer ${login.json().accessToken}` };
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
+    const auth = session.auth();
 
     const today = moscowDateKeyOf(new Date());
 
@@ -628,7 +635,7 @@ describe.skipIf(!DB_URL)('срезы и отборы линейного зака
     const created = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/vehicles',
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { ownership: 'own', vehicleTypeId: ctx.plainTypeId },
     });
     expect(created.statusCode, created.body).toBe(201);
@@ -691,7 +698,7 @@ describe.skipIf(!DB_URL)('срезы и отборы линейного зака
     const archived = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/vehicle-requests/${request.id}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(archived.statusCode, archived.body).toBe(200);
 
@@ -727,14 +734,14 @@ describe.skipIf(!DB_URL)('срезы и отборы линейного зака
     const shown = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${request.id}/completion/preview`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: body,
     });
     expect(shown.statusCode, shown.body).toBe(200);
     const done = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${request.id}/completion`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { ...body, previewFingerprint: shown.json().fingerprint },
     });
     expect(done.statusCode, done.body).toBe(200);

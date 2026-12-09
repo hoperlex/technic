@@ -9,6 +9,7 @@ import type { InjectOptions, LightMyRequestResponse } from 'fastify';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Карантин файла — план `docs/office-equipment-on-site-and-invoice-estimate-plan.md`, Р6, п. 4.
@@ -64,7 +65,7 @@ const S3_BUCKET = process.env.TEST_S3_BUCKET ?? 'fq-test';
 const S3_KEY_ID = process.env.TEST_S3_ACCESS_KEY_ID ?? 'fqtest';
 const S3_SECRET = process.env.TEST_S3_SECRET_ACCESS_KEY ?? 'fqtestsecret';
 
-type Auth = { authorization: string };
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -155,7 +156,7 @@ function inject(
   auth: Auth,
   payload?: unknown,
 ): Promise<LightMyRequestResponse> {
-  const options: InjectOptions = { method, url, headers: auth, remoteAddress: nextAddress() };
+  const options: InjectOptions = { method, url, ...auth, remoteAddress: nextAddress() };
   if (payload !== undefined) options.payload = payload as InjectOptions['payload'];
   return ctx.app.inject(options);
 }
@@ -421,14 +422,7 @@ describe.skipIf(!DB_URL)('карантин файла (Р6, п. 4)', () => {
     const app = await buildApp();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,

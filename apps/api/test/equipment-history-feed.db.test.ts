@@ -11,6 +11,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Лента истории единицы оргтехники (план `docs/office-equipment-mail-and-history-plan.md`,
@@ -33,9 +34,7 @@ const DB_URL = process.env.TEST_DATABASE_URL;
 const RUN = randomUUID().slice(0, 8);
 const PASSWORD = 'Test-Password-123';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -76,14 +75,8 @@ async function migrate(databaseUrl: string): Promise<void> {
   }
 }
 
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.40.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 function inject(method: 'GET' | 'POST' | 'PATCH', url: string, auth: Auth, payload?: unknown) {
-  return ctx.app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...auth, ...(payload ? { payload } : {}) });
 }
 
 async function history(auth: Auth, query = ''): Promise<EquipmentHistoryPageDto> {
@@ -150,14 +143,7 @@ describe.skipIf(!DB_URL)('лента истории единицы (живая �
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
 
     const adminEmail = await makeUser('admin', 'admin');

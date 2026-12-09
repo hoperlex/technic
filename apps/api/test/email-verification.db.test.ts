@@ -7,6 +7,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // Только типы: значения берутся через `await import` после того, как выставлено окружение.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Регистрация с подтверждением адреса и восстановление пароля (ADR 0072) — через настоящие
@@ -41,7 +42,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 let ctx: Ctx;
@@ -167,7 +168,7 @@ async function activate(userId: string): Promise<number> {
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/users/${userId}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { isActive: true, role: 'dispatcher', approveRegistration: true },
   });
   return res.statusCode;
@@ -211,19 +212,13 @@ describe.skipIf(!DB_URL)('подтверждение адреса и сброс 
     const app = await buildApp();
     await app.ready();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      remoteAddress: nextAddress(),
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    const token = login.json<{ accessToken: string }>().accessToken;
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
 
     ctx = {
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${token}` },
+      auth: session.auth(),
     };
   });
 
@@ -257,7 +252,7 @@ describe.skipIf(!DB_URL)('подтверждение адреса и сброс 
       const res = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/users/${user!.id}`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: { isActive: true, role: 'dispatcher' },
       });
 
@@ -403,13 +398,8 @@ describe.skipIf(!DB_URL)('подтверждение адреса и сброс 
     // О смене пришло письмо — единственный сигнал владельцу, если восстанавливал не он.
     expect(await mailCount(email, 'password_changed')).toBe(1);
 
-    const login = await ctx.app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      remoteAddress: nextAddress(),
-      payload: { email, password: NEW_PASSWORD },
-    });
-    expect(login.statusCode).toBe(200);
+    // The helper throws unless the sign-in answers 200.
+    await loginWithCookies(ctx.app, { email, password: NEW_PASSWORD });
 
     const oldLogin = await ctx.app.inject({
       method: 'POST',

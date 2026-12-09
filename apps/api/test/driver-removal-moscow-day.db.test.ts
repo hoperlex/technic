@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // is set, because the config validates it at import time and throws without it.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Driver removal closes the open specialization and employment periods with the MOSCOW calendar
@@ -63,7 +64,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  headers: { authorization: string };
+  auth: RequestAuth;
 }
 
 let ctx: Ctx | undefined;
@@ -131,13 +132,8 @@ describe.skipIf(!DB_URL)('driver removal closes periods with the Moscow day', ()
               ${await hashPassword(PASSWORD)}, 'admin'::role, true, now())`);
 
     const app = await buildApp();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
-    ctx = { app, db, closeDb, headers: { authorization: `Bearer ${login.json().accessToken}` } };
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
+    ctx = { app, db, closeDb, auth: session.auth() };
   }, 120_000);
 
   afterAll(async () => {
@@ -161,7 +157,7 @@ describe.skipIf(!DB_URL)('driver removal closes periods with the Moscow day', ()
   });
 
   it('removal at 00:30 MSK ends both periods on the Moscow day, not on the previous UTC day', async () => {
-    const { app, db, headers } = ctx!;
+    const { app, db, auth } = ctx!;
 
     // The anchor is computed BEFORE the clock is faked: afterwards `new Date()` is the anchor.
     const moscowDay = moscowDateKeyOf(new Date());
@@ -174,7 +170,7 @@ describe.skipIf(!DB_URL)('driver removal closes periods with the Moscow day', ()
     const created = await app.inject({
       method: 'POST',
       url: '/api/v1/drivers',
-      headers,
+      ...auth,
       payload: {
         lastName: 'Московский',
         firstName: 'Денис',
@@ -205,7 +201,7 @@ describe.skipIf(!DB_URL)('driver removal closes periods with the Moscow day', ()
       const removed = await app.inject({
         method: 'DELETE',
         url: `/api/v1/drivers/${personId}`,
-        headers,
+        ...auth,
       });
       expect(removed.statusCode, removed.body).toBe(204);
     } finally {

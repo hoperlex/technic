@@ -17,6 +17,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as XlsxNs from '../src/lib/xlsx';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * ИЗОЛЯЦИЯ СООБЩЕНИЯ О ТЕХНИКЕ ОТ ПАРКА (план `docs/office-equipment-candidate-plan.md`, Р1, Р17,
@@ -142,9 +143,7 @@ const OFFICE_DIRECTORY_KEYS = [
   'office-equipment-consumables',
 ] as const;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -214,7 +213,7 @@ function nextAddress(): string {
 }
 
 function inject(method: 'GET' | 'POST', url: string, auth: Auth) {
-  return ctx.app.inject({ method, url, headers: auth, remoteAddress: nextAddress() });
+  return ctx.app.inject({ method, url, ...auth, remoteAddress: nextAddress() });
 }
 
 /** Ответ ручки: разобранное тело и оно же строкой — вторая половина каждой проверки. */
@@ -583,14 +582,7 @@ describe.skipIf(!DB_URL)(
       await app.ready();
 
       async function login(email: string): Promise<Auth> {
-        const res = await app.inject({
-          method: 'POST',
-          url: '/api/v1/auth/login',
-          payload: { email, password: PASSWORD },
-          remoteAddress: nextAddress(),
-        });
-        expect(res.statusCode, res.body).toBe(200);
-        return { authorization: `Bearer ${res.json().accessToken}` };
+        return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
       }
       const users = {} as Record<UserTag, TestUser>;
       for (const [tag, user] of Object.entries(raw) as [UserTag, { id: string; email: string }][]) {

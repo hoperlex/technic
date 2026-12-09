@@ -7,6 +7,7 @@ import { issueRequestEsm2 } from './waybill-issue-helper';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Коррекция назначения задним числом у заказа техники на объект (ADR 0101, Р8, Р11, Р21).
@@ -55,7 +56,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   objectId: string;
   vehicleId: string;
   otherVehicleId: string;
@@ -132,7 +133,7 @@ async function createType(kindId: string, isLinear: boolean): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       kindId,
       code: `${TYPE_PREFIX}${Date.now()}_${typeNo}`,
@@ -157,7 +158,7 @@ async function backdatedRequest(typeId: string): Promise<{ id: string; version: 
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -177,7 +178,7 @@ async function backdatedRequest(typeId: string): Promise<{ id: string; version: 
   const approved = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(approved.statusCode, approved.body).toBe(200);
@@ -192,7 +193,7 @@ async function confirm(
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -228,7 +229,7 @@ function changeAssignment(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/assignment`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       vehicleId: body.vehicleId ?? ctx.otherVehicleId,
       version: request.version,
@@ -244,6 +245,17 @@ function changeAssignment(
  * неделю, её сначала надо чем-то закрыть.
  */
 /**
+ * `waybill-issue-helper` takes plain headers only, so the session cookies travel as a Cookie header
+ * (what the cookie client sends anyway); the CSRF header rides along in `auth.headers`.
+ */
+function cookieHeaders(auth: RequestAuth): Record<string, string> {
+  const cookie = Object.entries(auth.cookies)
+    .map(([name, value]) => `${name}=${value}`)
+    .join('; ');
+  return { ...auth.headers, cookie };
+}
+
+/**
  * Выписка по требованию — через общее рукопожатие (Р21а): ЭСМ-2 оказался пятым путём выпуска
  * номера, и у машиниста бывают пробелы в документах (ADR 0064). Здесь выписка — шаг подготовки к
  * коррекции, поэтому подтверждение ставит помощник; ответ отдаётся как есть — эта дверь
@@ -255,7 +267,7 @@ async function issueOnDemand(
 ): Promise<Awaited<ReturnType<typeof ctx.app.inject>>> {
   const { res } = await issueRequestEsm2({
     app: ctx.app,
-    headers: ctx.auth,
+    headers: cookieHeaders(ctx.auth),
     requestId,
     expectIssued: false,
     payload: {
@@ -311,13 +323,8 @@ describe.skipIf(!DB_URL)('коррекция назначения задним �
     const { db, closeDb } = await import('../src/db/client');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
-    const auth = { authorization: `Bearer ${login.json().accessToken}` };
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
+    const auth = session.auth();
 
     const vehicles = await db.execute<{ id: string; kind_id: string }>(sql`
       SELECT v.id, vt.kind_id
@@ -595,14 +602,14 @@ describe.skipIf(!DB_URL)('коррекция назначения задним �
     const filled = await ctx.app.inject({
       method: 'PUT',
       url: `/api/v1/vehicle-requests/${request.id}/shifts/${day}`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { machineHours: 11.5, refuel: '', comment: '' },
     });
     expect(filled.statusCode, filled.body).toBe(200);
     const approved = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${request.id}/shifts/${day}/approval`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { approved: true },
     });
     expect(approved.statusCode, approved.body).toBe(200);
@@ -760,7 +767,7 @@ describe.skipIf(!DB_URL)('коррекция назначения задним �
       ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/drivers/${machinist}`,
-        headers: ctx.auth,
+        ...ctx.auth,
         ...(payload ? { payload } : {}),
       });
 
@@ -804,7 +811,7 @@ describe.skipIf(!DB_URL)('коррекция назначения задним �
     const removed = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/drivers/${idle}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(removed.statusCode, removed.body).toBe(204);
   });
@@ -815,7 +822,7 @@ describe.skipIf(!DB_URL)('коррекция назначения задним �
     const created = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/vehicle-requests',
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         requestType: 'special_equipment',
         objectId: ctx.objectId,
@@ -831,7 +838,7 @@ describe.skipIf(!DB_URL)('коррекция назначения задним �
     const approved = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${created.json().id}/approval`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { approved: true, version: created.json().version },
     });
     const request = await confirmToday(
@@ -856,7 +863,7 @@ async function confirmToday(
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',

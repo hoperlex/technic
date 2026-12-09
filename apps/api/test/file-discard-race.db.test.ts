@@ -10,6 +10,7 @@ import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
 import type * as RequestFilesNs from '../src/services/request-files';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * `DELETE /files/:id` against a concurrent attachment or quarantine (snow-removal plan §3.3:
@@ -41,7 +42,7 @@ const PASSWORD = 'db-test-password-123';
 const KEY_PREFIX = `db-file-discard-${RUN}/`;
 const BLOCK_TIMEOUT_MS = 15_000;
 
-type Auth = { authorization: string };
+type Auth = RequestAuth;
 type Tx = Parameters<Parameters<typeof AppDb.transaction>[0]>[0];
 
 interface Ctx {
@@ -95,7 +96,7 @@ function discard(fileId: string, auth: Auth = ctx.auth): Promise<LightMyRequestR
   const options: InjectOptions = {
     method: 'DELETE',
     url: `/api/v1/files/${fileId}`,
-    headers: auth,
+    ...auth,
     remoteAddress: nextAddress(),
   };
   return ctx.app.inject(options);
@@ -250,14 +251,7 @@ describe.skipIf(!DB_URL)('удаление файла: гонка с подши�
     const app = await buildApp();
     await app.ready();
     const login = async (email: string): Promise<Auth> => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     };
     ctx = {
       app,
