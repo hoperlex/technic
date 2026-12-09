@@ -246,17 +246,16 @@ is what keeps its rollback code-only.
 
 **The order is fixed, and each step is verified before the next.**
 
-1. **Precondition: the diff of migrations is empty.** Check it twice, before the push and right
-   before `deploy-auto`, with `<deployed>` the `buildId` of `https://auto.su10.ru/version.json` and
-   `<candidate>` the tip of origin/main:
+1. **Before the push: the diff of migrations is empty.** With `<deployed>` the `buildId` of
+   `https://auto.su10.ru/version.json` and `<candidate>` the commit about to be pushed:
 
    ```bash
    git diff --name-only <deployed>..<candidate> -- apps/api/drizzle
    ```
 
-   It must print nothing. If other streams pushed a migration meanwhile, the deploy would no longer
-   be undoable by a code-only `--previous` (the old image refuses to start on a newer schema, see
-   «Limit of code-only `--previous`»): do not deploy 1b past it without the owner's decision.
+   It must print nothing. A migration in the diff means the deploy would no longer be undoable by a
+   code-only `--previous` (the old image refuses to start on a newer schema, see «Limit of code-only
+   `--previous`»): do not push 1b past it without the owner's decision.
 
 2. **The floor, on the running 1a release.** 1a already serves the contract-9 bundle, so the floor
    may be raised to 9 now. The tabs that still run the Bearer client get 426 on their next domain
@@ -271,30 +270,46 @@ is what keeps its rollback code-only.
    served one does not, refresh without the header is not 426). Without this step the preflight of
    the 1b deploy refuses: its `REQUIRED_CLIENT_FLOOR` is 9 and the API would not start on 8.
 
-3. **The 1b deploy:** `deploy-auto`. The preflight passes (required 9, `MIN_CLIENT_CONTRACT=9`), and
-   there are no migrations.
+3. **The 1b deploy.** First action, again: the same `git diff --name-only <deployed>..<candidate> --
+   apps/api/drizzle`, now with `<candidate>` the tip of origin/main, which is what `deploy-auto`
+   deploys. Other streams may have pushed a migration since step 1 (any of them also ships 1b once it
+   is in main). If the diff is not empty, stop: the rollback of this deploy would be PITR alone, and
+   that is the owner's call. If it is empty, run `deploy-auto`. The preflight passes (required 9,
+   `MIN_CLIENT_CONTRACT=9`), and there are no migrations.
 
-**Smoke after the deploy** (all four, without secrets, `Origin` written as a literal, never read
-from `PUBLIC_ORIGIN`):
+**Smoke after the deploy** (without secrets, `Origin` written as a literal, never read from
+`PUBLIC_ORIGIN`). Each check below tells 1b from 1a: a plain 401 on refresh or on Bearer is also
+what 1a answers, so the checks read the cookie and the message, and the first one proves which
+build is serving.
 
 ```bash
-# 401: the Origin is accepted and the route is retired. 403 with "origin_mismatch" is the drifted
-# PUBLIC_ORIGIN of «Reload throws the user to the login form».
-curl -s -o /dev/null -w '%{http_code}\n' -X POST https://auto.su10.ru/api/v1/auth/refresh \
-  -H 'Origin: https://auto.su10.ru'
-# 403: a foreign Origin is refused before anything is read.
+# 0. The serving build is the 1b commit: buildId starts with its first 8 characters.
+curl -s https://auto.su10.ru/version.json
+# 1. 1b only: the retired refresh route answers 401 AND sends a clearing cookie. 1a answers 401
+#    with no Set-Cookie when the request carries no refresh cookie, so an empty result means 1a.
+#    403 with "origin_mismatch" is the drifted PUBLIC_ORIGIN of «Reload throws the user to the
+#    login form».
+curl -si -X POST https://auto.su10.ru/api/v1/auth/refresh -H 'Origin: https://auto.su10.ru' \
+  | grep -iE '^(HTTP/|set-cookie: refresh_token=)'
+# 2. 403: a foreign Origin is refused before anything is read (the same on 1a).
 curl -s -o /dev/null -w '%{http_code}\n' -X POST https://auto.su10.ru/api/v1/auth/refresh \
   -H 'Origin: https://evil.example'
-# 401: an access token is no credential any more (any value; a real one is refused the same way).
-# The contract header is needed: without it the request counts as contract 1 and gets 426.
-curl -s -o /dev/null -w '%{http_code}\n' https://auto.su10.ru/api/v1/auth/me \
-  -H 'X-Client-Contract: 9' -H 'Authorization: Bearer x'
+# 3. 1b only: an access token is no credential, and the message says so. 1a answers 401 as well,
+#    with «Недействительный токен». The contract header is needed: without it the request counts
+#    as contract 1 and gets 426.
+curl -s https://auto.su10.ru/api/v1/auth/me -H 'X-Client-Contract: 9' \
+  -H 'Authorization: Bearer x' | grep -c 'больше не принимается'
 ```
 
-The fourth check is by hand in a browser: sign in and look at the cookies. Login must set exactly
-`__Host-technic_session` and `__Host-technic_csrf`, no `refresh_token`, and the answer body is the
-user alone, without `accessToken`. `deploy-auto` prints the first probe itself right after the
-external health check.
+Expected: check 1 prints `HTTP/… 401` and a `set-cookie: refresh_token=;` line (an emptied value
+and an expired date); check 3 prints `1`.
+
+The last check is by hand in a browser: sign in and look at the cookies. Login must set
+`__Host-technic_session` and `__Host-technic_csrf`, a `refresh_token` that only CLEARS (an empty value
+and an expired date: the server never issues a refresh token any more, and clears whatever the
+browser still holds, so that an older account's token cannot be exchanged by the next 401), and the
+answer body is the user alone, without `accessToken`. `deploy-auto` prints the 401 probe of check 1
+itself right after the external health check.
 
 **Rollback 1b → 1a is code-only: `deploy-auto --previous`.** It needs nothing else and signs nobody
 out, because 1a reads the same sessions: a person who signed in after 1b holds a session cookie,
@@ -934,10 +949,17 @@ lock; do not run it concurrently with a deploy.
 Ручки, выведенные из-под гейта **насовсем**: `POST /auth/refresh` и `POST /auth/logout` (старый
 портал читает их неуспешный ответ не как отказ), а также `/health/*`, `/metrics` и `/internal/*` —
 ими ходят healthcheck контейнера и worker, а не браузер. Плата за освобождение — обязательство
-держать ответы этих двух ручек обратно совместимыми. С этапа 1b (ADR 0261) `/auth/refresh` всегда
-отвечает 401 (после проверки `Origin`), а выход с живой сессией требует заголовок CSRF; пол клиента
-9 нужен именно затем, чтобы вкладка, которая этого не знает, получила 426 на первой же доменной
-ручке и перезагрузилась, а не выход, оставивший сессию живой.
+держать ответы этих двух ручек обратно совместимыми.
+
+**Stage 1b of ADR 0261 breaks that obligation for logout, on purpose, and the gap is accepted.**
+`/auth/refresh` now answers every request with 401 (after the `Origin` check), which an old client
+reads as it always did, «the session ended». A logout of a live session needs the CSRF header, and a
+build older than contract 9 does not send it. So an old tab whose FIRST request after the floor
+raise is a logout gets 403, clears itself, and leaves the cookie session of that browser alive; the
+next reload of that browser loads the cookie client and signs the person in again without a
+password. It matters on a shared computer and nowhere else, and the window is one stale tab. The
+floor of 9 exists so that every OTHER request of such a tab gets 426 and reloads before that can
+matter.
 
 ### Client floor preflight and the raise to 7 (ADR 0226)
 

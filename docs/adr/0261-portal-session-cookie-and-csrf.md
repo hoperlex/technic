@@ -105,8 +105,8 @@ first.
      `FOR SHARE` first) and sets both cookies; in 1a it still returned the access token and the
      refresh cookie for old tabs, and the new session was bound to the NEW refresh family issued in
      the same transaction, like a login's (so a logout of an old tab reached it). **From 1b** it
-     creates the session alone: no access token in the answer, no refresh row, no refresh cookie,
-     and no family. Password-reset
+     creates the session alone: no access token in the answer, no refresh row, no family, and it
+     clears the refresh cookie the browser holds (decision 10, «As built in 1b»). Password-reset
      confirm only revokes. A login also revokes the session its own request's cookie still names (the
      browser's previous session): the new cookies overwrite it, and its row would otherwise live on as
      an orphan. A previous session of the SAME account is revoked in the sign-in's transaction, after
@@ -363,8 +363,9 @@ first.
      retries with backoff (1 s, 2 s, 4 s, 8 s, 15 s) until 30 s have passed since the first such
      answer, which is the whole window of the rule in decision 6. Before EACH retry it re-reads
      `/auth/me` and stops on a 200, because a parallel tab may have stored a session meanwhile, and
-     an exchange retried with the spent token would turn into reuse after 30 s and revoke the
-     winner's session. After any 401 from the exchange it re-reads `/auth/me` once more before
+     an exchange retried with the spent token would turn into reuse after 30 s and, in 1a, revoke
+     the winner's session (from 1b the winner's session has no family and reuse does not reach it,
+     decision 10; the rule stays, because the retry would still end the browser's cookie). After any 401 from the exchange it re-reads `/auth/me` once more before
      ending the session.
    - **A server older than the client** (a stage 1 rollback while tabs run the new client): the
      old server reads only Bearer, so every request is a 401, a sign-in returns a token the new
@@ -431,9 +432,18 @@ first.
         signing keys and the epoch configuration stay until 1c, unread by any route.
       - **Login and change-password** create the portal session only (`method = password`,
         `refresh_family_id` NULL) and set the session and CSRF cookies. The answer is `{ user }`:
-        `accessToken` and `expiresIn` are out of `LoginResult` in `packages/contracts`. Neither route
-        sets or clears the refresh cookie. Change-password still revokes every session of the
-        account in both tables first, so a refresh token left from before 1b dies with the password.
+        `accessToken` and `expiresIn` are out of `LoginResult` in `packages/contracts`. **Neither route
+        issues a refresh token, and both CLEAR the refresh cookie** (`Path=/api/v1/auth`, whatever the
+        request carried: a browser may hold what the server cannot see). Without it a stage 1a
+        browser would keep the refresh token of the person who signed in before: A signs in during
+        1a, B signs in over it, and when B's session later ends without a logout the web's re-check
+        exchanges the cookie that is still in the jar and lands in A's account with no password.
+        Login also CONSUMES a live refresh token of the account that signs in, in its transaction in
+        the lock order (`users`, then that row, then the insert), `replaced_by` the new session;
+        a token of ANOTHER account is only unlinked from the browser — its row is not locked while
+        this account's `users` row is held, and it expires on its own. Change-password still
+        revokes every session of the account in both tables first, so a refresh token of this
+        account left from before 1b dies with the password.
       - **`/auth/refresh`** keeps the route and its exact `Origin` check first (a foreign `Origin`
         stays 403 `origin_mismatch`, which the deploy smoke and `deploy-auto` rely on), then
         answers 401 to everything and clears the refresh cookie. It reads no credential and asks the
@@ -456,17 +466,30 @@ first.
         are the portal sessions born WITH that family (stage 1a sessions), then 401 and the cookie is
         cleared. The session the exchange itself created has no family and is not reached: the
         price above.
-      - **Logout.** The exact `Origin` check runs first. With a live session cookie the request is a
-        cookie request like any other unsafe one: `Sec-Fetch-Site`, then the CSRF header (missing or
-        wrong is 403 `csrf_failed`, nothing is revoked and no cookie is cleared). Then that session
-        is revoked and, when it was born with a refresh family (1a), the family's refresh rows and
-        every portal session of the family. With no live session — no cookie, a dead or unknown one —
-        it revokes nothing and succeeds, because a person who asked to leave must be able to clear
-        the cookies of a browser whose session ended. It clears all three cookies either way. The
+      - **Logout.** The exact `Origin` check runs first, then, for a request that carries a session
+        cookie, `Sec-Fetch-Site` — before any lookup, as the guard does, so a request from another
+        site is refused (403 `cross_site_refused`) even when its cookie turns out to be dead. A
+        request with a LIVE session cookie is a cookie request like any other unsafe one and needs
+        the CSRF header (missing or wrong is 403 `csrf_failed`, nothing is revoked and no cookie is
+        cleared). Then that session is revoked and, when it was born with a refresh family (1a), in
+        the same transaction, in the lock order: the family's refresh rows, every portal session of
+        the family, **and every portal session that was exchanged FROM a token of that family**,
+        found as `portal_sessions.id IN (SELECT replaced_by FROM refresh_sessions WHERE family_id
+= …)`. The last part keeps decision 6's «the victim's own logout ends it»: a thief who
+        exchanged a stolen pre-1b token holds a session with no family, and the consumed row's
+        `replaced_by` is the only link left to it. Rows rotated by a 1a client name refresh rows
+        there and match no portal session. **Reuse detection does not follow that link** — it would
+        end the legitimate owner's session whenever the stolen token is replayed, and decision 10
+        accepts that price instead. With no live session — no cookie, a dead or unknown one — logout
+        revokes nothing and succeeds, because a person who asked to leave must be able to clear the
+        cookies of a browser whose session ended. It clears all three cookies either way. The
         refresh cookie of the request is not read.
       - **The client floor** is `REQUIRED_CLIENT_FLOOR = 9`. The deploy order, the smoke and the
         rollback are in the runbook («Portal cookie session»): the migrations diff is empty, then
-        `deploy-auto --client-floor=9` on the running 1a, then the 1b deploy.
+        `deploy-auto --client-floor=9` on the running 1a, then the diff once more as the first
+        action of the 1b deploy. Because any deploy ships 1b once it is in main, the preflight
+        refusal itself (`REQUIRED_CLIENT_FLOOR_REASON`) names that precondition next to the floor
+        command.
 
     - **1c**, no earlier than 14 days after the 1b deploy (rotation slid the expiry until then),
       removes the exchange, the Bearer guard, the access token and their configuration.
