@@ -21,6 +21,7 @@ import type * as SchemaNs from '../src/db/schema';
 import type * as ReadingsNs from '../src/services/readings';
 import type * as AssignmentNs from '../src/services/driver-assignment';
 import type * as RoutePointsNs from '../src/services/route-points';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Stage 3 of the readings-shifts merge on the live schema (plan `docs/readings-shifts-merge-plan.md`
@@ -57,9 +58,7 @@ const TODAY = moscowDateKeyOf(new Date());
 const ago = (days: number): string => shiftDateKey(TODAY, -days);
 const STAFF = { mode: 'staff' as const };
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -132,13 +131,7 @@ async function userWithRole(email: string, role: 'admin' | 'observer'): Promise<
 }
 
 async function login(email: string): Promise<Auth> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json().accessToken}` };
+  return (await loginWithCookies(ctx.app, { email, password: PASSWORD })).auth();
 }
 
 function inject(
@@ -147,7 +140,7 @@ function inject(
   payload?: unknown,
   auth: Auth = ctx.admin,
 ): Promise<LightMyRequestResponse> {
-  return ctx.app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...auth, ...(payload ? { payload } : {}) });
 }
 
 async function expectStatus(
@@ -489,8 +482,8 @@ describe.skipIf(!DB_URL)('время водителя доходит до зая
       placeRequestTrips: routePoints.placeRequestTrips,
       placeLinearDay: routePoints.placeLinearDay,
       closeDb,
-      admin: { authorization: '' },
-      observer: { authorization: '' },
+      admin: { cookies: {}, headers: {} },
+      observer: { cookies: {}, headers: {} },
       adminId: '',
       objectId: object.rows[0]!.id,
       specialTypeId,

@@ -13,6 +13,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { pinExecutorScopeOff } from './executor-scope-flag';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Карточка заявки на обслуживание в объёме аудитории (ADR 0160, план
@@ -52,9 +53,7 @@ const TODAY = moscowDateKeyOf(new Date());
 /** Итог сметы ремонта: 1 × 5 000 + 2 × 1 050. Ровно те 7 100 ₽, которых заявитель видеть не должен. */
 const ESTIMATE_TOTAL = 7100;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -192,7 +191,7 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: auth,
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload ? { payload } : {}),
   });
@@ -417,14 +416,7 @@ describe.skipIf(!DB_URL)('карточка заявки на обслужива�
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: {
       id: string;

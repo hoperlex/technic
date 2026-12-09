@@ -9,6 +9,7 @@ import { issueRouteWaybill, transferRequestWithAck } from './waybill-issue-helpe
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Перенос заявки между рейсами прошедших дней (ADR 0101 п. 14, Р30) и закрытие дыры 1 — на живой
@@ -67,9 +68,9 @@ interface Ctx {
   db: typeof AppDb;
   closeDb: () => Promise<void>;
   /** Три субъекта: у администратора глубина без предела, у диспетчера 30 дней, у менеджера прав нет. */
-  admin: { authorization: string };
-  dispatcher: { authorization: string };
-  manager: { authorization: string };
+  admin: RequestAuth;
+  dispatcher: RequestAuth;
+  manager: RequestAuth;
   objectId: string;
   objectAddress: string;
   /** Две свои грузовые машины: у источника и приёмника они разные — иначе переезд назначения не виден. */
@@ -184,7 +185,7 @@ async function createType(kindId: string, isLinear: boolean): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       kindId,
       code: `${TYPE_PREFIX}_${isLinear ? 'lin' : 'plain'}`,
@@ -201,7 +202,7 @@ async function approve(request: { id: string; version: number }): Promise<number
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: { approved: true, version: request.version },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -221,7 +222,7 @@ async function freightInProgress(params: {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       requestType: 'freight_transport',
       objectId: ctx.objectId,
@@ -253,7 +254,7 @@ async function freightInProgress(params: {
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -281,7 +282,7 @@ async function linearInProgress(): Promise<{ id: string }> {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -300,7 +301,7 @@ async function linearInProgress(): Promise<{ id: string }> {
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -328,7 +329,7 @@ async function planDay(requestId: string, date: string): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/days/${date}/route`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: { newRoute: { vehicleId: ctx.vehicleId, driverPersonId: ctx.driverId } },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -342,7 +343,7 @@ async function routeOf(routeId: string) {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-routes/${routeId}`,
-    headers: ctx.admin,
+    ...ctx.admin,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as {
@@ -360,7 +361,8 @@ async function routeOf(routeId: string) {
 async function issueWaybill(routeId: string): Promise<void> {
   await issueRouteWaybill({
     app: ctx.app,
-    headers: ctx.admin,
+    headers: ctx.admin.headers,
+    cookies: ctx.admin.cookies,
     routeId,
     payload: { version: (await routeOf(routeId)).version },
   });
@@ -383,15 +385,11 @@ async function movePast(routeId: string, daysAgo: number): Promise<string> {
   return day;
 }
 
-async function transfer(
-  auth: { authorization: string },
-  targetId: string,
-  payload: Record<string, unknown>,
-) {
+async function transfer(auth: RequestAuth, targetId: string, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-routes/${targetId}/correction/transfer`,
-    headers: auth,
+    ...auth,
     payload,
   });
 }
@@ -467,13 +465,7 @@ describe.skipIf(!DB_URL)('перенос заявки между рейсами 
     const app = await buildApp();
 
     const login = async (email: string) => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     };
 
     const freight = await db.execute<{ id: string; kind_id: string }>(sql`
@@ -585,7 +577,8 @@ describe.skipIf(!DB_URL)('перенос заявки между рейсами 
      */
     const { res } = await transferRequestWithAck({
       app: ctx.app,
-      headers: ctx.dispatcher,
+      headers: ctx.dispatcher.headers,
+      cookies: ctx.dispatcher.cookies,
       targetRouteId: targetId,
       payload: {
         operationId,
@@ -689,7 +682,8 @@ describe.skipIf(!DB_URL)('перенос заявки между рейсами 
     // помощник кладёт отпечаток в ту половину, которую назвал сам сервер.
     const { res } = await transferRequestWithAck({
       app: ctx.app,
-      headers: ctx.admin,
+      headers: ctx.admin.headers,
+      cookies: ctx.admin.cookies,
       targetRouteId: arrived.routeId,
       payload: {
         operationId,
@@ -753,11 +747,11 @@ describe.skipIf(!DB_URL)('перенос заявки между рейсами 
    */
   it('рейс задним числом заводится только с правом и причиной', async () => {
     const day = shiftDateKey(ctx.today, -2);
-    const create = (auth: { authorization: string }, payload: Record<string, unknown>) =>
+    const create = (auth: RequestAuth, payload: Record<string, unknown>) =>
       ctx.app.inject({
         method: 'POST',
         url: '/api/v1/vehicle-routes',
-        headers: auth,
+        ...auth,
         payload: { vehicleId: ctx.vehicleId, driverPersonId: ctx.driverId, ...payload },
       });
 
@@ -789,11 +783,11 @@ describe.skipIf(!DB_URL)('перенос заявки между рейсами 
     const request = await freightInProgress({ vehicleId: ctx.vehicleId });
     await movePast(request.routeId, 3);
     const version = (await routeOf(request.routeId)).version;
-    const issue = (auth: { authorization: string }, payload: Record<string, unknown>) =>
+    const issue = (auth: RequestAuth, payload: Record<string, unknown>) =>
       ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-routes/${request.routeId}/waybill`,
-        headers: auth,
+        ...auth,
         payload: { version, ...payload },
       });
 
@@ -819,7 +813,8 @@ describe.skipIf(!DB_URL)('перенос заявки между рейсами 
      */
     const { payload: accepted } = await issueRouteWaybill({
       app: ctx.app,
-      headers: ctx.dispatcher,
+      headers: ctx.dispatcher.headers,
+      cookies: ctx.dispatcher.cookies,
       routeId: request.routeId,
       payload: { version, reason, operationId },
     });

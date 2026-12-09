@@ -10,6 +10,7 @@ import type { InjectOptions, LightMyRequestResponse } from 'fastify';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * **ЗАМКИ СНЯТИЯ ОСНОВАНИЯ И ДВУСТОРОННИЕ ОГРАНИЧЕНИЯ СВЯЗИ** — решение Р6 плана
@@ -71,7 +72,7 @@ const REQUESTS = '/api/v1/service-requests';
  * Заголовок входа. Псевдонимом, а не `interface`: заголовки `inject` — тип с индексной подписью, и
  * интерфейс без неё туда не присваивается.
  */
-type Auth = { authorization: string };
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -147,7 +148,7 @@ function inject(
   auth: Auth,
   payload?: unknown,
 ): Promise<LightMyRequestResponse> {
-  const options: InjectOptions = { method, url, headers: auth, remoteAddress: nextAddress() };
+  const options: InjectOptions = { method, url, ...auth, remoteAddress: nextAddress() };
   if (payload !== undefined) options.payload = payload as InjectOptions['payload'];
   return ctx.app.inject(options);
 }
@@ -397,15 +398,8 @@ describe.skipIf(!DB_URL)('замки основания объёма работ 
     await app.ready();
 
     const login = async (user: { id: string; email: string }): Promise<TestUser> => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        remoteAddress: nextAddress(),
-        payload: { email: user.email, password: PASSWORD },
-      });
-      if (res.statusCode !== 200) throw new Error(`вход ${user.email}: ${res.body}`);
-      const token = (res.json() as { accessToken: string }).accessToken;
-      return { ...user, auth: { authorization: `Bearer ${token}` } };
+      const session = await loginWithCookies(app, { email: user.email, password: PASSWORD });
+      return { ...user, auth: session.auth() };
     };
 
     ctx = {

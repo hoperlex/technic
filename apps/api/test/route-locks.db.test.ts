@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Встречные блокировки (план `docs/route-trips-plan.md`, Р17) — двумя параллельными транзакциями.
@@ -75,7 +76,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   objectId: string;
   vehicleId: string;
   otherVehicleId: string;
@@ -181,7 +182,7 @@ async function createType(app: Ctx['app'], auth: Ctx['auth'], kindId: string, is
   const res = await app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: auth,
+    ...auth,
     payload: {
       kindId,
       code: `${TYPE_PREFIX}_${isLinear ? 'lin' : 'plain'}`,
@@ -198,7 +199,7 @@ async function approve(request: { id: string; version: number }): Promise<number
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -213,7 +214,7 @@ async function freightInProgress(params: {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'freight_transport',
       objectId: ctx.objectId,
@@ -243,7 +244,7 @@ async function freightInProgress(params: {
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -270,7 +271,7 @@ async function linearInProgress(dateTo: string): Promise<string> {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -289,7 +290,7 @@ async function linearInProgress(dateTo: string): Promise<string> {
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -313,7 +314,7 @@ async function planDay(requestId: string, date: string, vehicleId: string): Prom
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/days/${date}/route`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { newRoute: { vehicleId, driverPersonId: ctx.driverId } },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -328,7 +329,7 @@ async function createRoute(routeDate: string, vehicleId: string): Promise<string
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-routes',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       vehicleId,
       routeDate,
@@ -345,7 +346,7 @@ async function routeVersion(routeId: string): Promise<number> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-routes/${routeId}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json().version as number;
@@ -355,7 +356,7 @@ async function requestVersion(requestId: string): Promise<number> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/${requestId}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json().version as number;
@@ -469,13 +470,8 @@ describe.skipIf(!DB_URL)('встречные блокировки: канон «
     const { db, closeDb } = await import('../src/db/client');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
-    const auth = { authorization: `Bearer ${login.json().accessToken}` };
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
+    const auth = session.auth();
 
     const vehicles = await db.execute<{ id: string; kind_id: string }>(sql`
       SELECT v.id, vt.kind_id
@@ -576,7 +572,7 @@ describe.skipIf(!DB_URL)('встречные блокировки: канон «
         ctx.app.inject({
           method: 'PATCH',
           url: `/api/v1/vehicle-requests/${requestId}/assignment`,
-          headers: ctx.auth,
+          ...ctx.auth,
           payload: { vehicleId, route: { routeId }, version: await requestVersion(requestId) },
         });
 
@@ -617,14 +613,14 @@ describe.skipIf(!DB_URL)('встречные блокировки: канон «
       const issue = ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-routes/${x.routeId}/waybill`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: { version: await routeVersion(x.routeId) },
       });
       await waitBlockedBy(holder.pid, 1);
       const rollback = ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-requests/${x.id}/status`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: {
           status: 'new',
           comment: 'Заявку взяли в работу по ошибке',
@@ -658,7 +654,7 @@ describe.skipIf(!DB_URL)('встречные блокировки: канон «
     const asked = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${requestId}/early-end`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         newDateTo: shiftDateKey(ctx.today, 1),
         reason: 'Техника освободилась раньше',
@@ -674,7 +670,7 @@ describe.skipIf(!DB_URL)('встречные блокировки: канон «
     const shown = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${requestId}/early-end/decision/preview`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { approved: true, version: await requestVersion(requestId) },
     });
     expect(shown.statusCode, shown.body).toBe(200);
@@ -690,7 +686,7 @@ describe.skipIf(!DB_URL)('встречные блокировки: канон «
       const decide = ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-requests/${requestId}/early-end`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: {
           approved: true,
           comment: '',
@@ -702,7 +698,7 @@ describe.skipIf(!DB_URL)('встречные блокировки: канон «
       const edit = ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-requests/${requestId}`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: {
           requestType: 'special_equipment',
           comment: 'Правка под встречное сокращение срока',
@@ -752,7 +748,7 @@ describe.skipIf(!DB_URL)('встречные блокировки: канон «
       const drop = ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/vehicle-requests/${requestId}/days/${date}/route`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       await waitBlockedBy(holder.pid, 1);
       // Пока снятие ждёт рейс `A`, день переезжает в рейс `B` — ровно то, что делает соседний

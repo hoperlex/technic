@@ -19,6 +19,7 @@ import type { InjectOptions, LightMyRequestResponse } from 'fastify';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Отрицательные тесты доступа к заявкам на обслуживание оргтехники — этап Э2 плана
@@ -78,7 +79,7 @@ const TODAY = moscowDateKeyOf(new Date());
  * Заголовок входа. Псевдонимом, а не `interface`: заголовки `inject` — тип с индексной подписью, и
  * интерфейс без неё туда не присваивается (у псевдонима подпись выводится неявно).
  */
-type Auth = { authorization: string };
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -212,7 +213,7 @@ function inject(
   const options: InjectOptions = {
     method,
     url,
-    headers: auth,
+    ...auth,
     // Свой адрес на каждый запрос: общий ограничитель считает обращения с адреса, а один этот файл
     // проходит цикл заявки полтора десятка раз — с общего адреса он упирался бы в 429 на середине,
     // и падение выглядело бы дефектом модуля.
@@ -621,14 +622,7 @@ describe.skipIf(!DB_URL)('заявки на обслуживание: облас
     const app = await buildApp();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,

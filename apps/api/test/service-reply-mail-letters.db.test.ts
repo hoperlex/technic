@@ -19,6 +19,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as S3Ns from '../src/lib/s3';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * The list of unmatched reply letters (ADR 0258, the list section): who sees it, what it shows, and
@@ -91,7 +92,7 @@ vi.mock('../src/lib/s3', async (importOriginal) => {
   };
 });
 
-type Auth = { authorization: string };
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -177,7 +178,7 @@ function portal(method: 'GET' | 'POST', url: string, auth: Auth | null, payload?
   return ctx.app.inject({
     method,
     url,
-    headers: auth ?? {},
+    ...(auth ?? { cookies: {}, headers: {} }),
     remoteAddress: nextAddress(),
     ...(payload === undefined ? {} : { payload: payload as object }),
   });
@@ -490,14 +491,7 @@ describe.skipIf(!DB_URL)('replies by mail: the list of unmatched letters (ADR 02
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: {
       id: string;

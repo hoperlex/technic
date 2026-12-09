@@ -14,6 +14,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Заявка на расходники: строки, списание со склада и сторно (план
@@ -67,9 +68,7 @@ const LOCK_TIMEOUT_MS = 8_000;
 /** Сколько ждём, пока запрос встанет в очередь: барьер, а не пауза «на глазок». */
 const QUEUE_TIMEOUT_MS = 20_000;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -130,7 +129,7 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: auth,
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload ? { payload } : {}),
   });
@@ -440,14 +439,8 @@ describe.skipIf(!DB_URL)('заявка на расходники: строки, 
 
     const app = await buildApp();
     const signIn = async (mail: string) => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email: mail, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` } as const;
+      const session = await loginWithCookies(app, { email: mail, password: PASSWORD });
+      return session.auth();
     };
 
     ctx = {

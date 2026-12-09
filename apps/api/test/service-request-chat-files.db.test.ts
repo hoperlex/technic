@@ -22,6 +22,7 @@ import type { db as AppDb } from '../src/db/client';
 import type * as ChatNs from '../src/services/service-request-chat';
 import type * as PrincipalNs from '../src/auth/principal';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Files attached to the messages of a service request discussion (ADR 0254).
@@ -57,7 +58,7 @@ const PASSWORD = 'db-test-password-123';
 /** Object-key prefix: the cleanup finds the files by it, those a failed run left included. */
 const KEY_PREFIX = 'srcf/';
 
-type Auth = { authorization: string };
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -142,7 +143,7 @@ function inject(
   auth: Auth,
   payload?: unknown,
 ): Promise<LightMyRequestResponse> {
-  const options: InjectOptions = { method, url, headers: auth, remoteAddress: nextAddress() };
+  const options: InjectOptions = { method, url, ...auth, remoteAddress: nextAddress() };
   if (payload !== undefined) options.payload = payload as InjectOptions['payload'];
   return ctx.app.inject(options);
 }
@@ -442,14 +443,7 @@ describe.skipIf(!DB_URL)('files in the discussion of a service request (ADR 0254
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,
