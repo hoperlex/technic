@@ -10,11 +10,12 @@ import {
 } from '@technic/contracts';
 import { runSeed, snilsOf } from './db-identity';
 import { applyMigrations } from '../src/db/migration-journal';
-import { issueRouteWaybill } from './waybill-issue-helper';
+import { issueRouteWaybill, type InjectingApp } from './waybill-issue-helper';
 // Только типы: значения этих модулей берутся через `await import` уже после того, как выставлено
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Пустой путевой лист 4-П: рейс без заявок, с машиной, водителем и датой (ADR 0071).
@@ -69,8 +70,8 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  admin: { authorization: string };
-  dispatcher: { authorization: string };
+  admin: RequestAuth;
+  dispatcher: RequestAuth;
   vehicleId: string;
   personId: string;
   routeDate: string;
@@ -215,7 +216,7 @@ async function emptyRoute(
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-routes',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       vehicleId: ctx.vehicleId,
       routeDate: ctx.routeDate,
@@ -229,14 +230,16 @@ async function emptyRoute(
   return { id: route.id, version: route.version };
 }
 
-async function login(email: string): Promise<{ authorization: string }> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json().accessToken}` };
+/**
+ * The shared waybill helper forwards only `headers` to `inject`, so the session cookies ride on a
+ * wrapped `inject`; the CSRF header still goes through `headers`.
+ */
+function withSessionCookies(app: Ctx['app'], auth: RequestAuth): InjectingApp {
+  return { inject: (options) => app.inject({ ...options, cookies: auth.cookies }) };
+}
+
+async function login(email: string): Promise<RequestAuth> {
+  return (await loginWithCookies(ctx.app, { email, password: PASSWORD })).auth();
 }
 
 describe.skipIf(!DB_URL)('пустой путевой лист по рейсу без заявок (живая схема)', () => {
@@ -282,8 +285,8 @@ describe.skipIf(!DB_URL)('пустой путевой лист по рейсу �
       app,
       db,
       closeDb,
-      admin: { authorization: '' },
-      dispatcher: { authorization: '' },
+      admin: { cookies: {}, headers: {} },
+      dispatcher: { cookies: {}, headers: {} },
       vehicleId: vehicle.id,
       personId,
       routeDate: moscowDateKeyOf(new Date()),
@@ -330,8 +333,8 @@ describe.skipIf(!DB_URL)('пустой путевой лист по рейсу �
      * отказе номер не расходуется, проверяет `waybill-ack.db.test.ts`; здесь смотрят на бумагу.
      */
     const { res: issued } = await issueRouteWaybill({
-      app: ctx.app,
-      headers: ctx.admin,
+      app: withSessionCookies(ctx.app, ctx.admin),
+      headers: ctx.admin.headers,
       routeId: route.id,
       payload: { version: route.version },
     });
@@ -413,8 +416,8 @@ describe.skipIf(!DB_URL)('пустой путевой лист по рейсу �
     });
 
     const { res: issued } = await issueRouteWaybill({
-      app: ctx.app,
-      headers: ctx.admin,
+      app: withSessionCookies(ctx.app, ctx.admin),
+      headers: ctx.admin.headers,
       routeId: route.id,
       payload: { version: route.version },
     });
@@ -449,7 +452,7 @@ describe.skipIf(!DB_URL)('пустой путевой лист по рейсу �
     const exported = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waybills/${waybill.id}/export`,
-      headers: ctx.admin,
+      ...ctx.admin,
     });
     expect(exported.statusCode, exported.body).toBe(200);
     const sheet = new TextDecoder().decode(
@@ -468,7 +471,7 @@ describe.skipIf(!DB_URL)('пустой путевой лист по рейсу �
     const listed = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waybills?search=${waybill.number}`,
-      headers: ctx.admin,
+      ...ctx.admin,
     });
     expect(listed.statusCode, listed.body).toBe(200);
     const found = listed.json().items.find((w: { id: string }) => w.id === waybill.id);
@@ -480,7 +483,7 @@ describe.skipIf(!DB_URL)('пустой путевой лист по рейсу �
     const created = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/vehicle-routes',
-      headers: ctx.admin,
+      ...ctx.admin,
       payload: {
         vehicleId: ctx.vehicleId,
         routeDate: ctx.routeDate,
@@ -502,7 +505,7 @@ describe.skipIf(!DB_URL)('пустой путевой лист по рейсу �
     const denied = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-routes/${route.id}/waybill`,
-      headers: ctx.dispatcher,
+      ...ctx.dispatcher,
       payload: { version: route.version },
     });
     expect(denied.statusCode, denied.body).toBe(422);
@@ -519,7 +522,7 @@ describe.skipIf(!DB_URL)('пустой путевой лист по рейсу �
     const created = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/vehicle-routes',
-      headers: ctx.admin,
+      ...ctx.admin,
       payload: { vehicleId: ctx.vehicleId, routeDate: ctx.routeDate },
     });
     expect(created.statusCode, created.body).toBe(201);
@@ -528,7 +531,7 @@ describe.skipIf(!DB_URL)('пустой путевой лист по рейсу �
     const denied = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-routes/${route.id}/waybill`,
-      headers: ctx.admin,
+      ...ctx.admin,
       payload: { version: route.version },
     });
     expect(denied.statusCode, denied.body).toBe(422);
@@ -581,7 +584,7 @@ describe.skipIf(!DB_URL)('пустой путевой лист по рейсу �
       const created = await ctx.app.inject({
         method: 'POST',
         url: '/api/v1/vehicle-routes',
-        headers: ctx.admin,
+        ...ctx.admin,
         payload: {
           vehicleId,
           routeDate: ctx.routeDate,
@@ -598,7 +601,7 @@ describe.skipIf(!DB_URL)('пустой путевой лист по рейсу �
       const res = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-routes/${route.id}/waybill`,
-        headers: ctx.admin,
+        ...ctx.admin,
         payload: { version: route.version },
       });
       expect(res.statusCode, res.body).toBe(409);

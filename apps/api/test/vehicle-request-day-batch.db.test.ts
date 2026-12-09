@@ -22,11 +22,12 @@ import {
   type VehicleRequestDayBatchResultDto,
 } from '@technic/contracts';
 import { applyMigrations } from '../src/db/migration-journal';
-import { issueRouteWaybill } from './waybill-issue-helper';
+import { issueRouteWaybill, type InjectingApp } from './waybill-issue-helper';
 // Types only: the values of these modules are taken through `await import` once the environment is
 // set — the config checks it at import time and crashes without it.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * The «4-П for the whole term» batch of a special-equipment request on a site —
@@ -97,9 +98,7 @@ const RUN = randomUUID().slice(0, 8);
 const OBJECT_CODE = `яя-day-batch-${RUN}`;
 const TYPE_PREFIX = `day_batch_${RUN}`;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -219,7 +218,7 @@ function inject(
   auth: Auth,
   payload?: unknown,
 ): Promise<LightMyRequestResponse> {
-  return ctx.app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...auth, ...(payload ? { payload } : {}) });
 }
 
 /** The head's approval: without it a request is not taken into work. */
@@ -320,6 +319,14 @@ async function routeOf(routeId: string): Promise<{ version: number; displayNumbe
 }
 
 /**
+ * The shared waybill helper forwards only `headers` to `inject`, so the session cookies ride on a
+ * wrapped `inject`; the CSRF header still goes through `headers`.
+ */
+function withSessionCookies(app: Ctx['app'], auth: RequestAuth): InjectingApp {
+  return { inject: (options) => app.inject({ ...options, cookies: auth.cookies }) };
+}
+
+/**
  * Issue a waybill on the route — that is what freezes the route.
  *
  * Through the helper: the subject of the case is the fate of a day under paper already issued, not
@@ -328,8 +335,8 @@ async function routeOf(routeId: string): Promise<{ version: number; displayNumbe
  */
 async function freezeRoute(routeId: string): Promise<void> {
   await issueRouteWaybill({
-    app: ctx.app,
-    headers: { ...ctx.admin },
+    app: withSessionCookies(ctx.app, ctx.admin),
+    headers: ctx.admin.headers,
     routeId,
     payload: { version: (await routeOf(routeId)).version },
   });
@@ -564,13 +571,7 @@ describe.skipIf(!DB_URL)('пачка «4-П на весь период» (жив
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
 
     const admin = await login(adminEmail);
@@ -578,7 +579,7 @@ describe.skipIf(!DB_URL)('пачка «4-П на весь период» (жив
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/vehicle-types',
-        headers: admin,
+        ...admin,
         payload: {
           kindId,
           code: `${TYPE_PREFIX}_${isLinear ? 'lin' : 'plain'}`,

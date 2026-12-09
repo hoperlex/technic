@@ -13,6 +13,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as DbSchema from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Кнопка «подтвердить сошедшееся» — ручка `POST /waste-requests/:id/tickets/confirm-ready`
@@ -48,7 +49,7 @@ const INN = `77${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`;
 
 interface Person {
   id: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 interface Ctx {
@@ -92,13 +93,6 @@ async function migrate(databaseUrl: string): Promise<void> {
   }
 }
 
-/** Свой адрес на запрос: вход ограничен десятью попытками в минуту с адреса. */
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 async function newPerson(tag: string): Promise<Person> {
   const { hashPassword } = await import('../src/auth/password');
   const email = `confirm-ready-${RUN}-${tag}@example.invalid`;
@@ -115,16 +109,10 @@ async function newPerson(tag: string): Promise<Person> {
       emailVerifiedAt: new Date(),
     })
     .returning({ id: ctx.schema.users.id });
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    remoteAddress: nextAddress(),
-    payload: { email, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
+  const session = await loginWithCookies(ctx.app, { email, password: PASSWORD });
   return {
     id: created!.id,
-    auth: { authorization: `Bearer ${login.json().accessToken as string}` },
+    auth: session.auth(),
   };
 }
 
@@ -214,7 +202,7 @@ async function cardOf(requestId: string) {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waste-requests/${requestId}/tickets`,
-    headers: ctx.reviewer.auth,
+    ...ctx.reviewer.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as {
@@ -232,7 +220,7 @@ async function confirmReady(requestId: string, fingerprint: string) {
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/waste-requests/${requestId}/tickets/confirm-ready`,
-    headers: ctx.reviewer.auth,
+    ...ctx.reviewer.auth,
     payload: { fingerprint },
   });
 }
@@ -404,7 +392,7 @@ describe.skipIf(!DB_URL)('пакетное подтверждение талон
     const single = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${singleRequest}/tickets/${singleTicket}/confirm`,
-      headers: ctx.reviewer.auth,
+      ...ctx.reviewer.auth,
       payload: {},
     });
     expect(single.statusCode, single.body).toBe(200);

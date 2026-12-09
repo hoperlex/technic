@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Переоформление заявки в другой тип (ADR 0091) — на живой схеме, через настоящий HTTP-путь.
@@ -59,8 +60,8 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
-  dispatcherAuth: { authorization: string };
+  auth: RequestAuth;
+  dispatcherAuth: RequestAuth;
   /** Грузовая позиция классификатора: она одна годится обоим типам заявки. */
   freight: Classification;
   /** Позиция другого вида — ею проверяется отказ: экскаватор грузоперевозкой не станет. */
@@ -124,14 +125,8 @@ async function seedUsers(): Promise<void> {
   }
 }
 
-async function login(email: string): Promise<{ authorization: string }> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json().accessToken}` };
+async function login(email: string): Promise<RequestAuth> {
+  return (await loginWithCookies(ctx.app, { email, password: PASSWORD })).auth();
 }
 
 /** Тело заказа техники на объект — с площадкой и сроком в один день. */
@@ -184,7 +179,7 @@ async function createRequest(
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload,
   });
   expect(res.statusCode, res.body).toBe(201);
@@ -200,7 +195,7 @@ function retype(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${id}/request-type`,
-    headers: auth,
+    ...auth,
     payload,
   });
 }
@@ -249,8 +244,8 @@ describe.skipIf(!DB_URL)('переоформление заявки в друг�
       app,
       db,
       closeDb,
-      auth: { authorization: '' },
-      dispatcherAuth: { authorization: '' },
+      auth: { cookies: {}, headers: {} },
+      dispatcherAuth: { cookies: {}, headers: {} },
       freight: await pick('freight_transport'),
       special: await pick('special_equipment'),
       objectId: object.id,
@@ -384,7 +379,7 @@ describe.skipIf(!DB_URL)('переоформление заявки в друг�
     const history = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/vehicle-requests/${request.id}/history`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(history.statusCode, history.body).toBe(200);
     const event = history.json().find((e: { kind: string }) => e.kind === 'typeChanged') as
@@ -422,7 +417,7 @@ describe.skipIf(!DB_URL)('переоформление заявки в друг�
     const cancelled = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}/status`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { status: 'cancelled', comment: 'Заказ не понадобился', version: request.version },
     });
     expect(cancelled.statusCode, cancelled.body).toBe(200);
@@ -444,7 +439,7 @@ describe.skipIf(!DB_URL)('переоформление заявки в друг�
     const approved = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}/approval`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { approved: true, version: request.version },
     });
     expect(approved.statusCode, approved.body).toBe(200);
@@ -463,7 +458,7 @@ describe.skipIf(!DB_URL)('переоформление заявки в друг�
     const approvedAgain = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${again.id}/approval`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { approved: true, version: again.version },
     });
     const byAdmin = await retype(again.id, {

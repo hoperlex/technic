@@ -15,11 +15,12 @@ import {
   type TestReadMode,
   useReadModeDatabase,
 } from './assignment-read-mode';
-import { issueRouteWaybill } from './waybill-issue-helper';
+import { issueRouteWaybill, type InjectingApp } from './waybill-issue-helper';
 // Types only: the values of these modules are imported with `await import` after the environment
 // is set — the config checks it at import time and fails without it.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Preview of the rollback «В работе» → «Новая» (ADR 0211) against what the door then really does.
@@ -92,9 +93,7 @@ const RUN = randomUUID().slice(0, 8);
 const OBJECT_CODE = `яя-rollback-preview-${RUN}`;
 const TYPE_CODE = `rollback_preview_${RUN}`;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -187,7 +186,7 @@ function inject(
   auth: Auth,
   payload?: unknown,
 ): Promise<LightMyRequestResponse> {
-  return ctx.app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...auth, ...(payload ? { payload } : {}) });
 }
 
 async function ok(
@@ -275,11 +274,19 @@ async function routeVersion(routeId: string): Promise<number> {
   return res.json().version as number;
 }
 
+/**
+ * The shared waybill helper forwards only `headers` to `inject`, so the session cookies ride on a
+ * wrapped `inject`; the CSRF header still goes through `headers`.
+ */
+function withSessionCookies(app: Ctx['app'], auth: RequestAuth): InjectingApp {
+  return { inject: (options) => app.inject({ ...options, cookies: auth.cookies }) };
+}
+
 /** Issue a route waybill (with the handshake the portal does) and return its id. */
 async function issueWaybill(routeId: string): Promise<string> {
   await issueRouteWaybill({
-    app: ctx.app,
-    headers: { ...ctx.admin },
+    app: withSessionCookies(ctx.app, ctx.admin),
+    headers: ctx.admin.headers,
     routeId,
     payload: { version: await routeVersion(routeId) },
   });
@@ -515,20 +522,14 @@ describe.skipIf(!DB_URL)('предпросмотр возврата заказа
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const admin = await login(adminEmail);
 
     const type = await app.inject({
       method: 'POST',
       url: '/api/v1/vehicle-types',
-      headers: admin,
+      ...admin,
       payload: {
         kindId: own.rows[0]!.kind_id,
         code: TYPE_CODE,

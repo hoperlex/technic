@@ -13,6 +13,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Рукопожатие выписки (Р21) — руками, без помощника.
@@ -85,7 +86,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  admin: { authorization: string };
+  admin: RequestAuth;
   vehicleId: string;
   /** Водитель без единого документа: он и поднимает `driver_documents` (ADR 0064). */
   barePersonId: string;
@@ -243,14 +244,8 @@ async function seed(): Promise<{ barePersonId: string; documentedPersonId: strin
   return { barePersonId, documentedPersonId };
 }
 
-async function login(): Promise<{ authorization: string }> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email: ADMIN_EMAIL, password: PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json().accessToken}` };
+async function login(): Promise<RequestAuth> {
+  return (await loginWithCookies(ctx.app, { email: ADMIN_EMAIL, password: PASSWORD })).auth();
 }
 
 /** Пустой рейс на названного водителя: машина, дата и человек — всё, чего лист требует. */
@@ -261,7 +256,7 @@ async function emptyRoute(
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-routes',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: { vehicleId, routeDate: ctx.routeDate, driverPersonId },
   });
   expect(created.statusCode, created.body).toBe(201);
@@ -275,7 +270,7 @@ async function issue(routeId: string, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-routes/${routeId}/waybill`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload,
   });
 }
@@ -391,7 +386,7 @@ describe.skipIf(!DB_URL)(
         app,
         db,
         closeDb,
-        admin: { authorization: '' },
+        admin: { cookies: {}, headers: {} },
         vehicleId: vehicle.id,
         barePersonId,
         documentedPersonId,
@@ -457,7 +452,7 @@ describe.skipIf(!DB_URL)(
       const read = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/vehicle-routes/${route.id}`,
-        headers: ctx.admin,
+        ...ctx.admin,
       });
       expect(read.statusCode, read.body).toBe(200);
       expect(read.json().formCode).toBeNull();
@@ -559,7 +554,7 @@ describe.skipIf(!DB_URL)(
       const moved = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-routes/${route.id}`,
-        headers: ctx.admin,
+        ...ctx.admin,
         payload: { driverPersonId: ctx.documentedPersonId, version: route.version },
       });
       expect(moved.statusCode, moved.body).toBe(200);

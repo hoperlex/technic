@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Поиск по списку заказа ТС знает обе оси заказчика (ADR 0040,
@@ -86,7 +87,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  managerAuth: { authorization: string };
+  managerAuth: RequestAuth;
   /** Грузовая позиция классификатора: отдел заказывает только грузоперевозки (ADR 0040). */
   vehicleTypeId: string;
   vehicleCategoryId: string | null;
@@ -161,14 +162,8 @@ async function resetFixtures(): Promise<void> {
   await db.execute(sql`DELETE FROM construction_objects WHERE code LIKE ${`${FIXTURE_PREFIX}-%`}`);
 }
 
-async function login(email: string): Promise<{ authorization: string }> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json().accessToken}` };
+async function login(email: string): Promise<RequestAuth> {
+  return (await loginWithCookies(ctx.app, { email, password: PASSWORD })).auth();
 }
 
 /** Тело грузоперевозки: заказчик — объект либо отдел, остальное заведомо годное. */
@@ -207,7 +202,7 @@ async function createRequest(payload: Record<string, unknown>): Promise<string> 
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.managerAuth,
+    ...ctx.managerAuth,
     payload,
   });
   expect(res.statusCode, res.body).toBe(201);
@@ -219,7 +214,7 @@ async function searchList(term: string): Promise<string[]> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests?search=${encodeURIComponent(term)}`,
-    headers: ctx.managerAuth,
+    ...ctx.managerAuth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return (res.json().items as { id: string }[]).map((r) => r.id);
@@ -230,7 +225,7 @@ async function searchFeed(term: string): Promise<string[]> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/feed?search=${encodeURIComponent(term)}`,
-    headers: ctx.managerAuth,
+    ...ctx.managerAuth,
   });
   expect(res.statusCode, res.body).toBe(200);
   const rows = res.json().items as { kind: string; order?: { id: string } }[];
@@ -276,7 +271,7 @@ describe.skipIf(!DB_URL)('поиск заявок на технику: отде�
       app,
       db,
       closeDb,
-      managerAuth: { authorization: '' },
+      managerAuth: { cookies: {}, headers: {} },
       vehicleTypeId: type.type_id,
       vehicleCategoryId: type.category_id,
       objectId: objects.rows[0]!.id,

@@ -14,6 +14,7 @@ import { pgErrorOf } from '../src/lib/pg-error';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Реестр прицепов на живой схеме (план `docs/vehicle-trailers-plan.md`, §12 «Шаг 2»).
@@ -56,7 +57,7 @@ const PASSWORD = 'db-test-password-123';
 
 interface TestUser {
   id: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 interface Ctx {
@@ -107,14 +108,7 @@ async function migrate(databaseUrl: string): Promise<void> {
   }
 }
 
-/** Свой адрес на каждый вход: попытки ограничены по IP. */
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
-/** Учётка нужной роли: заводится строкой, входит настоящим маршрутом — токен нужен живой. */
+/** An account of the needed role: inserted as a row, signed in through the real route — the session must be live. */
 async function makeUser(role: 'admin' | 'manager'): Promise<TestUser> {
   const { db } = await import('../src/db/client');
   const { hashPassword } = await import('../src/auth/password');
@@ -132,15 +126,8 @@ async function makeUser(role: 'admin' | 'manager'): Promise<TestUser> {
       isActive: true,
     })
     .returning({ id: schema.users.id });
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    remoteAddress: nextAddress(),
-    payload: { email, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  const body = login.json() as { accessToken: string };
-  return { id: created!.id, auth: { authorization: `Bearer ${body.accessToken}` } };
+  const session = await loginWithCookies(ctx.app, { email, password: PASSWORD });
+  return { id: created!.id, auth: session.auth() };
 }
 
 /** Счётчик реквизитов: каждый прицеп и каждая машина получают свой номер в пределах прогона. */
@@ -200,7 +187,7 @@ async function makeVehicleType(): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: {
       kindId: kind.rows[0]!.id,
       code,
@@ -225,7 +212,7 @@ async function makeTrailer(opts: TrailerOpts = {}): Promise<VehicleTrailerDto> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-trailers',
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: {
       kind: 'semi_trailer',
       model: opts.model ?? 'ШМИТЦ SPR-24',
@@ -246,7 +233,7 @@ function hitch(
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-trailers/${trailerId}/hitch`,
-    headers: user.auth,
+    ...user.auth,
     payload: { vehicleId, position },
   });
 }
@@ -255,7 +242,7 @@ async function getTrailer(id: string): Promise<VehicleTrailerDto> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-trailers/${id}`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as VehicleTrailerDto;
@@ -401,7 +388,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const dup = await ctx.app.inject({
         method: 'POST',
         url: '/api/v1/vehicle-trailers',
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
         payload: {
           kind: 'semi_trailer',
           model: 'КРОНА SDP27',
@@ -415,7 +402,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const removed = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/vehicle-trailers/${first.id}`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
       });
       expect(removed.statusCode, removed.body).toBe(200);
 
@@ -428,7 +415,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const restore = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-trailers/${first.id}/restore`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
       });
       expect(restore.statusCode, restore.body).toBe(409);
     });
@@ -439,7 +426,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const res = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/vehicle-trailers?search=${encodeURIComponent(query)}&pageSize=50`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
       });
       expect(res.statusCode, res.body).toBe(200);
       const page = res.json() as { items: VehicleTrailerDto[] };
@@ -556,7 +543,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const res = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/vehicle-trailers?hitchedVehicleId=${vehicle}&pageSize=50`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
       });
       expect(res.statusCode, res.body).toBe(200);
       const page = res.json() as { items: VehicleTrailerDto[] };
@@ -618,7 +605,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
         const res = await ctx.app.inject({
           method: 'POST',
           url: `/api/v1/vehicle-trailers/${trailer.id}/unhitch`,
-          headers: ctx.admin.auth,
+          ...ctx.admin.auth,
         });
         expect(res.statusCode, res.body).toBe(200);
         expect((res.json() as VehicleTrailerDto).hitchedVehicle).toBe(null);
@@ -704,7 +691,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const res = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-trailers/${trailer.id}`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
         payload: { status: 'retired' },
       });
       // Снятие, а не отказ: закрепление — удобство подстановки, а не учётный факт, и держать
@@ -724,7 +711,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const removed = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/vehicle-trailers/${trailer.id}`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
       });
       expect(removed.statusCode, removed.body).toBe(200);
       expect(await hitchOf(trailer.id)).toEqual({ vehicleId: null, position: null });
@@ -735,7 +722,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const restored = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-trailers/${trailer.id}/restore`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
       });
       expect(restored.statusCode, restored.body).toBe(200);
       expect((restored.json() as VehicleTrailerDto).hitchedVehicle).toBe(null);
@@ -756,7 +743,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const res = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicles/${vehicle}`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
         payload: { status: 'retired' },
       });
       expect(res.statusCode, res.body).toBe(200);
@@ -774,7 +761,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const res = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/vehicles/${vehicle}`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
       });
       expect(res.statusCode, res.body).toBe(200);
       expect(await hitchOf(trailer.id)).toEqual({ vehicleId: null, position: null });
@@ -791,7 +778,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const res = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicles/${vehicle}`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
         payload: { vehicleTypeId: ctx.carTypeId },
       });
       expect(res.statusCode, res.body).toBe(200);
@@ -828,7 +815,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const res = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-types/${typeId}`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
         payload: { waybillFormCode: 'leg3' },
       });
       expect(res.statusCode, res.body).toBe(200);
@@ -885,7 +872,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const changed = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-types/${typeId}`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
         payload: { waybillFormCode: '4p' },
       });
       expect(changed.statusCode, changed.body).toBe(200);
@@ -896,7 +883,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const renamed = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-types/${typeId}`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
         payload: { name: `Тип прицепного теста ${RUN} (переименован)` },
       });
       expect(renamed.statusCode, renamed.body).toBe(200);
@@ -919,21 +906,21 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const removed = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/vehicle-trailers/${trailer.id}`,
-        headers: ctx.keeper.auth,
+        ...ctx.keeper.auth,
       });
       expect(removed.statusCode, removed.body).toBe(200);
 
       const denied = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-trailers/${trailer.id}/restore`,
-        headers: ctx.keeper.auth,
+        ...ctx.keeper.auth,
       });
       expect(denied.statusCode, denied.body).toBe(403);
 
       const allowed = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-trailers/${trailer.id}/restore`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
       });
       expect(allowed.statusCode, allowed.body).toBe(200);
     });
@@ -949,7 +936,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const removed = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/vehicles/${vehicle}`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
       });
       expect(removed.statusCode, removed.body).toBe(200);
 
@@ -975,7 +962,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const purged = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/vehicles/${vehicle}/purge`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
       });
       expect(purged.statusCode, purged.body).toBe(409);
     });
@@ -986,7 +973,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
         ctx.app.inject({
           method: 'DELETE',
           url: `/api/v1/vehicle-trailers/${trailer.id}/purge`,
-          headers: user.auth,
+          ...user.auth,
         });
 
       expect((await purge(ctx.keeper)).statusCode).toBe(403);
@@ -997,7 +984,7 @@ describe.skipIf(!DB_URL)('реестр прицепов (живая схема)'
       const removed = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/vehicle-trailers/${trailer.id}`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
       });
       expect(removed.statusCode, removed.body).toBe(200);
       const gone = await purge(ctx.admin);
