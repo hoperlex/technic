@@ -3,6 +3,7 @@ import { baseListQuery, dateOnlySchema, uuidSchema } from './common';
 import { DEFAULT_MAIL_ACCOUNT, MAIL_ACCOUNTS } from './mail-accounts';
 import { mailKindLabels } from './mail-log';
 import type { Role } from './enums';
+import { isMailingAddressable } from './mailing-addressable';
 import { type Permission, PERMISSIONS } from './permissions';
 import { TIME_FORMAT_MESSAGE, TIME_PATTERN } from './time';
 
@@ -442,32 +443,6 @@ export interface MailingRunDto {
   /** Запуск «сейчас» из админки — в истории он отличается от расписанного. */
   isManual: boolean;
   createdAt: string;
-}
-
-/**
- * Permissions a mailing may NOT be addressed by — the one exception to ADR 0111's rule that a
- * schedule may ask for every permission of the dictionary (owner decision of 07.12.2026, O16).
- *
- * `directories.readLimited` is held by every external executor account through its counterparty
- * type and by no internal role but the administrator: one address would reach every waste operator,
- * lessor and service company at once. A digest is written for the company's own people, so such an
- * address is a mistake waiting to be clicked, not an audience.
- *
- * One list for the form and the server: the picker offers only addressable permissions
- * (`isMailingAddressable`), and the schedule body and the candidates query refuse the rest by the
- * same predicate, so an older or hand-made request cannot address what the form never shows.
- */
-export const MAILING_NON_ADDRESSABLE_PERMISSIONS = [
-  'directories.readLimited',
-] as const satisfies readonly Permission[];
-
-const MAILING_NON_ADDRESSABLE_SET: ReadonlySet<Permission> = new Set(
-  MAILING_NON_ADDRESSABLE_PERMISSIONS,
-);
-
-/** Whether a schedule may be addressed by this permission. */
-export function isMailingAddressable(permission: Permission): boolean {
-  return !MAILING_NON_ADDRESSABLE_SET.has(permission);
 }
 
 /** A permission a schedule may be addressed by: the dictionary, minus the exception above. */

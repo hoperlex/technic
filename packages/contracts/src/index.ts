@@ -83,6 +83,8 @@ export * from './vehicle-trailers';
 export * from './directory-transfer';
 export * from './files';
 export * from './mailings';
+/* The mailing address predicate lives apart from the schedule schemas, see its header. */
+export * from './mailing-addressable';
 export * from './mail-accounts';
 /* Журнал отправки писем: очередь `mail_messages` глазами администратора (ADR 0199). */
 export * from './mail-log';

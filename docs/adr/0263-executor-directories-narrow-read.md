@@ -29,7 +29,8 @@
 - Область: contracts — [permissions.ts](../../packages/contracts/src/permissions.ts),
   [permission-catalog.ts](../../packages/contracts/src/permission-catalog.ts),
   [grant-scope.ts](../../packages/contracts/src/grant-scope.ts),
-  [mailings.ts](../../packages/contracts/src/mailings.ts); api —
+  [mailings.ts](../../packages/contracts/src/mailings.ts),
+  [mailing-addressable.ts](../../packages/contracts/src/mailing-addressable.ts); api —
   [access-manifest.ts](../../apps/api/src/lib/access-manifest.ts),
   [access.ts](../../apps/api/src/lib/access.ts), routes `counterparties`, `objects`, `departments`,
   `container-types`, `vehicle-classifications`, `vehicles`, `waste-tariffs`; web — the account
