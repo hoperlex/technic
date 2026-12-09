@@ -81,6 +81,8 @@ async function postWithAck(options: {
   app: InjectingApp;
   url: string;
   headers: Record<string, string>;
+  /** Session cookies (ADR 0261): `inject` sends them next to `headers`, as the cookie client does. */
+  cookies?: Record<string, string>;
   payload: IssuePayload;
   place: (payload: IssuePayload, details: WaybillAckRequiredDetails) => IssuePayload;
   /**
@@ -99,6 +101,7 @@ async function postWithAck(options: {
       method: 'POST',
       url: options.url,
       headers: options.headers,
+      cookies: options.cookies,
       payload,
     });
     const details = ackDetailsOf(res);
@@ -135,6 +138,8 @@ function placeSingle(payload: IssuePayload, details: WaybillAckRequiredDetails):
 export async function issueRouteWaybill(options: {
   app: InjectingApp;
   headers: Record<string, string>;
+  /** Session cookies (ADR 0261): `inject` sends them next to `headers`, as the cookie client does. */
+  cookies?: Record<string, string>;
   routeId: string;
   payload: IssuePayload;
 }): Promise<AcknowledgedCall> {
@@ -142,6 +147,7 @@ export async function issueRouteWaybill(options: {
     app: options.app,
     url: `/api/v1/vehicle-routes/${options.routeId}/waybill`,
     headers: options.headers,
+    cookies: options.cookies,
     payload: options.payload,
     place: placeSingle,
   });
@@ -154,6 +160,8 @@ export async function issueRouteWaybill(options: {
 export async function correctRouteWithAck(options: {
   app: InjectingApp;
   headers: Record<string, string>;
+  /** Session cookies (ADR 0261): `inject` sends them next to `headers`, as the cookie client does. */
+  cookies?: Record<string, string>;
   routeId: string;
   payload: IssuePayload;
 }): Promise<AcknowledgedCall> {
@@ -161,6 +169,7 @@ export async function correctRouteWithAck(options: {
     app: options.app,
     url: `/api/v1/vehicle-routes/${options.routeId}/correction`,
     headers: options.headers,
+    cookies: options.cookies,
     payload: options.payload,
     place: placeSingle,
   });
@@ -177,6 +186,8 @@ export async function correctRouteWithAck(options: {
 export async function transferRequestWithAck(options: {
   app: InjectingApp;
   headers: Record<string, string>;
+  /** Session cookies (ADR 0261): `inject` sends them next to `headers`, as the cookie client does. */
+  cookies?: Record<string, string>;
   targetRouteId: string;
   payload: IssuePayload;
 }): Promise<AcknowledgedCall> {
@@ -184,6 +195,7 @@ export async function transferRequestWithAck(options: {
     app: options.app,
     url: `/api/v1/vehicle-routes/${options.targetRouteId}/correction/transfer`,
     headers: options.headers,
+    cookies: options.cookies,
     payload: options.payload,
     place: (payload, details) => {
       const half = details.routeId === options.targetRouteId ? 'target' : 'source';
@@ -207,6 +219,8 @@ export async function transferRequestWithAck(options: {
 export async function issueRequestEsm2(options: {
   app: InjectingApp;
   headers: Record<string, string>;
+  /** Session cookies (ADR 0261): `inject` sends them next to `headers`, as the cookie client does. */
+  cookies?: Record<string, string>;
   requestId: string;
   payload: IssuePayload;
   /** `false` — вернуть ответ как есть: у этой двери проверяют и настоящие отказы. */
@@ -216,6 +230,7 @@ export async function issueRequestEsm2(options: {
     app: options.app,
     url: `/api/v1/vehicle-requests/${options.requestId}/esm2`,
     headers: options.headers,
+    cookies: options.cookies,
     payload: options.payload,
     place: placeSingle,
     expectIssued: options.expectIssued,
