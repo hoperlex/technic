@@ -14,27 +14,30 @@ import type * as SessionsNs from '../src/auth/sessions';
  * order is `users` → `refresh_sessions` → `portal_sessions`; this file proves two different things
  * about it, and the pairs of each kind hold a different row.
  *
+ * Since stage 1b (decision 10) nothing issues or rotates a refresh token: sign-in creates one
+ * portal session, and the exchange CONSUMES a refresh row (revokes it with `replaced_by` the new
+ * portal session) instead of rotating it. The refresh rows here are planted
+ * (`createRefreshSession`), the way a browser that did not visit during 1a still holds one, and a
+ * portal session bound to a family is made by `bindToFamily` — what a stage 1a login recorded.
+ *
  * **1. `users` first — pairs on the account row.** The holder keeps the account row; a scope change
  * (`auth_version + 1` and, in the SAME transaction, `revokeAllForUsersTx`, as a department-sites
  * edit does) and one session path queue behind it. Sign-in (both orders of arrival), the exchange
- * (both orders), reuse detection and logout are each paired with the scope change. Every one of
+ * (both orders), reuse detection (which is an exchange of a consumed token) and logout are each
+ * paired with the scope change. Every one of
  * these pairs serializes on the `users` row, so they prove that each path TAKES that lock before
  * it touches a session table, and that its end state is right. They cannot show the order of the
  * two session tables: the account lock hides it.
  *
  * **2. `refresh_sessions` before `portal_sessions` — pairs on a refresh row.** The holder keeps the
  * live refresh row of a family, NOT the account row, so `users` is not what the rivals wait for.
- * Reuse detection and logout are each paired with the post-commit `revokeAllForUser`, in both
- * orders. A path that updated the portal table first would hold a portal row while it waits for the
+ * Reuse detection and logout of a family-bound session are each paired with the post-commit
+ * `revokeAllForUser`, in both orders. A path that updated the portal table first would hold a portal row while it waits for the
  * refresh row, and the rival, served first, would then need that portal row: a deadlock, which
  * PostgreSQL breaks by rolling one side back, and which the person sees as a random 500. Both
  * orders are needed, because each reveals a different path with the wrong order.
  *
- * **3. Logout of two accounts.** A refresh cookie of one account with a session cookie of another is
- * finished account by account, not in one transaction that would lock two `users` rows: the first
- * account's revoke is committed while the second waits.
- *
- * **4. The previous session of ANOTHER account.** Sign-in and the exchange end the session the
+ * **3. The previous session of ANOTHER account.** Sign-in and the exchange end the session the
  * request's cookie still names. When it is another account's, they must not touch it inside the
  * transaction that holds the signing-in account's `users` row: a directory import (one transaction
  * over many departments, `users` rows first and then their sessions in both tables) can hold that
@@ -129,6 +132,20 @@ async function newUser(): Promise<string> {
     })
     .returning({ id: ctx.schema.users.id });
   return created!.id;
+}
+
+/** The session a stage 1a login created: bound to the refresh family of its refresh token. */
+async function bindToFamily(portalId: string, familyId: string): Promise<void> {
+  await ctx.db.execute(
+    sql`UPDATE portal_sessions SET refresh_family_id = ${familyId} WHERE id = ${portalId}`,
+  );
+}
+
+/** Moves the moment a token was consumed into the past: the 30 s rule measures from `revoked_at`. */
+async function ageConsumption(sessionId: string, seconds: number): Promise<void> {
+  await ctx.db.execute(
+    sql`UPDATE refresh_sessions SET revoked_at = now() - ${seconds}::double precision * interval '1 second' WHERE id = ${sessionId}`,
+  );
 }
 
 async function liveCounts(userId: string): Promise<{ refresh: number; portal: number }> {
@@ -299,9 +316,11 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
     'sign-in queued first is served first and then revoked by the scope change',
     async () => {
       const userId = await newUser();
+      // A refresh row left from before 1b: the scope change must revoke it too.
+      await ctx.sessions.createRefreshSession(userId);
       const { first, second } = await race(
         userId,
-        () => ctx.sessions.issueSignInSessions(userId),
+        () => ctx.sessions.issuePortalSession(userId),
         () => changeScope(userId),
         'sign-in, then scope change',
       );
@@ -324,14 +343,15 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
       const { first, second } = await race(
         userId,
         () => changeScope(userId),
-        () => ctx.sessions.issueSignInSessions(userId),
+        () => ctx.sessions.issuePortalSession(userId),
         'scope change, then sign-in',
       );
       expectNoDeadlock('scope change', first);
       expectNoDeadlock('sign-in', second);
       expect(first.ok, String(!first.ok && first.error)).toBe(true);
       expect(second.ok, String(!second.ok && second.error)).toBe(true);
-      expect(await liveCounts(userId)).toEqual({ refresh: 1, portal: 1 });
+      // Sign-in issues no refresh row since 1b.
+      expect(await liveCounts(userId)).toEqual({ refresh: 0, portal: 1 });
       // The version was read under the lock, after the change: the new tab was told the NEW rights, so
       // it does not start with a rights-changed header it can do nothing about.
       const [row] = await ctx.db
@@ -351,23 +371,25 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
     'reuse detection against a scope change: no deadlock, nothing left alive',
     async () => {
       const userId = await newUser();
-      const issued = await ctx.sessions.issueSignInSessions(userId);
-      // The first rotation replaces the token; presenting the old one afterwards is reuse.
-      const rotated = await ctx.sessions.rotateRefreshSession(issued.refresh.token);
-      // Replayed later than the 30 s window of ADR 0261, or it would be a parallel rotation.
-      await ctx.db.execute(
-        sql`UPDATE refresh_sessions SET created_at = now() - interval '2 minutes' WHERE id = ${rotated.sessionId}`,
-      );
+      const family = randomUUID();
+      const stolen = await ctx.sessions.createRefreshSession(userId, { familyId: family });
+      await ctx.sessions.createRefreshSession(userId, { familyId: family });
+      const bound = await ctx.sessions.issuePortalSession(userId);
+      await bindToFamily(bound.id, family);
+      // The owner's exchange consumed the token; replayed later than the 30 s window of ADR 0261 it
+      // is reuse, and inside it a parallel exchange.
+      await ctx.sessions.consumeRefreshToken(stolen.token, bound.id);
+      await ageConsumption(stolen.sessionId, 120);
       const { first, second } = await race(
         userId,
-        () => ctx.sessions.rotateRefreshSession(issued.refresh.token),
+        () => ctx.sessions.exchangeRefreshForPortalSession(stolen.token),
         () => changeScope(userId),
         'reuse detection, then scope change',
       );
       expectNoDeadlock('reuse detection', first);
       expectNoDeadlock('scope change', second);
-      // Reuse is answered with a 401 by design; the point is that it is not a 500.
-      expect(!first.ok && (first.error as { statusCode?: number }).statusCode).toBe(401);
+      // Reuse is an outcome, answered with a 401 by the route; the point is that it is not a 500.
+      expect(first.ok && first.value.kind, String(!first.ok && first.error)).toBe('reused');
       expect(second.ok, String(!second.ok && second.error)).toBe(true);
       expect(await liveCounts(userId)).toEqual({ refresh: 0, portal: 0 });
     },
@@ -379,7 +401,7 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
     async () => {
       const userId = await newUser();
       // A browser with a refresh cookie and no session: the exchange takes `users`, then the
-      // refresh table (the rotation), then inserts the portal session — in that order.
+      // refresh table (the consume), then inserts the portal session — in that order.
       const t0 = await ctx.sessions.createRefreshSession(userId);
       const { first, second } = await race(
         userId,
@@ -391,7 +413,8 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
       expectNoDeadlock('scope change', second);
       expect(first.ok && first.value.kind, String(!first.ok && first.error)).toBe('exchanged');
       expect(second.ok, String(!second.ok && second.error)).toBe(true);
-      // Both the successor and the session the exchange had just made are revoked by the change.
+      // The session the exchange had just made is revoked by the change, and the token it consumed
+      // was already spent: nothing is alive.
       expect(await liveCounts(userId)).toEqual({ refresh: 0, portal: 0 });
     },
     TEST_TIMEOUT_MS,
@@ -422,14 +445,16 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
     'logout against a scope change: no deadlock, nothing left alive',
     async () => {
       const userId = await newUser();
-      const issued = await ctx.sessions.issueSignInSessions(userId);
+      // A session of stage 1a, born with a family whose refresh row is still live: the logout takes
+      // `users`, then that family's refresh rows, then the portal rows.
+      const family = randomUUID();
+      await ctx.sessions.createRefreshSession(userId, { familyId: family });
+      const issued = await ctx.sessions.issuePortalSession(userId);
+      await bindToFamily(issued.id, family);
       const { first, second } = await race(
         userId,
         () =>
-          ctx.sessions.revokeSessionsOnLogout({
-            refresh: issued.refresh.token,
-            portal: issued.portal.token,
-          }),
+          ctx.sessions.revokeSessionOnLogout({ id: issued.id, userId, refreshFamilyId: family }),
         () => changeScope(userId),
         'logout, then scope change',
       );
@@ -441,19 +466,23 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
     },
     TEST_TIMEOUT_MS,
   );
+
   /**
-   * A family with a live successor that is old enough for the old token to count as stolen, plus a
+   * A family with a live refresh row, a portal session of stage 1a born with it, and a token of the
+   * family already consumed and old enough to count as stolen when it is presented again; plus a
    * session of another family of the same account (what a second browser would hold).
    */
   async function familyWithLiveRow(userId: string) {
-    const issued = await ctx.sessions.issueSignInSessions(userId);
-    const live = await ctx.sessions.rotateRefreshSession(issued.refresh.token);
-    // Replayed later than the 30 s window of ADR 0261, or the replay would be a parallel rotation.
-    await ctx.db.execute(
-      sql`UPDATE refresh_sessions SET created_at = now() - interval '2 minutes' WHERE id = ${live.sessionId}`,
-    );
-    await ctx.sessions.issueSignInSessions(userId);
-    return { stolen: issued.refresh.token, liveRefresh: live, portal: issued.portal };
+    const family = randomUUID();
+    const stolen = await ctx.sessions.createRefreshSession(userId, { familyId: family });
+    const liveRefresh = await ctx.sessions.createRefreshSession(userId, { familyId: family });
+    const portal = await ctx.sessions.issuePortalSession(userId);
+    await bindToFamily(portal.id, family);
+    await ctx.sessions.consumeRefreshToken(stolen.token, portal.id);
+    // Replayed later than the 30 s window of ADR 0261, or the replay would be a parallel exchange.
+    await ageConsumption(stolen.sessionId, 120);
+    await ctx.sessions.issuePortalSession(userId);
+    return { family, stolen: stolen.token, liveRefresh, portal };
   }
 
   type SecondLevelPath = 'reuse' | 'logout' | 'revokeAll';
@@ -479,12 +508,13 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
       const run = (path: SecondLevelPath): (() => Promise<unknown>) => {
         switch (path) {
           case 'reuse':
-            return () => ctx.sessions.rotateRefreshSession(family.stolen);
+            return () => ctx.sessions.exchangeRefreshForPortalSession(family.stolen);
           case 'logout':
             return () =>
-              ctx.sessions.revokeSessionsOnLogout({
-                refresh: family.liveRefresh.token,
-                portal: family.portal.token,
+              ctx.sessions.revokeSessionOnLogout({
+                id: family.portal.id,
+                userId,
+                refreshFamilyId: family.family,
               });
           case 'revokeAll':
             return () => ctx.sessions.revokeAllForUser(userId);
@@ -501,50 +531,13 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
         ['second', secondPath, second],
       ] as const) {
         expectNoDeadlock(`${label} (${path})`, outcome);
+        // Reuse is an outcome, answered with a 401 by the route; the point is that it is not a 500.
+        expect(outcome.ok, String(!outcome.ok && outcome.error)).toBe(true);
         if (path === 'reuse') {
-          // Reuse is answered with a 401 by design; the point is that it is not a 500.
-          expect(!outcome.ok && (outcome.error as { statusCode?: number }).statusCode).toBe(401);
-        } else {
-          expect(outcome.ok, String(!outcome.ok && outcome.error)).toBe(true);
+          expect(outcome.ok && (outcome.value as { kind: string }).kind).toBe('reused');
         }
       }
       expect(await liveCounts(userId)).toEqual({ refresh: 0, portal: 0 });
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    'logout with the refresh cookie of one account and the session cookie of another finishes the first account before the second',
-    async () => {
-      const a = await newUser();
-      const b = await newUser();
-      const ofA = await ctx.sessions.issueSignInSessions(a);
-      const ofB = await ctx.sessions.issueSignInSessions(b);
-      // B's account row is held: B's part of the logout must wait. If both accounts were handled in
-      // one transaction, A's revoke would not be visible while B's part waits — and the two `users`
-      // locks of one transaction are what a scope change on both accounts could turn into a
-      // deadlock.
-      const holder = await openHolder({ table: 'users', id: b });
-      try {
-        const logout = capture(
-          ctx.sessions.revokeSessionsOnLogout({
-            refresh: ofA.refresh.token,
-            portal: ofB.portal.token,
-          }),
-        );
-        await waitBlockedBy(holder.pid, 1, 'logout of two accounts');
-        // A's family and the portal session bound to it are already committed away.
-        expect(await liveCounts(a)).toEqual({ refresh: 0, portal: 0 });
-        expect(await liveCounts(b)).toEqual({ refresh: 1, portal: 1 });
-
-        await holder.release();
-        const outcome = await logout;
-        expect(outcome.ok, String(!outcome.ok && outcome.error)).toBe(true);
-        // B's presented session is gone; B's refresh token was not presented, so it lives.
-        expect(await liveCounts(b)).toEqual({ refresh: 1, portal: 0 });
-      } finally {
-        await holder.release();
-      }
     },
     TEST_TIMEOUT_MS,
   );
@@ -564,27 +557,29 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
     async (path) => {
       const a = await newUser();
       const b = await newUser();
-      const ofB = await ctx.sessions.issueSignInSessions(b);
+      const ofB = await ctx.sessions.issuePortalSession(b);
+      // B's own refresh row, left from before 1b: what the cookie of B's session did not name.
+      await ctx.sessions.createRefreshSession(b);
       // The exchange needs the refresh cookie of a browser that has no session yet; the sign-in does not.
       const refreshOfA = path === 'exchange' ? await ctx.sessions.createRefreshSession(a) : null;
       const revokedAtOfB = async (): Promise<Date | null> => {
         const [row] = await ctx.db
           .select({ revokedAt: ctx.schema.portalSessions.revokedAt })
           .from(ctx.schema.portalSessions)
-          .where(eq(ctx.schema.portalSessions.id, ofB.portal.id));
+          .where(eq(ctx.schema.portalSessions.id, ofB.id));
         return row!.revokedAt;
       };
 
       const holder = await openHolder({
         table: 'portal_sessions',
-        id: ofB.portal.id,
+        id: ofB.id,
         lock: 'FOR UPDATE',
       });
       try {
         const run = capture(
           path === 'sign-in'
-            ? ctx.sessions.issueSignInSessions(a, {}, ofB.portal.token)
-            : ctx.sessions.exchangeRefreshForPortalSession(refreshOfA!.token, {}, ofB.portal.token),
+            ? ctx.sessions.issuePortalSession(a, {}, ofB.token)
+            : ctx.sessions.exchangeRefreshForPortalSession(refreshOfA!.token, {}, ofB.token),
         );
         const settled = await Promise.race([run, wait(SETTLE_MS).then(() => null)]);
         expect(
@@ -594,8 +589,9 @@ describe.skipIf(!DB_URL)('portal sessions in the lock order of ADR 0261', () => 
         ).not.toBeNull();
         expectNoDeadlock(path, settled!);
         expect(settled!.ok, String(!settled!.ok && settled!.error)).toBe(true);
-        // The sign-in is complete for the person: both of its sessions are alive.
-        expect(await liveCounts(a)).toEqual({ refresh: 1, portal: 1 });
+        // The sign-in is complete for the person: its session is alive (the exchange consumed the
+        // refresh token it was given, and sign-in issues none).
+        expect(await liveCounts(a)).toEqual({ refresh: 0, portal: 1 });
 
         // B's row is still held, so its revoke is queued behind the holder — after the commit, as a
         // separate statement — and has not landed yet.
