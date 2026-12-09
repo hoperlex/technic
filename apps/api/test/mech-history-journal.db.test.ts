@@ -10,7 +10,7 @@ import { readWorkbook } from '../src/lib/xlsx';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
-import type * as TokensNs from '../src/auth/tokens';
+import { authForUser, type RequestAuth } from './cookie-session';
 
 /**
  * Механизация: журнал закрытых аренд, его итог и выгрузка (ADR 0152; план
@@ -74,7 +74,6 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   schema: typeof SchemaNs;
-  tokens: typeof TokensNs;
   closeDb: () => Promise<void>;
   objects: { site: string; other: string; deptA: string };
   departmentId: string;
@@ -230,21 +229,6 @@ async function newUser(
 
 // ── HTTP ──
 
-type Headers = { authorization: string };
-
-async function headersOf(userId: string): Promise<Headers> {
-  const [row] = await ctx.db
-    .select({ role: ctx.schema.users.role, authVersion: ctx.schema.users.authVersion })
-    .from(ctx.schema.users)
-    .where(eq(ctx.schema.users.id, userId));
-  const token = await ctx.tokens.signAccessToken({
-    sub: userId,
-    role: row!.role,
-    av: row!.authVersion,
-  });
-  return { authorization: `Bearer ${token}` };
-}
-
 async function versionOf(id: string): Promise<number> {
   const [row] = await ctx.db
     .select({ version: ctx.schema.mechRequests.version })
@@ -265,7 +249,7 @@ async function seedNew(input: SeedInput): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/mech-requests',
-    headers: await headersOf(ctx.users.manager),
+    ...(await authForUser(ctx.users.manager)),
     payload: {
       objectId: input.objectId,
       ...(input.departmentId ? { departmentId: input.departmentId } : {}),
@@ -299,7 +283,7 @@ async function changeStatus(id: string, payload: Record<string, unknown>): Promi
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/mech-requests/${id}/status`,
-    headers: await headersOf(ctx.users.manager),
+    ...(await authForUser(ctx.users.manager)),
     payload: { ...payload, version: await versionOf(id) },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -314,7 +298,7 @@ async function approve(id: string): Promise<void> {
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/mech-requests/${id}/approval`,
-    headers: await headersOf(ctx.users.admin),
+    ...(await authForUser(ctx.users.admin)),
     payload: { approved: true, version: await versionOf(id) },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -367,17 +351,17 @@ async function seedCancelled(input: SeedInput): Promise<string> {
   return id;
 }
 
-async function journal(headers: Headers, query = ''): Promise<Record<string, unknown>[]> {
+async function journal(headers: RequestAuth, query = ''): Promise<Record<string, unknown>[]> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/mech-requests/history?pageSize=200&${query}`,
-    headers,
+    ...headers,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json().items as Record<string, unknown>[];
 }
 
-async function journalIds(headers: Headers, query = ''): Promise<string[]> {
+async function journalIds(headers: RequestAuth, query = ''): Promise<string[]> {
   return (await journal(headers, query)).map((row) => row.id as string);
 }
 
@@ -392,11 +376,11 @@ interface Summary {
   cost: string;
 }
 
-async function summaryOf(headers: Headers, query = ''): Promise<Summary> {
+async function summaryOf(headers: RequestAuth, query = ''): Promise<Summary> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/mech-requests/history/summary?${query}`,
-    headers,
+    ...headers,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as Summary;
@@ -409,13 +393,11 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
     const { buildApp } = await import('../src/app');
     const { db, closeDb } = await import('../src/db/client');
     const schema = await import('../src/db/schema');
-    const tokens = await import('../src/auth/tokens');
     const app = await buildApp();
     ctx = {
       app,
       db,
       schema,
-      tokens,
       closeDb,
       objects: {} as Ctx['objects'],
       departmentId: '',
@@ -487,7 +469,7 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
     const deleted = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/mech-requests/${archived}?version=${await versionOf(archived)}`,
-      headers: await headersOf(ctx.users.manager),
+      ...(await authForUser(ctx.users.manager)),
     });
     expect(deleted.statusCode, deleted.body).toBe(200);
     // Закрытая заявка уходит в архив обратимо, а не стирается физически (Б1): именно такую строку
@@ -539,7 +521,7 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
   // ── Состав журнала ──
 
   it('в журнал попадают только закрытые заявки и только живые', async () => {
-    const site = await headersOf(ctx.users.site);
+    const site = await authForUser(ctx.users.site);
     const ids = await journalIds(site);
 
     expect(ids).toEqual(
@@ -559,7 +541,7 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
   });
 
   it('архивная заявка не приходит в журнал даже тому, кому открыт архив', async () => {
-    const admin = await headersOf(ctx.users.admin);
+    const admin = await authForUser(ctx.users.admin);
     const place = `placeObjectId=${ctx.objects.site}`;
 
     // Параметра `archive` у журнала нет вовсе: подобранный в адресной строке, он молча
@@ -571,7 +553,7 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
     const archiveTab = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/mech-requests?pageSize=200&archive=only&${place}`,
-      headers: admin,
+      ...admin,
     });
     expect(archiveTab.statusCode, archiveTab.body).toBe(200);
     expect((archiveTab.json().items as { id: string }[]).map((r) => r.id)).toContain(
@@ -580,7 +562,7 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
   });
 
   it('`status` сужает журнал до одного закрытого, а открытый статус отклоняет', async () => {
-    const site = await headersOf(ctx.users.site);
+    const site = await authForUser(ctx.users.site);
 
     expect(await journalIds(site, 'status=done')).toEqual(
       expect.arrayContaining([ctx.requests.hourDone, ctx.requests.shiftDone]),
@@ -594,7 +576,7 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
       const res = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/mech-requests/history?status=${status}`,
-        headers: site,
+        ...site,
       });
       expect(res.statusCode, res.body).toBe(400);
       expect(res.json().message).toContain('журналом не закрыты');
@@ -605,14 +587,14 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
     const completed = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/mech-requests/history?status=completed',
-      headers: site,
+      ...site,
     });
     expect(completed.statusCode, completed.body).toBe(400);
     expect(completed.json().message).toContain('нет статуса «Завершена»');
   });
 
   it('область журнала та же, что у списка: роль отдела видит свои площадки', async () => {
-    const dept = await headersOf(ctx.users.dept);
+    const dept = await authForUser(ctx.users.dept);
     const ids = await journalIds(dept);
 
     expect(ids).toContain(ctx.requests.dept);
@@ -629,7 +611,7 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
   // ── Итог (Э3) ──
 
   it('итог считается по фильтру, а не по всей таблице', async () => {
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
 
     // У менеджера области нет вовсе — он видит и свою площадку, и чужую, — поэтому вопрос сужает
     // фильтр. Итог обязан ответить про него, а не про весь реестр.
@@ -667,7 +649,7 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
   });
 
   it('часы и смены не складываются: две единицы дают два числа, а не одно', async () => {
-    const site = await headersOf(ctx.users.site);
+    const site = await authForUser(ctx.users.site);
     const summary = await summaryOf(site);
 
     // 8 часов на виброплите и 3 смены на компрессоре. Сложи их — получилось бы «11», которое не
@@ -686,7 +668,7 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
   });
 
   it('отменённая до выдачи закрыта, но арендой не была', async () => {
-    const site = await headersOf(ctx.users.site);
+    const site = await authForUser(ctx.users.site);
     const summary = await summaryOf(site, 'status=cancelled');
 
     expect(summary.closed).toBe(1);
@@ -698,7 +680,7 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
   });
 
   it('дни считаются включительно: аренда «с 1-го по 1-е» — один день', async () => {
-    const site = await headersOf(ctx.users.site);
+    const site = await authForUser(ctx.users.site);
 
     // Выдана и возвращена одним днём: разность дат ответила бы «ноль», а техника стояла сутки.
     const oneDay = await summaryOf(site, `mechModelId=${ctx.models.hour}`);
@@ -712,11 +694,11 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
   // ── Выгрузка ──
 
   it('выгрузка отдаёт книгу теми же строками и не показывает чужую площадку', async () => {
-    const site = await headersOf(ctx.users.site);
+    const site = await authForUser(ctx.users.site);
     const res = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/mech-requests/history/export',
-      headers: site,
+      ...site,
     });
     expect(res.statusCode, res.body.slice(0, 200)).toBe(200);
     expect(res.headers['content-type']).toContain('spreadsheetml.sheet');
@@ -774,7 +756,7 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
       actualUnits: 4.5,
       finalCost: 112_500,
     });
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
 
     const summary = await summaryOf(office, `placeObjectId=${dayObject}`);
     expect(summary).toEqual({
@@ -791,7 +773,7 @@ describe.skipIf(!DB_URL)('механизация: журнал закрытых,
     const res = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/mech-requests/history/export?placeObjectId=${dayObject}`,
-      headers: office,
+      ...office,
     });
     expect(res.statusCode, res.body.slice(0, 200)).toBe(200);
     const [sheet] = readWorkbook(new Uint8Array(res.rawPayload));

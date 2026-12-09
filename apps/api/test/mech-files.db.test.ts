@@ -9,7 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
-import type * as TokensNs from '../src/auth/tokens';
+import { authForUser, type RequestAuth } from './cookie-session';
 import type * as JobsNs from '../src/lib/jobs';
 
 /**
@@ -62,7 +62,6 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   schema: typeof SchemaNs;
-  tokens: typeof TokensNs;
   jobs: typeof JobsNs;
   closeDb: () => Promise<void>;
   objects: { first: string; second: string };
@@ -208,30 +207,15 @@ async function newFile(uploaderId: string): Promise<{ id: string; objectKey: str
 
 // ── HTTP ──
 
-type Headers = { authorization: string };
-
-async function headersOf(userId: string): Promise<Headers> {
-  const [row] = await ctx.db
-    .select({ role: ctx.schema.users.role, authVersion: ctx.schema.users.authVersion })
-    .from(ctx.schema.users)
-    .where(eq(ctx.schema.users.id, userId));
-  const token = await ctx.tokens.signAccessToken({
-    sub: userId,
-    role: row!.role,
-    av: row!.authVersion,
-  });
-  return { authorization: `Bearer ${token}` };
-}
-
 async function createRequest(
-  headers: Headers,
+  headers: RequestAuth,
   objectId: string,
   fileIds: string[],
 ): Promise<{ id: string; version: number }> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/mech-requests',
-    headers,
+    ...headers,
     payload: {
       objectId,
       mechModelId: ctx.modelId,
@@ -249,11 +233,11 @@ async function createRequest(
   return { id: dto.id, version: dto.version };
 }
 
-function download(headers: Headers, fileId: string) {
+function download(headers: RequestAuth, fileId: string) {
   return ctx.app.inject({
     method: 'GET',
     url: `/api/v1/files/${fileId}/download`,
-    headers,
+    ...headers,
   });
 }
 
@@ -308,14 +292,12 @@ describe.skipIf(!DB_URL)('механизация: вложения и досту
     const { buildApp } = await import('../src/app');
     const { db, closeDb } = await import('../src/db/client');
     const schema = await import('../src/db/schema');
-    const tokens = await import('../src/auth/tokens');
     const jobs = await import('../src/lib/jobs');
     const app = await buildApp();
     ctx = {
       app,
       db,
       schema,
-      tokens,
       jobs,
       closeDb,
       objects: {} as Ctx['objects'],
@@ -361,8 +343,8 @@ describe.skipIf(!DB_URL)('механизация: вложения и досту
   });
 
   it('привязанное вложение перестаёт быть свободным, и автор загрузки теряет к нему доступ', async () => {
-    const site = await headersOf(ctx.users.site);
-    const other = await headersOf(ctx.users.siteOther);
+    const site = await authForUser(ctx.users.site);
+    const other = await authForUser(ctx.users.siteOther);
     const file = await newFile(ctx.users.site);
 
     // До привязки файл ничей — и виден только автору загрузки: так работает форма, где файл
@@ -389,7 +371,7 @@ describe.skipIf(!DB_URL)('механизация: вложения и досту
     const removed = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/files/${file.id}`,
-      headers: site,
+      ...site,
     });
     expect(removed.statusCode, removed.body).toBe(409);
 
@@ -398,7 +380,7 @@ describe.skipIf(!DB_URL)('механизация: вложения и досту
     const moved = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/mech-requests/${request.id}`,
-      headers: await headersOf(ctx.users.admin),
+      ...(await authForUser(ctx.users.admin)),
       payload: { objectId: ctx.objects.second, version: await versionOf(request.id) },
     });
     expect(moved.statusCode, moved.body).toBe(200);
@@ -408,14 +390,14 @@ describe.skipIf(!DB_URL)('механизация: вложения и досту
   });
 
   it('снятие вложения правкой уводит файл в отложенное удаление', async () => {
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     const file = await newFile(ctx.users.manager);
     const request = await createRequest(office, ctx.objects.first, [file.id]);
 
     const edited = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/mech-requests/${request.id}`,
-      headers: office,
+      ...office,
       payload: { removeFileIds: [file.id], version: await versionOf(request.id) },
     });
     expect(edited.statusCode, edited.body).toBe(200);
@@ -440,14 +422,14 @@ describe.skipIf(!DB_URL)('механизация: вложения и досту
   });
 
   it('физическое удаление «Новой» уносит вложение вместе с заявкой', async () => {
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     const file = await newFile(ctx.users.manager);
     const request = await createRequest(office, ctx.objects.first, [file.id]);
 
     const removed = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/mech-requests/${request.id}?version=${await versionOf(request.id)}`,
-      headers: office,
+      ...office,
     });
     expect(removed.statusCode, removed.body).toBe(200);
     // «Новая» стирается физически: просьба, о которой передумали, историей не является.
@@ -465,8 +447,8 @@ describe.skipIf(!DB_URL)('механизация: вложения и досту
   });
 
   it('удаление насовсем архивной заявки уносит вложение так же, как физическое удаление «Новой»', async () => {
-    const office = await headersOf(ctx.users.manager);
-    const admin = await headersOf(ctx.users.admin);
+    const office = await authForUser(ctx.users.manager);
+    const admin = await authForUser(ctx.users.admin);
     const file = await newFile(ctx.users.manager);
     const request = await createRequest(office, ctx.objects.first, [file.id]);
 
@@ -478,14 +460,14 @@ describe.skipIf(!DB_URL)('механизация: вложения и досту
     const approved = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/mech-requests/${request.id}/approval`,
-      headers: await headersOf(ctx.users.admin),
+      ...(await authForUser(ctx.users.admin)),
       payload: { approved: true, version: await versionOf(request.id) },
     });
     expect(approved.statusCode, approved.body).toBe(200);
     const inWork = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/mech-requests/${request.id}/status`,
-      headers: office,
+      ...office,
       payload: {
         status: 'confirmed',
         version: await versionOf(request.id),
@@ -496,7 +478,7 @@ describe.skipIf(!DB_URL)('механизация: вложения и досту
     const archived = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/mech-requests/${request.id}?version=${await versionOf(request.id)}`,
-      headers: office,
+      ...office,
     });
     expect(archived.statusCode, archived.body).toBe(200);
     expect(archived.json().mode).toBe('soft');
@@ -509,7 +491,7 @@ describe.skipIf(!DB_URL)('механизация: вложения и досту
     const purged = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/mech-requests/${request.id}/purge?version=${await versionOf(request.id)}`,
-      headers: admin,
+      ...admin,
     });
     expect(purged.statusCode, purged.body).toBe(200);
 

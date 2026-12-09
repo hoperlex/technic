@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   MECH_EXTENSION_NOT_PENDING_MESSAGE,
@@ -19,7 +19,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
-import type * as TokensNs from '../src/auth/tokens';
+import { authForUser, type RequestAuth } from './cookie-session';
 
 /**
  * The extension visa of a running rental (ADR 0171, stage 3; plan
@@ -64,7 +64,6 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   schema: typeof SchemaNs;
-  tokens: typeof TokensNs;
   closeDb: () => Promise<void>;
   objectId: string;
   otherObjectId: string;
@@ -73,21 +72,19 @@ interface Ctx {
   modelId: string;
 }
 
-type Headers = { authorization: string };
-
 let ctx: Ctx;
 let seq = 0;
 let auth: {
   /** The site's visa holder: decides extensions of his site. */
-  rukstroy: Headers;
+  rukstroy: RequestAuth;
   /** A visa holder of another site: the permission without the scope. */
-  otherRukstroy: Headers;
+  otherRukstroy: RequestAuth;
   /** The head of the department the site belongs to: signs its requests, never its extensions. */
-  head: Headers;
+  head: RequestAuth;
   /** Two dispatchers: the request queue is shared, any of them withdraws. */
-  dispatcher: Headers;
-  dispatcher2: Headers;
-  admin: Headers;
+  dispatcher: RequestAuth;
+  dispatcher2: RequestAuth;
+  admin: RequestAuth;
 };
 
 function prepareEnv(databaseUrl: string): void {
@@ -150,23 +147,10 @@ async function newUser(
   return row!.id;
 }
 
-async function headersOf(userId: string): Promise<Headers> {
-  const [row] = await ctx.db
-    .select({ role: ctx.schema.users.role, authVersion: ctx.schema.users.authVersion })
-    .from(ctx.schema.users)
-    .where(eq(ctx.schema.users.id, userId));
-  const token = await ctx.tokens.signAccessToken({
-    sub: userId,
-    role: row!.role,
-    av: row!.authVersion,
-  });
-  return { authorization: `Bearer ${token}` };
-}
-
 type Injected = Awaited<ReturnType<Ctx['app']['inject']>>;
 
 function call(
-  headers: Headers,
+  headers: RequestAuth,
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   url: string,
   payload?: unknown,
@@ -174,7 +158,7 @@ function call(
   return ctx.app.inject({
     method,
     url: `/api/v1/mech-requests${url}`,
-    headers,
+    ...headers,
     ...(payload === undefined ? {} : { payload }),
   });
 }
@@ -256,7 +240,7 @@ async function notGatedByLessorReceipt(id: string): Promise<void> {
 
 async function requestExtension(
   request: MechRequestDto,
-  over: { plannedTo?: string; reason?: string; version?: number; headers?: Headers } = {},
+  over: { plannedTo?: string; reason?: string; version?: number; headers?: RequestAuth } = {},
 ): Promise<Injected> {
   return call(over.headers ?? auth.dispatcher, 'POST', `/${request.id}/extension`, {
     plannedTo: over.plannedTo ?? ASKED,
@@ -268,7 +252,7 @@ async function requestExtension(
 async function decide(
   request: MechRequestDto,
   approved: boolean,
-  over: { comment?: string; version?: number; headers?: Headers } = {},
+  over: { comment?: string; version?: number; headers?: RequestAuth } = {},
 ): Promise<Injected> {
   return call(over.headers ?? auth.rukstroy, 'PATCH', `/${request.id}/extension`, {
     approved,
@@ -279,7 +263,7 @@ async function decide(
 
 async function withdraw(
   request: MechRequestDto,
-  over: { version?: number; headers?: Headers } = {},
+  over: { version?: number; headers?: RequestAuth } = {},
 ): Promise<Injected> {
   const version = over.version ?? (await card(request.id)).version;
   return call(
@@ -296,12 +280,10 @@ describe.skipIf(!DB_URL)('механизация: виза продления а
     const { buildApp } = await import('../src/app');
     const { db, closeDb } = await import('../src/db/client');
     const schema = await import('../src/db/schema');
-    const tokens = await import('../src/auth/tokens');
     ctx = {
       app: await buildApp(),
       db,
       schema,
-      tokens,
       closeDb,
       objectId: '',
       otherObjectId: '',
@@ -351,18 +333,18 @@ describe.skipIf(!DB_URL)('механизация: виза продления а
     ctx.modelId = model!.id;
 
     auth = {
-      rukstroy: await headersOf(
+      rukstroy: await authForUser(
         await newUser('rukstroy', 'rukstroy', { objectIds: [ctx.objectId] }),
       ),
-      otherRukstroy: await headersOf(
+      otherRukstroy: await authForUser(
         await newUser('other-rukstroy', 'rukstroy', { objectIds: [ctx.otherObjectId] }),
       ),
-      head: await headersOf(
+      head: await authForUser(
         await newUser('head', 'department_head', { departmentIds: [ctx.departmentId] }),
       ),
-      dispatcher: await headersOf(await newUser('dispatcher', 'dispatcher')),
-      dispatcher2: await headersOf(await newUser('dispatcher-2', 'dispatcher')),
-      admin: await headersOf(await newUser('admin', 'admin')),
+      dispatcher: await authForUser(await newUser('dispatcher', 'dispatcher')),
+      dispatcher2: await authForUser(await newUser('dispatcher-2', 'dispatcher')),
+      admin: await authForUser(await newUser('admin', 'admin')),
     };
   }, 120_000);
 

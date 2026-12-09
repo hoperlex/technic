@@ -27,7 +27,7 @@ import { applyMigrations, listMigrationFiles, readMigration } from '../src/db/mi
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
-import type * as TokensNs from '../src/auth/tokens';
+import { authForUser, type RequestAuth } from './cookie-session';
 import type * as ReceiptServiceNs from '../src/services/mech-lessor-receipt';
 import type * as DtoServiceNs from '../src/services/mech-request-dto';
 
@@ -101,7 +101,6 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   schema: typeof SchemaNs;
-  tokens: typeof TokensNs;
   receipts: typeof ReceiptServiceNs;
   dto: typeof DtoServiceNs;
   closeDb: () => Promise<void>;
@@ -126,12 +125,11 @@ interface People {
   dispatcher: string;
 }
 
-type Headers = { authorization: string };
 type Injected = Awaited<ReturnType<Ctx['app']['inject']>>;
 
-let admin: Headers;
+let admin: RequestAuth;
 let people: People;
-let auth: Record<keyof People, Headers>;
+let auth: Record<keyof People, RequestAuth>;
 
 let ctx: Ctx;
 let seq = 0;
@@ -195,21 +193,8 @@ async function newUser(
   return row!.id;
 }
 
-async function headersOf(userId: string): Promise<Headers> {
-  const [row] = await ctx.db
-    .select({ role: ctx.schema.users.role, authVersion: ctx.schema.users.authVersion })
-    .from(ctx.schema.users)
-    .where(eq(ctx.schema.users.id, userId));
-  const token = await ctx.tokens.signAccessToken({
-    sub: userId,
-    role: row!.role,
-    av: row!.authVersion,
-  });
-  return { authorization: `Bearer ${token}` };
-}
-
 function call(
-  headers: Headers,
+  headers: RequestAuth,
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   url: string,
   payload?: Record<string, unknown>,
@@ -217,7 +202,7 @@ function call(
   return ctx.app.inject({
     method,
     url: `/api/v1/mech-requests${url}`,
-    headers,
+    ...headers,
     ...(payload === undefined ? {} : { payload }),
   });
 }
@@ -379,7 +364,7 @@ async function decide(
     comment?: string;
     version?: number;
   },
-  headers: Headers = auth.rukstroy,
+  headers: RequestAuth = auth.rukstroy,
 ): Promise<Injected> {
   const opened = await card(id);
   return call(headers, 'PATCH', `/${id}/lessor-receipt`, {
@@ -392,7 +377,7 @@ async function decide(
 
 async function waive(
   id: string,
-  over: { comment?: string; version?: number; headers?: Headers } = {},
+  over: { comment?: string; version?: number; headers?: RequestAuth } = {},
 ): Promise<Injected> {
   return call(over.headers ?? auth.rukstroy, 'POST', `/${id}/lessor-receipt/waiver`, {
     comment: over.comment ?? 'Арендодатель счетов не выдаёт',
@@ -456,14 +441,12 @@ describe.skipIf(!DB_URL)('механизация: счёт арендодате�
     const { buildApp } = await import('../src/app');
     const { db, closeDb } = await import('../src/db/client');
     const schema = await import('../src/db/schema');
-    const tokens = await import('../src/auth/tokens');
     const receipts = await import('../src/services/mech-lessor-receipt');
     const dto = await import('../src/services/mech-request-dto');
     ctx = {
       app: await buildApp(),
       db,
       schema,
-      tokens,
       receipts,
       dto,
       closeDb,
@@ -526,7 +509,7 @@ describe.skipIf(!DB_URL)('механизация: счёт арендодате�
     ctx.modelId = model!.id;
 
     ctx.adminId = await newUser('admin', 'admin');
-    admin = await headersOf(ctx.adminId);
+    admin = await authForUser(ctx.adminId);
     people = {
       rukstroy: await newUser('rukstroy', 'rukstroy', { objectIds: [ctx.objectId] }),
       otherRukstroy: await newUser('other-rukstroy', 'rukstroy', {
@@ -536,10 +519,10 @@ describe.skipIf(!DB_URL)('механизация: счёт арендодате�
       dispatcher: await newUser('dispatcher', 'dispatcher'),
     };
     auth = {
-      rukstroy: await headersOf(people.rukstroy),
-      otherRukstroy: await headersOf(people.otherRukstroy),
-      head: await headersOf(people.head),
-      dispatcher: await headersOf(people.dispatcher),
+      rukstroy: await authForUser(people.rukstroy),
+      otherRukstroy: await authForUser(people.otherRukstroy),
+      head: await authForUser(people.head),
+      dispatcher: await authForUser(people.dispatcher),
     };
   }, 120_000);
 

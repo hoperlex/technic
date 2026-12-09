@@ -120,3 +120,55 @@ export async function loginWithCookies(
     sessionCookie.secure,
   );
 }
+
+/**
+ * A cookie session for an account that already exists, issued by the server's own
+ * `issuePortalSession` — the function login calls — and not written into the table by hand, so a
+ * test cannot drift from what a sign-in creates (the lock on the account, the version the row
+ * starts from, the deadlines). The CSRF value is the server's `csrfTokenFor` of the new row's id.
+ *
+ * For the db tests that used to sign an access token for a user they had inserted: those tests are
+ * about rights on a route, not about signing in, and a password login would cost an argon2 hash per
+ * account for nothing. Each call is a NEW session of the account; the account's `auth_version` is
+ * read under the lock at that moment, so a session issued after a scope change is not told that the
+ * rights changed.
+ *
+ * The server modules are imported here, not at the top of the file: a db test sets its environment
+ * first (the config validates it on import) and only then loads anything of the server.
+ */
+export async function sessionForUser(
+  userId: string,
+  ctx: { ip?: string; userAgent?: string } = {},
+): Promise<CookieSession & { sessionId: string }> {
+  const { issuePortalSession } = await import('../src/auth/sessions');
+  const { csrfTokenFor } = await import('../src/lib/cookies');
+  const { config } = await import('../src/config');
+  const issued = await issuePortalSession(userId, ctx);
+  return {
+    ...withCookieSession(
+      { sessionToken: issued.token, csrfToken: csrfTokenFor(issued.id) },
+      config.isProd,
+    ),
+    // The row's id, for a test that reads or revokes the session itself.
+    sessionId: issued.id,
+  };
+}
+
+/** What `app.inject` takes for a new session of the account: `{ cookies, headers }`, to be spread. */
+export async function authForUser(userId: string): Promise<RequestAuth> {
+  return (await sessionForUser(userId)).auth();
+}
+
+/**
+ * `auth()` folded into ONE header map: the session and CSRF cookies become a `cookie` header next to
+ * the CSRF header. For a shared helper that takes the credential as plain headers (`{ ...auth,
+ * ...extra }` in an `inject` call) and not as the `cookies` option, so that the many call sites of
+ * such a helper need not learn a second shape. The server reads a `cookie` header exactly as it
+ * reads the `cookies` option, which only builds that header.
+ */
+export function asHeaders(auth: RequestAuth): Record<string, string> {
+  const cookie = Object.entries(auth.cookies)
+    .map(([name, value]) => `${name}=${encodeURIComponent(value)}`)
+    .join('; ');
+  return { ...(cookie ? { cookie } : {}), ...auth.headers };
+}

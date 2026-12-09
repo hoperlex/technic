@@ -22,7 +22,7 @@ import { ACCESS_MANIFEST } from '../src/lib/access-manifest';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
-import type * as TokensNs from '../src/auth/tokens';
+import { authForUser, type RequestAuth } from './cookie-session';
 import type * as PrincipalNs from '../src/auth/principal';
 import type * as ListNs from '../src/services/mech-request-list';
 
@@ -107,7 +107,6 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   schema: typeof SchemaNs;
-  tokens: typeof TokensNs;
   principal: typeof PrincipalNs;
   list: typeof ListNs;
   closeDb: () => Promise<void>;
@@ -141,12 +140,11 @@ interface People {
   archivistOther: string;
 }
 
-type Headers = { authorization: string };
 type Injected = Awaited<ReturnType<Ctx['app']['inject']>>;
 
 let ctx: Ctx;
 let people: People;
-let auth: Record<keyof People, Headers>;
+let auth: Record<keyof People, RequestAuth>;
 /** Route marks as the app registered them: `METHOD /path` → marked a lessor door. */
 const lessorDoors = new Map<string, boolean>();
 let seq = 0;
@@ -211,21 +209,8 @@ function lessorAccount(tag: string, counterpartyId: string): Promise<string> {
   return newUser(tag, 'operator', { counterpartyId, lastName: 'Арендодательский' });
 }
 
-async function headersOf(userId: string): Promise<Headers> {
-  const [row] = await ctx.db
-    .select({ role: ctx.schema.users.role, authVersion: ctx.schema.users.authVersion })
-    .from(ctx.schema.users)
-    .where(eq(ctx.schema.users.id, userId));
-  const token = await ctx.tokens.signAccessToken({
-    sub: userId,
-    role: row!.role,
-    av: row!.authVersion,
-  });
-  return { authorization: `Bearer ${token}` };
-}
-
 function call(
-  headers: Headers | null,
+  headers: RequestAuth | null,
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   url: string,
   payload?: Record<string, unknown>,
@@ -233,7 +218,7 @@ function call(
   return ctx.app.inject({
     method,
     url: `/api/v1/mech-requests${url}`,
-    ...(headers ? { headers } : {}),
+    ...(headers ?? {}),
     ...(payload === undefined ? {} : { payload }),
   });
 }
@@ -367,11 +352,11 @@ async function changeDeal(id: string, deal: { lessorId: string; rate: number }):
   });
 }
 
-function lessorRental(headers: Headers, id: string): Promise<Injected> {
+function lessorRental(headers: RequestAuth, id: string): Promise<Injected> {
   return call(headers, 'GET', `/lessor-rentals/${id}`);
 }
 
-async function lessorList(headers: Headers, query = ''): Promise<MechLessorRentalDto[]> {
+async function lessorList(headers: RequestAuth, query = ''): Promise<MechLessorRentalDto[]> {
   const res = ok<{ items: MechLessorRentalDto[]; total: number }>(
     await call(headers, 'GET', `/lessor-rentals${query ? `?${query}` : ''}`),
   );
@@ -383,7 +368,7 @@ async function canDownload(who: keyof People, fileId: string): Promise<boolean> 
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/files/${fileId}/download`,
-    headers: auth[who],
+    ...auth[who],
   });
   // 404, not 403, for a file that is not his (ADR 0160): anything else is a broken setup.
   expect([200, 404], `${who}: ${res.body}`).toContain(res.statusCode);
@@ -412,7 +397,6 @@ describe.skipIf(!DB_URL)('механизация: область арендод�
     const { buildApp } = await import('../src/app');
     const { db, closeDb } = await import('../src/db/client');
     const schema = await import('../src/db/schema');
-    const tokens = await import('../src/auth/tokens');
     const principal = await import('../src/auth/principal');
     const list = await import('../src/services/mech-request-list');
     ctx = {
@@ -429,7 +413,6 @@ describe.skipIf(!DB_URL)('механизация: область арендод�
       }),
       db,
       schema,
-      tokens,
       principal,
       list,
       closeDb,
@@ -521,10 +504,10 @@ describe.skipIf(!DB_URL)('механизация: область арендод�
 
     const entries = await Promise.all(
       (Object.keys(people) as (keyof People)[]).map(
-        async (key) => [key, await headersOf(people[key])] as const,
+        async (key) => [key, await authForUser(people[key])] as const,
       ),
     );
-    auth = Object.fromEntries(entries) as Record<keyof People, Headers>;
+    auth = Object.fromEntries(entries) as Record<keyof People, RequestAuth>;
   }, 120_000);
 
   afterAll(async () => {
@@ -592,7 +575,7 @@ describe.skipIf(!DB_URL)('механизация: область арендод�
         const res = await ctx.app.inject({
           method: route.method as 'GET',
           url: route.path.replace(':id', own),
-          headers: auth.a1,
+          ...auth.a1,
         });
         const message = res.statusCode === 403 ? res.json().message : null;
         if (res.statusCode !== 403 || message !== MECH_LESSOR_DOOR_MESSAGE) {
@@ -632,7 +615,7 @@ describe.skipIf(!DB_URL)('механизация: область арендод�
         const res = await ctx.app.inject({
           method: route.method as 'GET',
           url: route.path.replace(':id', own),
-          headers: auth.v1,
+          ...auth.v1,
           ...(route.door && route.method === 'POST'
             ? { payload: { fileId: randomUUID(), version: 0 } }
             : {}),
@@ -721,7 +704,7 @@ describe.skipIf(!DB_URL)('механизация: область арендод�
       const ownNum = (await card(own)).num;
       const foreignNum = (await card(foreign)).num;
       const closedNum = (await card(closed)).num;
-      const found = async (headers: Headers, term: string) =>
+      const found = async (headers: RequestAuth, term: string) =>
         (await lessorList(headers, `search=${encodeURIComponent(term)}`)).map((item) => item.id);
 
       for (const term of [
@@ -1209,7 +1192,7 @@ describe.skipIf(!DB_URL)('механизация: область арендод�
       const res = await ctx.app.inject({
         method: 'POST',
         url: '/api/v1/users',
-        headers: auth.admin,
+        ...auth.admin,
         payload: {
           email: `${EMAIL_PREFIX}-created@example.invalid`,
           lastName: 'Арендодательский',

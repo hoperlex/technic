@@ -9,7 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
-import type * as TokensNs from '../src/auth/tokens';
+import { authForUser, type RequestAuth } from './cookie-session';
 
 /**
  * Механизация: область, пара «отдел ↔ площадка», фильтры и барьеры правки (ADR 0152; план
@@ -65,7 +65,6 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   schema: typeof SchemaNs;
-  tokens: typeof TokensNs;
   closeDb: () => Promise<void>;
   /** Площадки: место эксплуатации и ось области (Р17). */
   objects: {
@@ -250,26 +249,6 @@ async function newUser(
 
 // ── HTTP ──
 
-type Headers = { authorization: string };
-
-/**
- * Заголовок с access-токеном. Роль и версия доступа читаются из базы в момент выдачи; область
- * (`departmentObjectIds`) в токене не лежит вовсе — её принципал считает на каждом запросе, и
- * именно это позволяет снять площадку с отдела посреди файла.
- */
-async function headersOf(userId: string): Promise<Headers> {
-  const [row] = await ctx.db
-    .select({ role: ctx.schema.users.role, authVersion: ctx.schema.users.authVersion })
-    .from(ctx.schema.users)
-    .where(eq(ctx.schema.users.id, userId));
-  const token = await ctx.tokens.signAccessToken({
-    sub: userId,
-    role: row!.role,
-    av: row!.authVersion,
-  });
-  return { authorization: `Bearer ${token}` };
-}
-
 interface CreateInput {
   objectId: string;
   departmentId?: string;
@@ -279,11 +258,11 @@ interface CreateInput {
   plannedTo?: string;
 }
 
-function createRequest(headers: Headers, input: CreateInput) {
+function createRequest(headers: RequestAuth, input: CreateInput) {
   return ctx.app.inject({
     method: 'POST',
     url: '/api/v1/mech-requests',
-    headers,
+    ...headers,
     payload: {
       objectId: input.objectId,
       ...(input.departmentId ? { departmentId: input.departmentId } : {}),
@@ -299,7 +278,7 @@ function createRequest(headers: Headers, input: CreateInput) {
 
 /** Заявка, заведённая офисом: у менеджера области нет, и он заводит её на любую площадку. */
 async function seedRequest(input: CreateInput): Promise<{ id: string; version: number }> {
-  const res = await createRequest(await headersOf(ctx.users.manager), input);
+  const res = await createRequest(await authForUser(ctx.users.manager), input);
   expect(res.statusCode, res.body).toBe(201);
   const dto = res.json();
   return { id: dto.id, version: dto.version };
@@ -315,18 +294,18 @@ async function approve(id: string, version: number): Promise<number> {
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/mech-requests/${id}/approval`,
-    headers: await headersOf(ctx.users.admin),
+    ...(await authForUser(ctx.users.admin)),
     payload: { approved: true, version },
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json().version as number;
 }
 
-function patchRequest(headers: Headers, id: string, payload: Record<string, unknown>) {
+function patchRequest(headers: RequestAuth, id: string, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/mech-requests/${id}`,
-    headers,
+    ...headers,
     payload,
   });
 }
@@ -344,21 +323,21 @@ async function notGatedByLessorReceipt(id: string): Promise<void> {
   );
 }
 
-async function changeStatus(headers: Headers, id: string, payload: Record<string, unknown>) {
+async function changeStatus(headers: RequestAuth, id: string, payload: Record<string, unknown>) {
   if (payload.status === 'done') await notGatedByLessorReceipt(id);
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/mech-requests/${id}/status`,
-    headers,
+    ...headers,
     payload,
   });
 }
 
-function deleteRequest(headers: Headers, id: string, version: number) {
+function deleteRequest(headers: RequestAuth, id: string, version: number) {
   return ctx.app.inject({
     method: 'DELETE',
     url: `/api/v1/mech-requests/${id}?version=${version}`,
-    headers,
+    ...headers,
   });
 }
 
@@ -370,11 +349,11 @@ async function versionOf(id: string): Promise<number> {
   return row!.version;
 }
 
-async function listIds(headers: Headers, query: string): Promise<string[]> {
+async function listIds(headers: RequestAuth, query: string): Promise<string[]> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/mech-requests?pageSize=200&${query}`,
-    headers,
+    ...headers,
   });
   expect(res.statusCode, res.body).toBe(200);
   return (res.json().items as { id: string }[]).map((r) => r.id);
@@ -386,7 +365,7 @@ async function listIds(headers: Headers, query: string): Promise<string[]> {
  * (Б1), и подменить её ими значило бы проверять не тот барьер.
  */
 async function seedAwaitingIssue(objectId: string): Promise<string> {
-  const office = await headersOf(ctx.users.manager);
+  const office = await authForUser(ctx.users.manager);
   const created = await seedRequest({ objectId });
   const res = await changeStatus(office, created.id, {
     status: 'confirmed',
@@ -403,7 +382,7 @@ async function seedAwaitingIssue(objectId: string): Promise<string> {
  * техника уже на объекте.
  */
 async function seedRunningRental(objectId: string): Promise<string> {
-  const office = await headersOf(ctx.users.manager);
+  const office = await authForUser(ctx.users.manager);
   const created = await seedRequest({ objectId });
   const res = await changeStatus(office, created.id, {
     status: 'confirmed',
@@ -417,7 +396,7 @@ async function seedRunningRental(objectId: string): Promise<string> {
 
 /** Завершённая аренда: выдана и возвращена, факт предъявлен целиком (`done_check`). */
 async function seedCompletedRental(objectId: string): Promise<string> {
-  const office = await headersOf(ctx.users.manager);
+  const office = await authForUser(ctx.users.manager);
   const id = await seedRunningRental(objectId);
   const res = await changeStatus(office, id, {
     status: 'done',
@@ -435,13 +414,11 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
     const { buildApp } = await import('../src/app');
     const { db, closeDb } = await import('../src/db/client');
     const schema = await import('../src/db/schema');
-    const tokens = await import('../src/auth/tokens');
     const app = await buildApp();
     ctx = {
       app,
       db,
       schema,
-      tokens,
       closeDb,
       objects: {} as Ctx['objects'],
       departments: {} as Ctx['departments'],
@@ -521,7 +498,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
   it('объектная роль видит заявки своих площадок и не видит чужие', async () => {
     const mine = await seedRequest({ objectId: ctx.objects.site });
     const foreign = await seedRequest({ objectId: ctx.objects.other });
-    const site = await headersOf(ctx.users.site);
+    const site = await authForUser(ctx.users.site);
 
     const ids = await listIds(site, '');
     expect(ids).toContain(mine.id);
@@ -532,12 +509,12 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
     const card = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/mech-requests/${foreign.id}`,
-      headers: site,
+      ...site,
     });
     expect(card.statusCode, card.body).toBe(403);
 
     // Та же заявка у своей площадки открыта: отказ выше был про область, а не про роль вообще.
-    const neighbour = await headersOf(ctx.users.siteOther);
+    const neighbour = await authForUser(ctx.users.siteOther);
     expect(await listIds(neighbour, '')).toContain(foreign.id);
   });
 
@@ -546,7 +523,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
       objectId: ctx.objects.dropped,
       departmentId: ctx.departments.a,
     });
-    const dept = await headersOf(ctx.users.deptOnlyA);
+    const dept = await authForUser(ctx.users.deptOnlyA);
     expect(await listIds(dept, '')).toContain(onDropped.id);
 
     // Площадку сняли с отдела: область считается по ТЕКУЩЕМУ составу, а не по снимку на момент
@@ -557,12 +534,12 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
     const card = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/mech-requests/${onDropped.id}`,
-      headers: dept,
+      ...dept,
     });
     expect(card.statusCode, card.body).toBe(403);
 
     // А офису она по-прежнему видна и правима: пара не менялась, и перепроверять её незачем.
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     const edited = await patchRequest(office, onDropped.id, {
       comment: 'Разбор постфактум',
       version: await versionOf(onDropped.id),
@@ -574,7 +551,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
 
   it('пара «отдел A + площадка отдела B» не проходит ни у сотрудника обоих отделов, ни у офиса', async () => {
     // Сотрудник только отдела A: площадка отдела B вне его области — отказ ещё до вопроса о паре.
-    const onlyA = await createRequest(await headersOf(ctx.users.deptOnlyA), {
+    const onlyA = await createRequest(await authForUser(ctx.users.deptOnlyA), {
       objectId: ctx.objects.deptB,
       departmentId: ctx.departments.a,
     });
@@ -582,7 +559,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
 
     // Сотрудник ОБОИХ отделов: площадка в объединении его площадок, то есть область пройдена, —
     // и ровно здесь пара обязана ответить сама. Иначе заявку оплатил бы не тот отдел.
-    const both = await createRequest(await headersOf(ctx.users.deptBoth), {
+    const both = await createRequest(await authForUser(ctx.users.deptBoth), {
       objectId: ctx.objects.deptB,
       departmentId: ctx.departments.a,
     });
@@ -590,7 +567,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
     expect(both.json().message).toContain('не закреплена за этим отделом');
 
     // У офиса области нет вовсе — и правило про пару к ней не сводится: тот же отказ.
-    const office = await createRequest(await headersOf(ctx.users.manager), {
+    const office = await createRequest(await authForUser(ctx.users.manager), {
       objectId: ctx.objects.deptB,
       departmentId: ctx.departments.a,
     });
@@ -598,7 +575,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
     expect(office.json().message).toContain('не закреплена за этим отделом');
 
     // Своя пара проходит: отказ выше был про связь, а не про то, что отделу вообще нельзя.
-    const own = await createRequest(await headersOf(ctx.users.deptBoth), {
+    const own = await createRequest(await authForUser(ctx.users.deptBoth), {
       objectId: ctx.objects.deptA,
       departmentId: ctx.departments.a,
     });
@@ -606,7 +583,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
   });
 
   it('пара сверяется при смене любой её половины у «Новой», а при правке соседнего поля — нет', async () => {
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     const request = await seedRequest({
       objectId: ctx.objects.deptA,
       departmentId: ctx.departments.a,
@@ -633,7 +610,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
   });
 
   it('дублирование проверяет пару заново — это заведение новой заявки, а не копия строки', async () => {
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     const source = await seedRequest({
       objectId: ctx.objects.deptA,
       departmentId: ctx.departments.a,
@@ -641,7 +618,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
     const good = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/mech-requests/${source.id}/duplicate`,
-      headers: office,
+      ...office,
       payload: {},
     });
     expect(good.statusCode, good.body).toBe(201);
@@ -652,7 +629,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
     const afterUnlink = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/mech-requests/${source.id}/duplicate`,
-      headers: office,
+      ...office,
       payload: {},
     });
     expect(afterUnlink.statusCode, afterUnlink.body).toBe(403);
@@ -662,7 +639,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
   });
 
   it('активность обеих половин пары спрашивается на каждом пути её назначения', async () => {
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
 
     // Заведение, неактивная площадка-заявитель: ни область, ни связь `is_active` не фильтруют, и
     // прямым запросом заявка ушла бы на погашенную площадку — портал бы этого не заметил.
@@ -696,7 +673,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
     const copy = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/mech-requests/${source.id}/duplicate`,
-      headers: office,
+      ...office,
       payload: {},
     });
     expect(copy.statusCode, copy.body).toBe(400);
@@ -721,7 +698,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
       mechModelId: ctx.models.second,
     });
 
-    const site = await headersOf(ctx.users.site);
+    const site = await authForUser(ctx.users.site);
     const byModel = await listIds(site, `mechModelId=${ctx.models.second}`);
     expect(byModel).toContain(second.id);
     // Сужение настоящее: заявка на другую модель из отбора выпала.
@@ -731,14 +708,14 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
 
     // Та же заявка находится офисом, у которого области нет вовсе, — значит выпадение выше было
     // про область, а не про сам отбор.
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     expect(await listIds(office, `mechModelId=${ctx.models.second}`)).toContain(foreign.id);
   });
 
   // ── Архив (Р15) ──
 
   it('без права на архив «archive=only» отдаёт список без архива, а прямая ссылка на архивную — 404', async () => {
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     const live = await seedRequest({ objectId: ctx.objects.site });
     const archived = await seedAwaitingIssue(ctx.objects.site);
     const removed = await deleteRequest(office, archived, await versionOf(archived));
@@ -758,12 +735,12 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
     const card = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/mech-requests/${archived}`,
-      headers: office,
+      ...office,
     });
     expect(card.statusCode, card.body).toBe(404);
 
     // Архив на месте — выдача выше была про право, а не про пустой архив.
-    const admin = await headersOf(ctx.users.admin);
+    const admin = await authForUser(ctx.users.admin);
     expect(await listIds(admin, `archive=only&placeObjectId=${ctx.objects.site}`)).toContain(
       archived,
     );
@@ -772,7 +749,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
   // ── Барьеры правки и удаления (Р19), тесты на офис ──
 
   it('менеджер не двигает срок работающей заявки обычной правкой', async () => {
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     const id = await seedRunningRental(ctx.objects.site);
     const res = await patchRequest(office, id, {
       plannedTo: shiftDateKey(PLANNED_TO, 7),
@@ -785,7 +762,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
   });
 
   it('менеджер не меняет модель, площадку и заявителя после «Новой»', async () => {
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     const id = await seedRunningRental(ctx.objects.deptA);
 
     for (const payload of [
@@ -800,7 +777,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
   });
 
   it('менеджер не удаляет ни действующую аренду, ни коррекцию завершения', async () => {
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     const running = await seedRunningRental(ctx.objects.site);
     const first = await deleteRequest(office, running, await versionOf(running));
     expect(first.statusCode, first.body).toBe(422);
@@ -810,7 +787,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
     // «Выполнена» → «В работе». Арендой она уже не является, но вместе с ней исчезла бы
     // стоимость состоявшейся аренды.
     const corrected = await seedCompletedRental(ctx.objects.site);
-    const rollback = await changeStatus(await headersOf(ctx.users.admin), corrected, {
+    const rollback = await changeStatus(await authForUser(ctx.users.admin), corrected, {
       status: 'confirmed',
       version: await versionOf(corrected),
       comment: 'Пересчёт суммы',
@@ -821,7 +798,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
   });
 
   it('ответственный и телефон правятся, пока заявка не закрыта, и не правятся у закрытой', async () => {
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     const running = await seedRunningRental(ctx.objects.site);
     const open = await patchRequest(office, running, {
       responsibleName: 'Петров Пётр',
@@ -848,7 +825,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
   });
 
   it('договорённость правится, пока техника не выдана, и не правится после', async () => {
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     const created = await seedRequest({ objectId: ctx.objects.site });
     const inWork = await changeStatus(office, created.id, {
       status: 'confirmed',
@@ -860,7 +837,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
     const fixed = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/mech-requests/${created.id}/deal`,
-      headers: office,
+      ...office,
       payload: {
         lessorId: ctx.lessorId,
         rate: 1500,
@@ -874,7 +851,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
     const issued = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/mech-requests/${created.id}/issue`,
-      headers: office,
+      ...office,
       payload: { actualFrom: TODAY, version: await versionOf(created.id) },
     });
     expect(issued.statusCode, issued.body).toBe(200);
@@ -882,7 +859,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
     const late = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/mech-requests/${created.id}/deal`,
-      headers: office,
+      ...office,
       payload: {
         lessorId: ctx.lessorId,
         rate: 1700,
@@ -896,21 +873,21 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
 
   it('площадка не архивирует завершённую аренду — барьер роли остаётся в силе', async () => {
     const closed = await seedCompletedRental(ctx.objects.site);
-    const site = await headersOf(ctx.users.site);
+    const site = await authForUser(ctx.users.site);
     const res = await deleteRequest(site, closed, await versionOf(closed));
     // 403, а не 422: дело не в состоянии записи (офис её архивирует), а в том, что этой роли
     // такое движение не положено — иначе стоимость аренды ушла бы из журнала.
     expect(res.statusCode, res.body).toBe(403);
     expect(res.json().message).toContain('только в статусе «Новая»');
 
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     const byOffice = await deleteRequest(office, closed, await versionOf(closed));
     expect(byOffice.statusCode, byOffice.body).toBe(200);
     expect(byOffice.json().mode).toBe('soft');
   });
 
   it('удалённая заявка не принимает ни правку, ни повторного удаления', async () => {
-    const admin = await headersOf(ctx.users.admin);
+    const admin = await authForUser(ctx.users.admin);
     const id = await seedAwaitingIssue(ctx.objects.site);
     const archived = await deleteRequest(admin, id, await versionOf(id));
     expect(archived.statusCode, archived.body).toBe(200);
@@ -928,7 +905,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
   });
 
   it('«Новая» в архиве тоже неприкосновенна: удаление не заменяет статус', async () => {
-    const admin = await headersOf(ctx.users.admin);
+    const admin = await authForUser(ctx.users.admin);
     // Через портал «Новая» стирается физически, поэтому архивная «Новая» заводится прямой
     // пометкой: она приходит из старых данных и из прямого SQL, а Б3 обязан отвечать и на неё.
     const created = await seedRequest({ objectId: ctx.objects.site });
@@ -948,7 +925,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
   // ── Фильтры площадки и заявителя (Р20) ──
 
   it('на одной площадке фильтр места возвращает обе заявки, а фильтры заявителя — по одной', async () => {
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     const bySite = await seedRequest({ objectId: ctx.objects.deptA });
     const byDepartment = await seedRequest({
       objectId: ctx.objects.deptA,
@@ -970,7 +947,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
   });
 
   it('роль отдела не заводит заявку мимо своего отдела — ни чужим, ни пустым заявителем', async () => {
-    const dept = await headersOf(ctx.users.deptOnlyA);
+    const dept = await authForUser(ctx.users.deptOnlyA);
 
     // Чужой отдел на общей площадке: и область, и связь отвечают про ПЛОЩАДКУ, а не про то, на
     // кого лягут расходы.
@@ -998,7 +975,7 @@ describe.skipIf(!DB_URL)('механизация: область, пара, фи
   });
 
   it('активность отдела спрашивается и при смене половины пары у «Новой»', async () => {
-    const office = await headersOf(ctx.users.manager);
+    const office = await authForUser(ctx.users.manager);
     const request = await seedRequest({ objectId: ctx.objects.deptA });
     // Пара меняется целиком: площадка неактивного отдела за ним закреплена, то есть связь есть, —
     // и отказать обязана именно активность второй половины.

@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   moscowDateKeyOf,
@@ -15,7 +15,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
-import type * as TokensNs from '../src/auth/tokens';
+import { authForUser, type RequestAuth } from './cookie-session';
 
 /**
  * Виза площадки в модуле механизации (план `docs/mechanization-approval-and-grants-plan.md`,
@@ -66,7 +66,6 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   schema: typeof SchemaNs;
-  tokens: typeof TokensNs;
   closeDb: () => Promise<void>;
   /** Площадка, на которой работают все сцены файла, и вторая — чужая. */
   objectId: string;
@@ -159,24 +158,8 @@ async function newUser(
   return row!.id;
 }
 
-type Headers = { authorization: string };
-
-/** Заголовок с access-токеном: область принципал считает на каждом запросе, в токене её нет. */
-async function headersOf(userId: string): Promise<Headers> {
-  const [row] = await ctx.db
-    .select({ role: ctx.schema.users.role, authVersion: ctx.schema.users.authVersion })
-    .from(ctx.schema.users)
-    .where(eq(ctx.schema.users.id, userId));
-  const token = await ctx.tokens.signAccessToken({
-    sub: userId,
-    role: row!.role,
-    av: row!.authVersion,
-  });
-  return { authorization: `Bearer ${token}` };
-}
-
 function call(
-  headers: Headers,
+  headers: RequestAuth,
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   url: string,
   payload?: unknown,
@@ -184,7 +167,7 @@ function call(
   return ctx.app.inject({
     method,
     url: `/api/v1/mech-requests${url}`,
-    headers,
+    ...headers,
     ...(payload === undefined ? {} : { payload }),
   });
 }
@@ -195,7 +178,7 @@ function ok(res: Awaited<ReturnType<typeof call>>, code = 200): Record<string, u
 }
 
 async function createRequest(
-  headers: Headers,
+  headers: RequestAuth,
   input: { objectId?: string; departmentId?: string } = {},
 ): Promise<MechRequestDto> {
   const res = await call(headers, 'POST', '/', {
@@ -211,25 +194,25 @@ async function createRequest(
   return ok(res, 201) as unknown as MechRequestDto;
 }
 
-async function card(headers: Headers, id: string): Promise<MechRequestDto> {
+async function card(headers: RequestAuth, id: string): Promise<MechRequestDto> {
   return ok(await call(headers, 'GET', `/${id}`)) as unknown as MechRequestDto;
 }
 
-async function setApproval(headers: Headers, request: MechRequestDto, approved: boolean) {
+async function setApproval(headers: RequestAuth, request: MechRequestDto, approved: boolean) {
   return call(headers, 'PATCH', `/${request.id}/approval`, {
     approved,
     version: request.version,
   });
 }
 
-async function history(headers: Headers, id: string): Promise<RequestHistoryEntryDto[]> {
+async function history(headers: RequestAuth, id: string): Promise<RequestHistoryEntryDto[]> {
   const res = await call(headers, 'GET', `/${id}/history`);
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as RequestHistoryEntryDto[];
 }
 
 describe.skipIf(!DB_URL)('виза площадки в механизации', () => {
-  let auth: Record<keyof Ctx['users'], Headers>;
+  let auth: Record<keyof Ctx['users'], RequestAuth>;
 
   beforeAll(async () => {
     prepareEnv(DB_URL!);
@@ -237,13 +220,11 @@ describe.skipIf(!DB_URL)('виза площадки в механизации', 
     const { buildApp } = await import('../src/app');
     const { db, closeDb } = await import('../src/db/client');
     const schema = await import('../src/db/schema');
-    const tokens = await import('../src/auth/tokens');
 
     ctx = {
       app: await buildApp(),
       db,
       schema,
-      tokens,
       closeDb,
       objectId: '',
       otherObjectId: '',
@@ -320,12 +301,12 @@ describe.skipIf(!DB_URL)('виза площадки в механизации', 
     };
 
     auth = {
-      rukstroy: await headersOf(ctx.users.rukstroy),
-      otherRukstroy: await headersOf(ctx.users.otherRukstroy),
-      shtab: await headersOf(ctx.users.shtab),
-      head: await headersOf(ctx.users.head),
-      manager: await headersOf(ctx.users.manager),
-      admin: await headersOf(ctx.users.admin),
+      rukstroy: await authForUser(ctx.users.rukstroy),
+      otherRukstroy: await authForUser(ctx.users.otherRukstroy),
+      shtab: await authForUser(ctx.users.shtab),
+      head: await authForUser(ctx.users.head),
+      manager: await authForUser(ctx.users.manager),
+      admin: await authForUser(ctx.users.admin),
     };
   }, 120_000);
 

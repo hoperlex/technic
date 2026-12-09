@@ -9,6 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
+import { authForUser, type RequestAuth } from './cookie-session';
 
 /**
  * История заявки на аренду механизации и общий журнал (ADR 0152; план
@@ -85,7 +86,7 @@ interface Ctx {
   objectId: string;
   departmentId: string;
   adminId: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
   lessorId: string;
   lessorName: string;
   /** Модель из справочника: с Э2 предмет аренды выбирается строго из него (ADR 0156). */
@@ -150,7 +151,7 @@ async function createRequest(
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/mech-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       objectId: ctx.objectId,
       ...(options.fromDepartment ? { departmentId: ctx.departmentId } : {}),
@@ -185,7 +186,7 @@ async function changeStatus(id: string, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/mech-requests/${id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload,
   });
 }
@@ -202,7 +203,7 @@ async function history(id: string): Promise<RequestHistoryEntryDto[]> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/mech-requests/${id}/history`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as RequestHistoryEntryDto[];
@@ -245,7 +246,7 @@ async function approve(id: string, version: number): Promise<number> {
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/mech-requests/${id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -269,7 +270,6 @@ describe.skipIf(!DB_URL)('механизация: история карточк�
     const { buildApp } = await import('../src/app');
     const { db, closeDb } = await import('../src/db/client');
     const schema = await import('../src/db/schema');
-    const tokens = await import('../src/auth/tokens');
     const app = await buildApp();
     // Упавший прогон обязан убираться следующим, а не копить заявки в общей базе.
     await cleanup(db);
@@ -326,7 +326,6 @@ describe.skipIf(!DB_URL)('механизация: история карточк�
       .values({ code: `mech-hist-${RUN}`, name: modelName })
       .returning({ id: schema.mechModels.id });
 
-    const token = await tokens.signAccessToken({ sub: admin!.id, role: 'admin', av: 0 });
     ctx = {
       app,
       db,
@@ -335,7 +334,7 @@ describe.skipIf(!DB_URL)('механизация: история карточк�
       objectId: object!.id,
       departmentId: department!.id,
       adminId: admin!.id,
-      auth: { authorization: `Bearer ${token}` },
+      auth: await authForUser(admin!.id),
       lessorId: lessor!.id,
       lessorName,
       modelId: model!.id,
@@ -356,7 +355,7 @@ describe.skipIf(!DB_URL)('механизация: история карточк�
     const edited = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/mech-requests/${request.id}`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { comment: 'Уточнили подъезд', version: request.version },
     });
     expect(edited.statusCode, edited.body).toBe(200);
@@ -365,14 +364,14 @@ describe.skipIf(!DB_URL)('механизация: история карточк�
     const issued = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/mech-requests/${request.id}/issue`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { actualFrom: YESTERDAY, version: await versionOf(request.id) },
     });
     expect(issued.statusCode, issued.body).toBe(200);
     const revoked = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/mech-requests/${request.id}/issue-revoke`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { reason: 'Отметили не ту заявку', version: await versionOf(request.id) },
     });
     expect(revoked.statusCode, revoked.body).toBe(200);
@@ -380,7 +379,7 @@ describe.skipIf(!DB_URL)('механизация: история карточк�
     const reissued = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/mech-requests/${request.id}/issue`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { actualFrom: TODAY, version: await versionOf(request.id) },
     });
     expect(reissued.statusCode, reissued.body).toBe(200);
@@ -394,13 +393,13 @@ describe.skipIf(!DB_URL)('механизация: история карточк�
     const archived = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/mech-requests/${request.id}?version=${await versionOf(request.id)}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(archived.statusCode, archived.body).toBe(200);
     const restored = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/mech-requests/${request.id}/restore`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { version: await versionOf(request.id) },
     });
     expect(restored.statusCode, restored.body).toBe(200);
@@ -525,7 +524,7 @@ describe.skipIf(!DB_URL)('механизация: история карточк�
     const copy = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/mech-requests/${request.id}/duplicate`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {},
     });
     expect(copy.statusCode, copy.body).toBe(201);
@@ -580,7 +579,7 @@ describe.skipIf(!DB_URL)('механизация: история карточк�
     const hardDeleted = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/mech-requests/${fresh.id}?version=${fresh.version}`,
-      headers: office,
+      ...office,
     });
     expect(hardDeleted.statusCode, hardDeleted.body).toBe(200);
     expect(hardDeleted.json().mode).toBe('hard');
@@ -591,7 +590,7 @@ describe.skipIf(!DB_URL)('механизация: история карточк�
     const goneHistory = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/mech-requests/${fresh.id}/history`,
-      headers: office,
+      ...office,
     });
     expect(goneHistory.statusCode).toBe(404);
 
@@ -607,13 +606,13 @@ describe.skipIf(!DB_URL)('механизация: история карточк�
     const archived = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/mech-requests/${request.id}?version=${await versionOf(request.id)}`,
-      headers: office,
+      ...office,
     });
     expect(archived.statusCode, archived.body).toBe(200);
     const purged = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/mech-requests/${request.id}/purge?version=${await versionOf(request.id)}`,
-      headers: office,
+      ...office,
     });
     expect(purged.statusCode, purged.body).toBe(200);
 

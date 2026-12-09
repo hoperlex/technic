@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   type MechRequestDto,
@@ -14,7 +14,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
-import type * as TokensNs from '../src/auth/tokens';
+import { authForUser, type RequestAuth } from './cookie-session';
 
 /**
  * Продление срока аренды малой механизации (ADR 0152; план `docs/mechanization-module-plan.md`,
@@ -74,7 +74,6 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   schema: typeof SchemaNs;
-  tokens: typeof TokensNs;
   closeDb: () => Promise<void>;
   objectId: string;
   lessorId: string;
@@ -87,7 +86,7 @@ interface Ctx {
     /** Тот, кто звонит арендодателю и соглашается платить дальше, — у него `.extend`. */
     dispatcher: string;
   };
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 let ctx: Ctx;
@@ -123,19 +122,18 @@ async function migrate(databaseUrl: string): Promise<void> {
 
 // ── Ручки модуля ──
 
-type Headers = { authorization: string };
 type Injected = Awaited<ReturnType<Ctx['app']['inject']>>;
 
 function call(
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   url: string,
   payload?: unknown,
-  headers: Headers = ctx.auth,
+  headers: RequestAuth = ctx.auth,
 ) {
   return ctx.app.inject({
     method,
     url: `/api/v1/mech-requests${url}`,
-    headers,
+    ...headers,
     ...(payload === undefined ? {} : { payload }),
   });
 }
@@ -151,23 +149,6 @@ async function card(id: string): Promise<MechRequestDto> {
 
 async function version(id: string): Promise<number> {
   return (await card(id)).version;
-}
-
-/**
- * Заголовок с access-токеном. Входа по паролю в файле нет: предмет проверки — право на маршруте,
- * а не вход, и argon2 на трёх учётках стоил бы секунд на пустом месте.
- */
-async function headersOf(userId: string): Promise<Headers> {
-  const [row] = await ctx.db
-    .select({ role: ctx.schema.users.role, authVersion: ctx.schema.users.authVersion })
-    .from(ctx.schema.users)
-    .where(eq(ctx.schema.users.id, userId));
-  const token = await ctx.tokens.signAccessToken({
-    sub: userId,
-    role: row!.role,
-    av: row!.authVersion,
-  });
-  return { authorization: `Bearer ${token}` };
 }
 
 /** Новая заявка на своей площадке; срок по умолчанию — с прошлой недели по «сегодня + 10». */
@@ -243,7 +224,7 @@ async function runningRental(over: { plannedTo?: string } = {}): Promise<MechReq
 async function extend(
   id: string,
   plannedTo: string,
-  over: { reason?: string; version?: number; headers?: Headers } = {},
+  over: { reason?: string; version?: number; headers?: RequestAuth } = {},
 ): Promise<Injected> {
   return call(
     'PATCH',
@@ -383,7 +364,6 @@ describe.skipIf(!DB_URL)('механизация: продление срока 
     const { buildApp } = await import('../src/app');
     const { db, closeDb } = await import('../src/db/client');
     const schema = await import('../src/db/schema');
-    const tokens = await import('../src/auth/tokens');
 
     const newUser = async (role: 'admin' | 'manager' | 'dispatcher'): Promise<string> => {
       const [row] = await db
@@ -433,7 +413,6 @@ describe.skipIf(!DB_URL)('механизация: продление срока 
       app,
       db,
       schema,
-      tokens,
       closeDb,
       objectId: object!.id,
       lessorId: lessor!.id,
@@ -444,9 +423,9 @@ describe.skipIf(!DB_URL)('механизация: продление срока 
         dispatcher: await newUser('dispatcher'),
       },
       // Заполняется ниже: заголовок администратора нужен уже готовому `ctx`.
-      auth: { authorization: '' },
+      auth: { cookies: {}, headers: {} },
     };
-    ctx.auth = await headersOf(ctx.users.admin);
+    ctx.auth = await authForUser(ctx.users.admin);
   }, 120_000);
 
   afterAll(async () => {
@@ -687,8 +666,8 @@ describe.skipIf(!DB_URL)('механизация: продление срока 
 
   it('менеджер аренду ведёт, но не продлевает; диспетчер продлевает', async () => {
     const rental = await runningRental();
-    const manager = await headersOf(ctx.users.manager);
-    const dispatcher = await headersOf(ctx.users.dispatcher);
+    const manager = await authForUser(ctx.users.manager);
+    const dispatcher = await authForUser(ctx.users.dispatcher);
     const later = shiftDateKey(rental.plannedTo, 6);
 
     // Менеджер — полноправный ведущий аренды: карточку читает, статусы двигает. Ровно поэтому
@@ -723,14 +702,14 @@ describe.skipIf(!DB_URL)('механизация: продление срока 
         ctx.app.inject({
           method: 'PATCH',
           url: `/api/v1/mech-requests/${rental.id}/status`,
-          headers: ctx.auth,
+          ...ctx.auth,
           payload: { status: 'done', completion: COMPLETION, version: at },
         }),
       () =>
         ctx.app.inject({
           method: 'PATCH',
           url: `/api/v1/mech-requests/${rental.id}/extend`,
-          headers: ctx.auth,
+          ...ctx.auth,
           payload: { plannedTo: later, reason: 'Договорились ещё на неделю', version: at },
         }),
     );
