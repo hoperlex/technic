@@ -133,7 +133,7 @@ set, all three running images match both that revision's tags and `:latest`, and
 passes its readiness check. A missing tag, mismatched image, or failed health keeps the R28 refusal;
 inspect the copied state and running release before retrying. Never create either mark by hand.
 
-### Portal cookie session (ADR 0261, stages 1s + 1a): rollback and smoke
+### Portal cookie session (ADR 0261, stages 1s + 1a + 1b): rollback and smoke
 
 Stages 1s (the table `portal_sessions`, migration 0441) and 1a (the code) go in ONE deploy, so that
 deploy brings a migration. Neither a code-only `--previous` (the image before 1s refuses to start on
@@ -234,6 +234,84 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://auto.su10.ru/api/v1/aut
 in «Reload throws the user to the login form (`PUBLIC_ORIGIN`)». Write the `Origin` as a literal,
 the address people open, and never read it from `PUBLIC_ORIGIN`, or the check compares the value
 with itself.
+
+#### Stage 1b: the deploy order, the smoke and the rollback
+
+Stage 1b retires the old path (ADR 0261, decision 10): the server refuses `Authorization: Bearer`,
+`POST /auth/refresh` always answers 401, login and change-password create only the portal session,
+the exchange consumes a refresh token instead of rotating it, logout of a live session needs the
+CSRF header, and `REQUIRED_CLIENT_FLOOR` is 9. It brings **no migration**:
+`refresh_sessions.replaced_by` is a bare uuid, and the table of sessions has existed since 1s. That
+is what keeps its rollback code-only.
+
+**The order is fixed, and each step is verified before the next.**
+
+1. **Precondition: the diff of migrations is empty.** Check it twice, before the push and right
+   before `deploy-auto`, with `<deployed>` the `buildId` of `https://auto.su10.ru/version.json` and
+   `<candidate>` the tip of origin/main:
+
+   ```bash
+   git diff --name-only <deployed>..<candidate> -- apps/api/drizzle
+   ```
+
+   It must print nothing. If other streams pushed a migration meanwhile, the deploy would no longer
+   be undoable by a code-only `--previous` (the old image refuses to start on a newer schema, see
+   «Limit of code-only `--previous`»): do not deploy 1b past it without the owner's decision.
+
+2. **The floor, on the running 1a release.** 1a already serves the contract-9 bundle, so the floor
+   may be raised to 9 now. The tabs that still run the Bearer client get 426 on their next domain
+   request and reload into the cookie client:
+
+   ```bash
+   deploy-auto --client-floor              # shows the floor (8) and the served contract (9)
+   deploy-auto --client-floor=9
+   ```
+
+   The command prints its own three-line check (an old contract on a domain route answers 426, the
+   served one does not, refresh without the header is not 426). Without this step the preflight of
+   the 1b deploy refuses: its `REQUIRED_CLIENT_FLOOR` is 9 and the API would not start on 8.
+
+3. **The 1b deploy:** `deploy-auto`. The preflight passes (required 9, `MIN_CLIENT_CONTRACT=9`), and
+   there are no migrations.
+
+**Smoke after the deploy** (all four, without secrets, `Origin` written as a literal, never read
+from `PUBLIC_ORIGIN`):
+
+```bash
+# 401: the Origin is accepted and the route is retired. 403 with "origin_mismatch" is the drifted
+# PUBLIC_ORIGIN of «Reload throws the user to the login form».
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://auto.su10.ru/api/v1/auth/refresh \
+  -H 'Origin: https://auto.su10.ru'
+# 403: a foreign Origin is refused before anything is read.
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://auto.su10.ru/api/v1/auth/refresh \
+  -H 'Origin: https://evil.example'
+# 401: an access token is no credential any more (any value; a real one is refused the same way).
+# The contract header is needed: without it the request counts as contract 1 and gets 426.
+curl -s -o /dev/null -w '%{http_code}\n' https://auto.su10.ru/api/v1/auth/me \
+  -H 'X-Client-Contract: 9' -H 'Authorization: Bearer x'
+```
+
+The fourth check is by hand in a browser: sign in and look at the cookies. Login must set exactly
+`__Host-technic_session` and `__Host-technic_csrf`, no `refresh_token`, and the answer body is the
+user alone, without `accessToken`. `deploy-auto` prints the first probe itself right after the
+external health check.
+
+**Rollback 1b → 1a is code-only: `deploy-auto --previous`.** It needs nothing else and signs nobody
+out, because 1a reads the same sessions: a person who signed in after 1b holds a session cookie,
+which 1a accepts, and the cookie client never asks 1a for a refresh token. It restores the Bearer
+guard and the refresh rotation for tabs that could still use them, and none can: the floor stays at
+9. It works only while the diff of `apps/api/drizzle` between the deployed commit and the previous
+one is empty — that was the precondition above. Raising the floor to 9 is not undone by it and does
+not need to be: the 1a client is the contract-9 client. Going further back, to the release before
+1a, is not code-only (see the rollback above).
+
+**Past 1a after 1b: avoid.** Everyone who signed in since 1b has no refresh token, and the release
+before 1a reads only Bearer: they all sign in again.
+
+**What a refresh token left from before 1b can still do.** Only the exchange reads it: a browser that
+did not visit during 1a trades its cookie for a session once, and the token is spent. Unused ones
+expire within 14 days of the last rotation; stage 1c, no earlier than 14 days after this deploy,
+removes the exchange.
 
 ### A migration fails with `canceling statement due to lock timeout`
 
@@ -856,7 +934,10 @@ lock; do not run it concurrently with a deploy.
 Ручки, выведенные из-под гейта **насовсем**: `POST /auth/refresh` и `POST /auth/logout` (старый
 портал читает их неуспешный ответ не как отказ), а также `/health/*`, `/metrics` и `/internal/*` —
 ими ходят healthcheck контейнера и worker, а не браузер. Плата за освобождение — обязательство
-держать ответы этих двух ручек обратно совместимыми.
+держать ответы этих двух ручек обратно совместимыми. С этапа 1b (ADR 0261) `/auth/refresh` всегда
+отвечает 401 (после проверки `Origin`), а выход с живой сессией требует заголовок CSRF; пол клиента
+9 нужен именно затем, чтобы вкладка, которая этого не знает, получила 426 на первой же доменной
+ручке и перезагрузилась, а не выход, оставивший сессию живой.
 
 ### Client floor preflight and the raise to 7 (ADR 0226)
 
@@ -918,6 +999,15 @@ Between steps 1 and 2 nothing changes for open tabs. After step 2 a tab opened b
 mandatory reload banner on its next request. Rolling step 2 back is `deploy-auto --client-floor=6`,
 and the command permits it only while the serving release requires no more than 6. Once R2 serves,
 its requirement is 7, so lowering to 6 is refused before `prod.env` changes.
+
+**The raise to 9 (ADR 0261, stage 1b).** The same two-release pattern, in the same order: the
+contract-9 bundle is served by the 1a release, `deploy-auto --client-floor=9` raises the floor while
+1a is running, and only then is the 1b release deployed, whose `REQUIRED_CLIENT_FLOOR` is 9. Between
+the two a tab older than contract 9 gets 426 on its next domain request and reloads into the cookie
+client. The full order, the smoke and the rollback of 1b are in
+[Portal cookie session](#portal-cookie-session-adr-0261-stages-1s--1a--1b-rollback-and-smoke).
+Lowering the floor back is `deploy-auto --client-floor=8`, permitted only while the serving release
+requires no more than 8, which is 1a — that is what the code-only `--previous` of 1b leaves.
 
 ### Mechanization lessor invoice and lessor accounts (ADR 0248, release 0.1.142.0248)
 

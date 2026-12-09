@@ -2,7 +2,8 @@
 
 - Статус: Принято (07.12.2026) — owner decision D4 of the survey of 07.12.2026
   ([plan](../sso-integration-plan.md)); stages 1s (the table) and 1a (the server and the portal)
-  are built; nothing is deployed
+  are built and deployed (08.12.2026); stage 1b (the old path retired, decision 10) is built, not
+  deployed
 - Домены: доступ, каркас-портала, схема-и-выкат
 - Изменяет: [ADR 0229](0229-server-sent-events-for-portal-updates.md) — **decision 3** (the stream is
   authenticated by the session cookie like every request, not by `Authorization: Bearer`);
@@ -73,7 +74,8 @@ first.
    - **The refresh family.** `refresh_family_id` is the refresh family the session was born with
      (login and the exchange, in 1a), so that reuse detection and the revocation of a family reach
      the cookie session (decision 6). It is NULL for a session born without one: from stage 1b on
-     (the exchange no longer carries the family over, decision 10), and su10 sessions. It has no foreign key, because `family_id` is not a key of `refresh_sessions`
+     (login, change-password and the exchange issue no refresh token and carry no family, decision
+     10), and su10 sessions. It has no foreign key, because `family_id` is not a key of `refresh_sessions`
      (a family is many rows) and stage 1d drops that table on its own; it has an index of its own
      because a family revocation scans by it.
    - **Lifetime.** A password session keeps today's: idle deadline = `REFRESH_TOKEN_TTL_SECONDS`
@@ -98,9 +100,11 @@ first.
 
    - **Who creates and who revokes.** Login and the exchange create a session. Change-password
      revokes all of the user's sessions in both tables, then creates a new portal session (`users`
-     `FOR SHARE` first) and sets both cookies; in 1a it still returns the access token and the
-     refresh cookie for old tabs, and the new session is bound to the NEW refresh family issued in
-     the same transaction, like a login's (so a logout of an old tab reaches it). Password-reset
+     `FOR SHARE` first) and sets both cookies; in 1a it still returned the access token and the
+     refresh cookie for old tabs, and the new session was bound to the NEW refresh family issued in
+     the same transaction, like a login's (so a logout of an old tab reached it). **From 1b** it
+     creates the session alone: no access token in the answer, no refresh row, no refresh cookie,
+     and no family. Password-reset
      confirm only revokes. A login also revokes the session its own request's cookie still names (the
      browser's previous session): the new cookies overwrite it, and its row would otherwise live on as
      an orphan. A previous session of the SAME account is revoked in the sign-in's transaction, after
@@ -194,7 +198,9 @@ first.
 5. **`authenticate`, in this order.**
    1. A request with `Authorization: Bearer` is authenticated by the token alone, as today (the
       epoch of ADR 0157, the principal, the `av` match); a session cookie sent with it is
-      ignored, and CSRF does not apply — a Bearer header is not ambient.
+      ignored, and CSRF does not apply — a Bearer header is not ambient. **Until 1b: from 1b on
+      such a request is refused with 401 and never falls back to the cookie** (decision 10); the
+      code of this branch goes with the token in 1c.
    2. Otherwise the session cookie, in this order:
       - the checks that need no row — `Sec-Fetch-Site` for every method and `Origin` for unsafe
         methods (decisions 3 and 4) — before any lookup;
@@ -294,6 +300,13 @@ first.
    revoke the portal sessions of that family in the same transaction, in the lock order of
    decision 1. Without it a stolen refresh token, caught as reused, would end the refresh path and
    leave alive a cookie session that was exchanged from the same family.
+
+   **As built in 1b, the five rules end** (decision 10): 1. a Bearer request is a 401 whatever the
+   cookie says; 2. the exchange no longer rotates, it consumes the token; 3. `/auth/refresh` mints
+   nothing and rotates nothing — it answers 401 for every request, after the `Origin` check; 4.
+   `/auth/login` answers with the user only and sets the two session cookies; 5. `/auth/logout`
+   needs the CSRF header when a live session comes with it. The 30 s rule survives for the exchange
+   alone, measured from the consumed token's `revoked_at`.
 
    **These rules are a hole once su10 exists.** The Bearer guard checks only the epoch and `av`
    and never reads the session row, so a client that re-mints a token from a session cookie every
@@ -407,6 +420,50 @@ first.
       for a token consumed a moment ago. **The price:** with no family on the session, a later reuse
       of the consumed token revokes no portal session. It is accepted because only tokens issued
       before 1b can still be consumed, they expire within 14 days, and 1c removes the exchange.
+
+      **As built in 1b** (the closed text above stands; this is what the code does with it):
+      - **Bearer.** `authenticate` answers 401 `unauthorized` to any `Authorization: Bearer` header
+        and does not look at the cookie. Another scheme in that header is ignored. `tokens.ts`, the
+        signing keys and the epoch configuration stay until 1c, unread by any route.
+      - **Login and change-password** create the portal session only (`method = password`,
+        `refresh_family_id` NULL) and set the session and CSRF cookies. The answer is `{ user }`:
+        `accessToken` and `expiresIn` are out of `LoginResult` in `packages/contracts`. Neither route
+        sets or clears the refresh cookie. Change-password still revokes every session of the
+        account in both tables first, so a refresh token left from before 1b dies with the password.
+      - **`/auth/refresh`** keeps the route and its exact `Origin` check first (a foreign `Origin`
+        stays 403 `origin_mismatch`, which the deploy smoke and `deploy-auto` rely on), then
+        answers 401 to everything and clears the refresh cookie. It reads no credential and asks the
+        database nothing, so a database outage cannot turn it into a 503.
+      - **The exchange** consumes in the lock order of decision 1: the token's row is read under
+        `users FOR SHARE` and `refresh_sessions FOR UPDATE`, the portal session is inserted, and
+        the row is marked revoked with `revoked_at = now()` of the database and `replaced_by` the new
+        session, in one transaction. A 204 sets the two session cookies and clears the refresh cookie.
+        **The case decision 6 calls «same user, live session → 204 no-op» consumes too**: the token
+        is revoked with `replaced_by` the live session, nothing else is written, and the refresh
+        cookie is cleared. A refresh token left alive after 1b is only theft surface, and a parallel
+        tab having exchanged first is exactly when its browser still holds one. A token that is
+        already revoked or expired is left as it is there: the live session of the same account is
+        the proof of who holds the browser, so no reuse verdict is passed on it.
+      - **The 30 s rule** is `revoked_at > now() - 30 s` of the database, for a row that has a
+        `replaced_by` (a token consumed by 1b, or rotated by a 1a client, which the same measure
+        reads correctly because its revocation is its replacement). A match answers 401
+        `refresh_in_flight`, revokes nothing and leaves the cookie as it is: the winner's answer
+        clears it. Anything else revoked is reuse: the family's refresh rows are revoked, and so
+        are the portal sessions born WITH that family (stage 1a sessions), then 401 and the cookie is
+        cleared. The session the exchange itself created has no family and is not reached: the
+        price above.
+      - **Logout.** The exact `Origin` check runs first. With a live session cookie the request is a
+        cookie request like any other unsafe one: `Sec-Fetch-Site`, then the CSRF header (missing or
+        wrong is 403 `csrf_failed`, nothing is revoked and no cookie is cleared). Then that session
+        is revoked and, when it was born with a refresh family (1a), the family's refresh rows and
+        every portal session of the family. With no live session — no cookie, a dead or unknown one —
+        it revokes nothing and succeeds, because a person who asked to leave must be able to clear
+        the cookies of a browser whose session ended. It clears all three cookies either way. The
+        refresh cookie of the request is not read.
+      - **The client floor** is `REQUIRED_CLIENT_FLOOR = 9`. The deploy order, the smoke and the
+        rollback are in the runbook («Portal cookie session»): the migrations diff is empty, then
+        `deploy-auto --client-floor=9` on the running 1a, then the 1b deploy.
+
     - **1c**, no earlier than 14 days after the 1b deploy (rotation slid the expiry until then),
       removes the exchange, the Bearer guard, the access token and their configuration.
     - **1d**, a later release, drops the refresh table. Its migration runs while 1c serves, and 1c
@@ -527,21 +584,21 @@ first.
     | rights-changed header, response | `X-Auth-Changed: 1`                                                |
     | background mark, request        | `X-Background: 1` (the server does not read it before stage 3)     |
 
-    | Code                 | Status                                          | Where it comes from                                                                           |
-    | -------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------- |
-    | `origin_mismatch`    | 403                                             | the exact `Origin` check, production only; also `/auth/refresh`, `/auth/logout`, the exchange |
-    | `csrf_failed`        | 403                                             | missing or wrong `X-CSRF-Token` of a cookie-authenticated unsafe request                      |
-    | `cross_site_refused` | 403                                             | `Sec-Fetch-Site` neither `same-origin` nor `none`; any method                                 |
-    | `account_mismatch`   | 403                                             | `X-Expected-User` names another account than the session's; another account signed in here    |
-    | `refresh_in_flight`  | 401 from the exchange, 503 from `/auth/refresh` | a token replaced less than 30 s ago                                                           |
-    | `no_session`         | 401                                             | the exchange has no usable refresh cookie (absent, unknown, expired)                          |
+    | Code                 | Status                                                    | Where it comes from                                                                           |
+    | -------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+    | `origin_mismatch`    | 403                                                       | the exact `Origin` check, production only; also `/auth/refresh`, `/auth/logout`, the exchange |
+    | `csrf_failed`        | 403                                                       | missing or wrong `X-CSRF-Token` of a cookie-authenticated unsafe request                      |
+    | `cross_site_refused` | 403                                                       | `Sec-Fetch-Site` neither `same-origin` nor `none`; any method                                 |
+    | `account_mismatch`   | 403                                                       | `X-Expected-User` names another account than the session's; another account signed in here    |
+    | `refresh_in_flight`  | 401 from the exchange (503 from `/auth/refresh` until 1b) | a token consumed (until 1b: replaced) less than 30 s ago                                      |
+    | `no_session`         | 401                                                       | the exchange has no usable refresh cookie (absent, unknown, expired)                          |
 
     A session that is unknown, revoked, idle, past its absolute deadline or not `password` is a
     plain 401 `unauthorized`; a refresh token that is reused is a plain 401 too. **No 401 of the
     guard clears a cookie**: it may come from a race, with another tab having replaced the cookie
     (decision 9), and clearing would delete the new one.
 
-    **The exchange, as built.** `POST /api/v1/auth/session` answers 204 with no body.
+    **The exchange, as built (stage 1a).** `POST /api/v1/auth/session` answers 204 with no body.
     - It runs the `Origin` and `Sec-Fetch-Site` checks first, then looks the refresh token up
       without a lock to learn whose it is. An absent cookie answers 401 `no_session`; an unknown
       one answers the same and is cleared.
@@ -558,14 +615,24 @@ first.
       an unknown or expired token clear it.
     - It is not exempt from the maintenance gate, and the client-contract gate applies to it.
 
-    **`/auth/refresh`, as built.** With a refresh cookie it rotates, as before. A token replaced
-    less than 30 s ago answers 503 `refresh_in_flight` and KEEPS the cookie, unless the request
-    carries a live `password` session cookie born with the same refresh family, in which case the
-    access token is minted from it. An unknown or expired token, or no refresh cookie at all, mints
-    from any live `password` session cookie. A reused token never mints. The mint answers like a
-    rotation (access token, `expiresIn`, user), issues no refresh cookie, runs the `Sec-Fetch-Site`
-    refusal and the slide of decision 1, and needs no CSRF header, because the old client sends
-    none.
+    **The exchange, as it is from 1b.** Same guards and same order of checks; what changes is what
+    it does with the token (decision 10, «As built in 1b»). The no-op consumes the token and clears
+    the refresh cookie (204 with that one cookie change and no session cookies); the real exchange
+    inserts a session with no family, consumes the token in the same transaction and answers 204
+    with the two session cookies and a cleared refresh cookie. There is no successor token, so the
+    204 never sets a refresh cookie. The outcomes: 401 `refresh_in_flight` for a token consumed less
+    than 30 s ago (cookie untouched), 401 `unauthorized` for reuse and 401 `no_session` for an
+    unknown or expired token (both clear it).
+
+    **`/auth/refresh`, as built (stage 1a, until 1b).** With a refresh cookie it rotates, as
+    before. A token replaced less than 30 s ago answers 503 `refresh_in_flight` and KEEPS the
+    cookie, unless the request carries a live `password` session cookie born with the same refresh
+    family, in which case the access token is minted from it. An unknown or expired token, or no
+    refresh cookie at all, mints from any live `password` session cookie. A reused token never mints.
+    The mint answers like a rotation (access token, `expiresIn`, user), issues no refresh cookie,
+    runs the `Sec-Fetch-Site` refusal and the slide of decision 1, and needs no CSRF header, because
+    the old client sends none. **From 1b** none of that exists: the route runs the `Origin` check,
+    clears the refresh cookie and answers 401.
 
 ## Alternatives
 
@@ -595,6 +662,23 @@ first.
   cookie, and the stage that builds it decides whether `EventSource` is now usable.
 - The `Origin` check stays production-only, as the helper was; the CSRF token and the
   `Sec-Fetch-Site` check hold everywhere, so development and the stand exercise them.
+- **Stage 1b, what changes for people and for operators.**
+  - A tab on the Bearer client gets 426 on its next domain request once the floor is 9, and reloads
+    into the cookie client. Two doors are exempt from that gate for good, `/auth/refresh` and
+    `/auth/logout` (`client-contract.ts`): refresh answers every such tab 401, which the old client
+    reads as «the session ended» and shows the login form, whose login is gated and answers 426
+    with a self-contained text; and a logout from such a tab, sent without the CSRF header, is a 403
+    while the tab clears itself, so the cookie session of that browser stays alive and the person is
+    signed in again by the reload that the next request forces. It is a short window on a tab that
+    is already stale, and the price of «logout requires CSRF».
+  - The emergency switch-off of a feature flag used to reach an open tab by its periodic refresh.
+    The tab now learns it from `/auth/me`, re-read when the tab becomes visible again and on a
+    rights-changed signal; the server refuses a closed door on its own whatever the tab shows.
+  - The epoch of ADR 0157 (decision 5) has nothing left to act on: its check lived in the Bearer
+    guard. The configuration stays until 1c.
+  - Tests that sign in with `Bearer` and a mocked token module fail on the 1b server and move to
+    the cookie helper `apps/api/test/cookie-session.ts` (`loginWithCookies`, `nextAddress`,
+    `withCookieSession`, `CookieSession.auth`), as decision 10 foresaw.
 - **Deploy smoke.** After the 1a deploy, the command
   `curl -s -o /dev/null -w '%{http_code}' -X POST https://auto.su10.ru/api/v1/auth/refresh -H 'Origin: https://auto.su10.ru'`
   must print 401: the refresh route runs the `Origin` check before it reads any credential. A 403
