@@ -19,6 +19,7 @@ import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
 import type * as ReadingsNs from '../src/services/readings';
 import type * as AggregateNs from '../src/services/readings-aggregate';
+import { loginWithCookies } from './cookie-session';
 
 /**
  * СВЕРКА РАСХОДА С НОРМОЙ на живой схеме (план `docs/fuel-norms-plan.md`, §3).
@@ -668,18 +669,13 @@ describe.skipIf(!DB_URL)('сверка расхода топлива с норм
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(moment);
     try {
-      const login = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email: ADMIN_EMAIL, password: PASSWORD },
-      });
-      expect(login.statusCode, login.body).toBe(200);
-      const headers = { authorization: `Bearer ${login.json().accessToken}` };
+      const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
+      const auth = session.auth();
       const list = async (query: string) => {
         const res = await app.inject({
           method: 'GET',
           url: `/api/v1/vehicle-fuel-norms?vehicleId=${vehicleId}${query}`,
-          headers,
+          ...auth,
         });
         expect(res.statusCode, res.body).toBe(200);
         return (res.json() as { items: VehicleFuelNormDto[] }).items;

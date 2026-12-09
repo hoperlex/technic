@@ -13,6 +13,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Правка заявки, доехавшей бэкфилом (план `docs/route-trips-plan.md`, Р2а; §5.7, §12).
@@ -98,7 +99,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   objectId: string;
   /** Площадка, чей адрес правится по ходу: ею проверяется устаревший выбор из справочника. */
   directoryObjectId: string;
@@ -225,7 +226,7 @@ async function createRequest(trips: TripPayload[]): Promise<RequestState> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'freight_transport',
       objectId: ctx.objectId,
@@ -245,7 +246,7 @@ async function readRequest(id: string): Promise<RequestState> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/${id}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as RequestState;
@@ -255,7 +256,7 @@ function patchTrips(request: RequestState, trips: TripPayload[], over: TripPaylo
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'freight_transport',
       version: request.version,
@@ -300,13 +301,8 @@ beforeAll(async () => {
   const { db, closeDb } = await import('../src/db/client');
   const app = await buildApp();
 
-  const login = await app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  const auth = { authorization: `Bearer ${login.json().accessToken}` };
+  const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
+  const auth = session.auth();
 
   // Грузоперевозку выполняет только грузовой вид ТС; категория берётся, если у типа она есть, —
   // тип с категориями сервер без неё не примет (ADR 0028).
@@ -432,7 +428,7 @@ describe.skipIf(!DB_URL)('старая ездка правится, пока е�
     const res = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { requestType: 'freight_transport', version: request.version, comment: 'Уточнено' },
     });
 
@@ -692,7 +688,7 @@ describe.skipIf(!DB_URL)('тело без «Что везём» — от вкл�
     const res = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/vehicle-requests',
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: staleBody(),
     });
 
@@ -730,7 +726,8 @@ describe.skipIf(!DB_URL)('тело без «Что везём» — от вкл�
     const reconciled = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/vehicle-requests/_create-attempts/reconcile',
-      headers: { ...ctx.auth, 'idempotency-key': lost },
+      cookies: ctx.auth.cookies,
+      headers: { ...ctx.auth.headers, 'idempotency-key': lost },
       payload: { originalBody: old },
     });
     expect(reconciled.statusCode, reconciled.body).toBe(200);
@@ -742,7 +739,8 @@ describe.skipIf(!DB_URL)('тело без «Что везём» — от вкл�
     const created = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/vehicle-requests/_create-with-receipt',
-      headers: { ...ctx.auth, 'idempotency-key': key },
+      cookies: ctx.auth.cookies,
+      headers: { ...ctx.auth.headers, 'idempotency-key': key },
       payload: { ...old, trips: [goodTrip()] },
     });
     expect(created.statusCode, created.body).toBe(201);
@@ -755,7 +753,8 @@ describe.skipIf(!DB_URL)('тело без «Что везём» — от вкл�
     const replayed = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/vehicle-requests/_create-with-receipt',
-      headers: { ...ctx.auth, 'idempotency-key': key },
+      cookies: ctx.auth.cookies,
+      headers: { ...ctx.auth.headers, 'idempotency-key': key },
       payload: old,
     });
     expect(replayed.statusCode, replayed.body).toBe(200);

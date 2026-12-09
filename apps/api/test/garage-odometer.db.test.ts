@@ -17,6 +17,7 @@ import type { db as AppDb, pool as AppPool } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
 import type * as AggregateNs from '../src/services/readings-aggregate';
 import type * as ReadingsNs from '../src/services/readings';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Колонка «Одометр» вкладки «Техника» гаража (план «Показания техники», Р16).
@@ -79,10 +80,10 @@ interface Ctx {
   service: typeof ReadingsNs;
   aggregate: typeof AggregateNs;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
-  mechanicAuth: { authorization: string };
+  auth: RequestAuth;
+  mechanicAuth: RequestAuth;
   /** Читает гараж, но не показания: ни одна роль так больше не устроена (ADR 0241). */
-  garageOnlyAuth: { authorization: string };
+  garageOnlyAuth: RequestAuth;
   adminId: string;
   objectId: string;
   typeId: string;
@@ -372,7 +373,7 @@ async function vehicleRow(
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/garage/vehicles?on=${on}&pageSize=100&search=${encodeURIComponent(GARAGE_TAG)}`,
-    headers: auth,
+    ...auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   expect(res.json().onDate).toBe(on);
@@ -417,16 +418,12 @@ describe.skipIf(!DB_URL)('гараж: последний одометр на д�
     await seedGarageOnlyAccount(db, schema);
     const app = await buildApp();
 
-    const tokens: Record<string, string> = {};
-    for (const email of [ADMIN_EMAIL, MECHANIC_EMAIL, GARAGE_ONLY_EMAIL]) {
-      const login = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-      });
-      expect(login.statusCode, login.body).toBe(200);
-      tokens[email] = login.json().accessToken;
-    }
+    const admin = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
+    const mechanic = await loginWithCookies(app, { email: MECHANIC_EMAIL, password: PASSWORD });
+    const garageOnly = await loginWithCookies(app, {
+      email: GARAGE_ONLY_EMAIL,
+      password: PASSWORD,
+    });
 
     const objects = await db.execute<{ id: string }>(
       sql`SELECT id FROM construction_objects WHERE is_active LIMIT 1`,
@@ -454,9 +451,9 @@ describe.skipIf(!DB_URL)('гараж: последний одометр на д�
       service,
       aggregate,
       closeDb,
-      auth: { authorization: `Bearer ${tokens[ADMIN_EMAIL]}` },
-      mechanicAuth: { authorization: `Bearer ${tokens[MECHANIC_EMAIL]}` },
-      garageOnlyAuth: { authorization: `Bearer ${tokens[GARAGE_ONLY_EMAIL]}` },
+      auth: admin.auth(),
+      mechanicAuth: mechanic.auth(),
+      garageOnlyAuth: garageOnly.auth(),
       adminId,
       objectId: objects.rows[0].id,
       typeId: types.rows[0].id,

@@ -13,6 +13,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
 import type { buildApp } from '../src/app';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * КАРАНТИН И ИСТОРИЯ ЗАЯВКИ: шестая дверь к улике — не вложение в карточке, а СОБЫТИЕ ПРАВКИ (план
@@ -87,9 +88,9 @@ interface Ctx {
   schema: typeof SchemaNs;
   closeDb: () => Promise<void>;
   /** Администратор: он и загрузил файлы, и правит заявку. */
-  admin: { authorization: string };
+  admin: RequestAuth;
   /** Площадка: видит заявку по своему объекту и файлов не загружала. */
-  site: { authorization: string };
+  site: RequestAuth;
   adminId: string;
   objectId: string;
 }
@@ -204,7 +205,7 @@ async function patchFiles(
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/waste-requests/${requestId}`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: { version, ...body },
   });
   expect(res.statusCode, `правка заявки: ${res.body}`).toBe(200);
@@ -215,7 +216,7 @@ async function quarantine(fileId: string): Promise<void> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/files/${fileId}/quarantine`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: { reason: 'Приложен чужой документ с персональными данными — обращение прогона' },
   });
   expect(res.statusCode, `постановка в карантин: ${res.body}`).toBe(200);
@@ -225,7 +226,7 @@ async function releaseQuarantine(fileId: string): Promise<void> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/files/${fileId}/quarantine/release`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: { reason: 'Разбор окончен, документ к заявке относится — обращение прогона' },
   });
   expect(res.statusCode, `снятие карантина: ${res.body}`).toBe(200);
@@ -234,12 +235,12 @@ async function releaseQuarantine(fileId: string): Promise<void> {
 /** История глазами названного читателя: ручка одна, а читателей у неё несколько. */
 async function history(
   requestId: string,
-  as: { authorization: string },
+  as: RequestAuth,
 ): Promise<{ entries: RequestHistoryEntryDto[]; raw: string }> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waste-requests/${requestId}/history`,
-    headers: as,
+    ...as,
   });
   expect(res.statusCode, `история заявки: ${res.body}`).toBe(200);
   return { entries: res.json() as RequestHistoryEntryDto[], raw: res.body };
@@ -299,7 +300,7 @@ async function serviceCard(requestId: string): Promise<ServiceRequestDto> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/service-requests/${requestId}`,
-    headers: ctx.admin,
+    ...ctx.admin,
   });
   expect(res.statusCode, `карточка заявки оргтехники: ${res.body}`).toBe(200);
   return res.json() as ServiceRequestDto;
@@ -307,12 +308,12 @@ async function serviceCard(requestId: string): Promise<ServiceRequestDto> {
 
 async function serviceHistory(
   requestId: string,
-  as: { authorization: string },
+  as: RequestAuth,
 ): Promise<{ entries: RequestHistoryEntryDto[]; raw: string }> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/service-requests/${requestId}/history`,
-    headers: as,
+    ...as,
   });
   expect(res.statusCode, `история заявки оргтехники: ${res.body}`).toBe(200);
   return { entries: res.json() as RequestHistoryEntryDto[], raw: res.body };
@@ -374,14 +375,9 @@ describe.skipIf(!DB_URL)('карантин: имя файла не уходит 
 
     const { buildApp } = await import('../src/app');
     const app = await buildApp();
-    const login = async (email: string): Promise<{ authorization: string }> => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-      });
-      expect(res.statusCode, `вход ${email}: ${res.body}`).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken as string}` };
+    const login = async (email: string): Promise<RequestAuth> => {
+      const session = await loginWithCookies(app, { email, password: PASSWORD });
+      return session.auth();
     };
 
     ctx = {

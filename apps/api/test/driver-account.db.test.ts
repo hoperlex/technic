@@ -8,6 +8,7 @@ import { pgErrorOf } from '../src/lib/pg-error';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Учётная запись водителя (ADR 0102, план §2 — Р1–Р8, Р30, Р31) — на живой схеме, через настоящие
@@ -69,9 +70,7 @@ function nextPhone(): string {
   return `99900${String(phoneNo).padStart(5, '0')}`;
 }
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -124,7 +123,7 @@ function inject(
   auth: Auth,
   payload?: unknown,
 ) {
-  return ctx.app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...auth, ...(payload ? { payload } : {}) });
 }
 
 interface PersonSeed {
@@ -232,18 +231,18 @@ async function auditOf(
   return [...res.rows];
 }
 
-async function login(email: string): Promise<{ statusCode: number; body: string; token?: string }> {
+/**
+ * A sign-in that may be refused: the tests below check the status and the body of the refusal,
+ * which `loginWithCookies` would turn into a thrown error.
+ */
+async function attemptLogin(email: string): Promise<{ statusCode: number; body: string }> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/auth/login',
     payload: { email, password: PASSWORD },
     remoteAddress: nextAddress(),
   });
-  return {
-    statusCode: res.statusCode,
-    body: res.body,
-    token: res.statusCode === 200 ? (res.json().accessToken as string) : undefined,
-  };
+  return { statusCode: res.statusCode, body: res.body };
 }
 
 describe.skipIf(!DB_URL)('учётная запись водителя (живая схема)', () => {
@@ -265,16 +264,17 @@ describe.skipIf(!DB_URL)('учётная запись водителя (жива
               'admin'::role, true, now())`);
 
     const app = await buildApp();
+    const adminSession = await loginWithCookies(app, {
+      email: emailOf('admin'),
+      password: PASSWORD,
+    });
     ctx = {
       app,
       db,
       closeDb,
-      admin: { authorization: '' },
+      admin: adminSession.auth(),
       passwordHash,
     };
-    const admin = await login(emailOf('admin'));
-    expect(admin.statusCode, admin.body).toBe(200);
-    ctx.admin = { authorization: `Bearer ${admin.token}` };
   }, 120_000);
 
   afterAll(async () => {
@@ -366,13 +366,13 @@ describe.skipIf(!DB_URL)('учётная запись водителя (жива
         lastName: 'Уволеннов',
         firstName: 'Олег',
       });
-      const before = await login(account.email);
+      const before = await attemptLogin(account.email);
       expect(before.statusCode, before.body).toBe(200);
 
       const archived = await inject('DELETE', `/api/v1/drivers/${personId}`, ctx.admin);
       expect(archived.statusCode, archived.body).toBe(204);
 
-      const after = await login(account.email);
+      const after = await attemptLogin(account.email);
       // Отказ именно входа, а не «неверный пароль»: человеку сказано, что делать дальше.
       expect(after.statusCode, after.body).toBe(403);
       expect(after.body).toContain('карточкой работника');
@@ -390,9 +390,8 @@ describe.skipIf(!DB_URL)('учётная запись водителя (жива
         lastName: 'Токенов',
         firstName: 'Илья',
       });
-      const session = await login(account.email);
-      expect(session.statusCode, session.body).toBe(200);
-      const auth = { authorization: `Bearer ${session.token}` };
+      const session = await loginWithCookies(ctx.app, { email: account.email, password: PASSWORD });
+      const auth = session.auth();
 
       const before = await inject('GET', '/api/v1/auth/me', auth);
       expect(before.statusCode, before.body).toBe(200);

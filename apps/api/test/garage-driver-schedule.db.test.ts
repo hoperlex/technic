@@ -17,6 +17,7 @@ import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
 import type * as ReadingsNs from '../src/services/readings';
 import type * as ScheduleNs from '../src/services/garage-driver-schedule';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * The garage driver schedule on a live schema: which shifts of a month are due a reading, what
@@ -59,7 +60,7 @@ interface Ctx {
   schedule: typeof ScheduleNs;
   closeDb: () => Promise<void>;
   adminId: string;
-  auth: { admin: Headers; mechanic: Headers; shtab: Headers; garageOnly: Headers };
+  auth: { admin: RequestAuth; mechanic: RequestAuth; shtab: RequestAuth; garageOnly: RequestAuth };
   objectId: string;
   freightTypeId: string;
   specialTypeId: string;
@@ -68,8 +69,6 @@ interface Ctx {
   esm2SeriesId: string;
   driverSpecializationId: string;
 }
-
-type Headers = { authorization: string };
 
 let ctx: Ctx;
 let waybillNo = 900_000;
@@ -261,14 +260,8 @@ async function shiftsAround(personId: string, days: string[]): Promise<GarageDri
   return answers.flatMap((answer) => answer.shifts);
 }
 
-async function login(email: string): Promise<Headers> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json().accessToken}` };
+async function login(email: string): Promise<RequestAuth> {
+  return (await loginWithCookies(ctx.app, { email, password: PASSWORD })).auth();
 }
 
 describe.skipIf(!DB_URL)('гараж: график водителя на живой схеме', () => {
@@ -644,7 +637,7 @@ describe.skipIf(!DB_URL)('гараж: график водителя на жив�
       const current = await ctx.app.inject({
         method: 'GET',
         url: url(driver),
-        headers: ctx.auth.admin,
+        ...ctx.auth.admin,
       });
       expect(current.statusCode, current.body).toBe(200);
       expect(current.json()).toMatchObject({
@@ -657,7 +650,7 @@ describe.skipIf(!DB_URL)('гараж: график водителя на жив�
       const named = await ctx.app.inject({
         method: 'GET',
         url: url(driver, `?month=${monthOf(ago(2))}`),
-        headers: ctx.auth.admin,
+        ...ctx.auth.admin,
       });
       expect(named.statusCode, named.body).toBe(200);
       const body = named.json() as GarageDriverScheduleDto;
@@ -674,11 +667,11 @@ describe.skipIf(!DB_URL)('гараж: график водителя на жив�
     it('без права на показания — график без причин «нет данных», механику с книгой они положены', async () => {
       const driver = await newPerson('Механический');
       await newRoute(await newVehicle(ctx.freightTypeId), ago(2), driver);
-      const shiftOf = async (headers: Headers) => {
+      const shiftOf = async (auth: RequestAuth) => {
         const res = await ctx.app.inject({
           method: 'GET',
           url: url(driver, `?month=${monthOf(ago(2))}`),
-          headers,
+          ...auth,
         });
         expect(res.statusCode, res.body).toBe(200);
         const [shift] = (res.json() as GarageDriverScheduleDto).shifts;
@@ -695,7 +688,7 @@ describe.skipIf(!DB_URL)('гараж: график водителя на жив�
       const res = await ctx.app.inject({
         method: 'GET',
         url: url(driver),
-        headers: ctx.auth.shtab,
+        ...ctx.auth.shtab,
       });
       expect(res.statusCode).toBe(403);
     });
@@ -705,7 +698,7 @@ describe.skipIf(!DB_URL)('гараж: график водителя на жив�
       const notListed = await ctx.app.inject({
         method: 'GET',
         url: url(outsider),
-        headers: ctx.auth.admin,
+        ...ctx.auth.admin,
       });
       expect(notListed.statusCode).toBe(404);
 
@@ -714,7 +707,7 @@ describe.skipIf(!DB_URL)('гараж: график водителя на жив�
         const res = await ctx.app.inject({
           method: 'GET',
           url: url(driver, `?month=${month}`),
-          headers: ctx.auth.admin,
+          ...ctx.auth.admin,
         });
         expect(res.statusCode, month).toBe(400);
       }

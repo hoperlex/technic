@@ -9,6 +9,7 @@ import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as Schema from '../src/db/schema';
 import type * as UserScopes from '../src/services/user-scopes';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * «Виза отдела» on a manager (ADR 0245, hotfix 05.11.2026) on live routes.
@@ -47,7 +48,7 @@ interface Ctx {
   schema: typeof Schema;
   scopes: typeof UserScopes;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   grant: { id: string; version: number };
   ownDepartmentId: string;
   otherDepartmentId: string;
@@ -78,21 +79,19 @@ function prepareEnv(databaseUrl: string): void {
 }
 
 async function login(email: string) {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  const body = res.json();
-  return { auth: { authorization: `Bearer ${body.accessToken}` }, user: body.user };
+  const session = await loginWithCookies(ctx.app, { email, password: PASSWORD });
+  // The login body no longer carries the user for a cookie client to read, so the account the
+  // assertions look at is what `/auth/me` answers under the same session.
+  const me = await ctx.app.inject({ method: 'GET', url: '/api/v1/auth/me', ...session.auth() });
+  expect(me.statusCode, me.body).toBe(200);
+  return { auth: session.auth(), user: me.json() };
 }
 
 function createManager(tag: string, extra: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: '/api/v1/users',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       email: `db-visa-${tag}-${RUN}@example.invalid`,
       lastName: 'Визирующий',
@@ -109,7 +108,7 @@ async function siteOrder(objectId: string): Promise<{ id: string; version: numbe
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId,
@@ -212,7 +211,7 @@ describe.skipIf(!DB_URL)('«Виза отдела» у менеджера (ADR 0
       schema,
       scopes: await import('../src/services/user-scopes'),
       closeDb,
-      auth: { authorization: '' },
+      auth: { cookies: {}, headers: {} },
       grant,
       ownDepartmentId: own!.id,
       otherDepartmentId: other!.id,
@@ -287,7 +286,7 @@ describe.skipIf(!DB_URL)('«Виза отдела» у менеджера (ADR 0
     const signed = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${own.id}/approval`,
-      headers: signer.auth,
+      ...signer.auth,
       payload: { approved: true, version: own.version },
     });
     expect(signed.statusCode, signed.body).toBe(200);
@@ -296,7 +295,7 @@ describe.skipIf(!DB_URL)('«Виза отдела» у менеджера (ADR 0
     const refused = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${foreign.id}/approval`,
-      headers: signer.auth,
+      ...signer.auth,
       payload: { approved: true, version: foreign.version },
     });
     expect(refused.statusCode, refused.body).toBe(403);
@@ -305,7 +304,7 @@ describe.skipIf(!DB_URL)('«Виза отдела» у менеджера (ADR 0
     const read = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/vehicle-requests/${foreign.id}`,
-      headers: signer.auth,
+      ...signer.auth,
     });
     expect(read.statusCode, read.body).toBe(200);
   });
@@ -322,7 +321,7 @@ describe.skipIf(!DB_URL)('«Виза отдела» у менеджера (ADR 0
     const phoneOnly = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/users/${id}`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { phone: '9001110245' },
     });
     expect(phoneOnly.statusCode, phoneOnly.body).toBe(200);
@@ -332,7 +331,7 @@ describe.skipIf(!DB_URL)('«Виза отдела» у менеджера (ADR 0
     const emptied = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/users/${id}`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { approvalDepartmentIds: [] },
     });
     expect(emptied.statusCode, emptied.body).toBe(400);
@@ -341,7 +340,7 @@ describe.skipIf(!DB_URL)('«Виза отдела» у менеджера (ADR 0
     const widened = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/users/${id}`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { approvalDepartmentIds: [ctx.ownDepartmentId, ctx.otherDepartmentId] },
     });
     expect(widened.statusCode, widened.body).toBe(200);
@@ -362,14 +361,14 @@ describe.skipIf(!DB_URL)('«Виза отдела» у менеджера (ADR 0
     const preview = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/users/${id}/grants/preview`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { operation: 'assign', grantId: ctx.grant.id },
     });
     expect(preview.statusCode, preview.body).toBe(200);
     const assigned = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/users/${id}/grants`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { grantId: ctx.grant.id, expectedImpactHash: preview.json().expectedImpactHash },
     });
     expect(assigned.statusCode, assigned.body).toBe(400);
