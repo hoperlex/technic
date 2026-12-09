@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { InjectOptions, LightMyRequestResponse } from 'fastify';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * КАРАНТИН ПО УЖЕ СНЯТОМУ ВЛОЖЕНИЮ — аварийный выход в том окне, где он и нужен (план
@@ -71,7 +72,7 @@ const S3_BUCKET = process.env.TEST_S3_BUCKET ?? 'qdet-test';
 const S3_KEY_ID = process.env.TEST_S3_ACCESS_KEY_ID ?? 'qdettest';
 const S3_SECRET = process.env.TEST_S3_SECRET_ACCESS_KEY ?? 'qdettestsecret';
 
-type Auth = { authorization: string };
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -141,7 +142,7 @@ function inject(
   auth: Auth,
   payload?: unknown,
 ): Promise<LightMyRequestResponse> {
-  const options: InjectOptions = { method, url, headers: auth, remoteAddress: nextAddress() };
+  const options: InjectOptions = { method, url, ...auth, remoteAddress: nextAddress() };
   if (payload !== undefined) options.payload = payload as InjectOptions['payload'];
   return ctx.app.inject(options);
 }
@@ -385,14 +386,7 @@ describe.skipIf(!DB_URL)('карантин по снятому вложению 
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
 
     // Бакет заводится здесь же: хранилище своё, и пустой контейнер о нём не знает. Неудача — не

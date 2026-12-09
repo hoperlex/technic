@@ -14,6 +14,7 @@ import {
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { describeReadModes, inLegacy, useReadModeDatabase } from './assignment-read-mode';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * РУКОПОЖАТИЕ ПО ЛИСТУ У ТРЁХ ПОСЛЕДНИХ ДВЕРЕЙ: РЕМОНТ ИСТОРИИ, СТАРАЯ СМЕНА ТЕХНИКИ И ДОСРОЧНОЕ
@@ -116,7 +117,7 @@ const EARLY_END_TO = earlyEndCutDate();
 
 interface Account {
   id: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 interface Ctx {
@@ -248,14 +249,8 @@ async function newAccount(): Promise<Account> {
               now())
       RETURNING id`)
   ).rows;
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  const { accessToken } = login.json<{ accessToken: string }>();
-  return { id: row!.id, auth: { authorization: `Bearer ${accessToken}` } };
+  const session = await loginWithCookies(ctx.app, { email, password: PASSWORD });
+  return { id: row!.id, auth: session.auth() };
 }
 
 // ── Сцена ──
@@ -414,7 +409,7 @@ const previewRepair = (requestId: string, body: Record<string, unknown>) =>
   ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/assignment-changes/repair/preview`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: body,
   });
 
@@ -422,7 +417,7 @@ const postRepair = (requestId: string, body: Record<string, unknown>) =>
   ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/assignment-changes/repair`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: body,
   });
 
@@ -430,7 +425,7 @@ const previewReassign = (requestId: string, body: Record<string, unknown>) =>
   ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/assignment/preview`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: body,
   });
 
@@ -438,7 +433,7 @@ const patchReassign = (requestId: string, body: Record<string, unknown>) =>
   ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${requestId}/assignment`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: body,
   });
 
@@ -446,7 +441,7 @@ const previewEarlyEndDecision = (requestId: string, version: number) =>
   ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/early-end/decision/preview`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: { approved: true, version },
   });
 
@@ -454,7 +449,7 @@ const decideEarlyEnd = (requestId: string, body: Record<string, unknown>) =>
   ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${requestId}/early-end`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: { approved: true, ...body },
   });
 

@@ -6,6 +6,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
 import type { buildApp } from '../src/app';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * КАРАНТИН И ИМЯ ФАЙЛА: пятая дверь к улике — не содержимое, а ПОДПИСЬ (план
@@ -75,7 +76,7 @@ interface Ctx {
   db: typeof AppDb;
   schema: typeof SchemaNs;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   objectId: string;
 }
@@ -236,7 +237,7 @@ async function quarantine(fileId: string): Promise<void> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/files/${fileId}/quarantine`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { reason: 'Приложен чужой документ с персональными данными — обращение прогона' },
   });
   expect(res.statusCode, `постановка в карантин: ${res.body}`).toBe(200);
@@ -246,14 +247,14 @@ async function releaseQuarantine(fileId: string): Promise<void> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/files/${fileId}/quarantine/release`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { reason: 'Разбор окончен, документ к заявке относится — обращение прогона' },
   });
   expect(res.statusCode, `снятие карантина: ${res.body}`).toBe(200);
 }
 
 async function get(url: string): Promise<{ statusCode: number; body: unknown }> {
-  const res = await ctx.app.inject({ method: 'GET', url, headers: ctx.auth });
+  const res = await ctx.app.inject({ method: 'GET', url, ...ctx.auth });
   expect(res.statusCode, `${url}: ${res.body}`).toBe(200);
   return { statusCode: res.statusCode, body: res.json() };
 }
@@ -326,19 +327,14 @@ describe.skipIf(!DB_URL)('карантин: имя вложения наружу
 
     const { buildApp } = await import('../src/app');
     const app = await buildApp();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
 
     ctx = {
       app,
       db,
       schema,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken as string}` },
+      auth: session.auth(),
       adminId: admin!.id,
       objectId: object!.id,
     };

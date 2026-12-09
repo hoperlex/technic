@@ -12,6 +12,7 @@ import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
 import type * as WasteTicketsNs from '../src/services/waste-tickets';
 import type { buildApp } from '../src/app';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Карантин файла: ЧЕТЫРЕ ПУТИ, КОТОРЫМИ УНОСЯТ УЛИКУ (план
@@ -95,7 +96,7 @@ interface Ctx {
   schema: typeof SchemaNs;
   tickets: typeof WasteTicketsNs;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   objectId: string;
 }
@@ -230,7 +231,7 @@ async function quarantine(fileId: string): Promise<void> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/files/${fileId}/quarantine`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { reason: 'Приложен чужой документ с персональными данными — обращение прогона' },
   });
   expect(res.statusCode, `постановка в карантин: ${res.body}`).toBe(200);
@@ -251,7 +252,7 @@ async function patchFiles(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/waste-requests/${requestId}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { ...body, version: await requestVersion(requestId) },
   });
 }
@@ -407,12 +408,7 @@ describe.skipIf(!DB_URL)('карантин: пути уноса улики (Р6,
 
     const { buildApp } = await import('../src/app');
     const app = await buildApp();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
 
     ctx = {
       app,
@@ -420,7 +416,7 @@ describe.skipIf(!DB_URL)('карантин: пути уноса улики (Р6,
       schema,
       tickets,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken as string}` },
+      auth: session.auth(),
       adminId: admin!.id,
       objectId: object!.id,
     };
@@ -486,7 +482,7 @@ describe.skipIf(!DB_URL)('карантин: пути уноса улики (Р6,
       const res = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/waste-requests/${requestId}`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(res.statusCode, res.body).toBe(200);
       expect(res.json().mode).toBe('hard');
@@ -620,7 +616,7 @@ describe.skipIf(!DB_URL)('карантин: пути уноса улики (Р6,
       const res = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/waste-requests/${requestId}/ticket-files/${locked.id}/recognize`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
 
       /*

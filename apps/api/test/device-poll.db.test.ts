@@ -7,6 +7,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { healthyReply, octet, silentPort, startFakeDevice, type FakeDevice } from './fake-snmp-device';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * РУЧКИ ОПРОСА ПО СЕТИ — `/device-poll/targets` (решение
@@ -48,9 +49,7 @@ const SERIAL = `Y505P4${RUN.slice(0, 5).toUpperCase()}`;
 /** Серийник, которого в справочнике нет ни у одной карточки: аппарат есть, карточки нет. */
 const UNKNOWN_SERIAL = `Z900X9${RUN.slice(0, 5).toUpperCase()}`;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 interface TestUser {
   id: string;
   email: string;
@@ -97,7 +96,7 @@ function nextAddress(): string {
 }
 
 function inject(method: 'GET' | 'POST', url: string, auth: Auth) {
-  return ctx.app.inject({ method, url, headers: auth, remoteAddress: nextAddress() });
+  return ctx.app.inject({ method, url, ...auth, remoteAddress: nextAddress() });
 }
 
 async function poll(key: string, user: TestUser): Promise<DevicePollTargetDto> {
@@ -251,14 +250,7 @@ describe.skipIf(!DB_URL)('опрос аппаратов по сети (жива�
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,

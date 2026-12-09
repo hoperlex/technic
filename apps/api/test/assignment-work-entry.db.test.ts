@@ -12,6 +12,7 @@ import {
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { byReadMode, describeReadModes, useReadModeDatabase } from './assignment-read-mode';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Taking a special-equipment request into work writes the assignment history it starts from
@@ -50,7 +51,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  admin: { id: string; auth: { authorization: string } };
+  admin: { id: string; auth: RequestAuth };
   objectId: string;
   vehicleA: { id: string; typeId: string };
   vehicleB: { id: string; typeId: string };
@@ -130,14 +131,8 @@ async function newAdmin(): Promise<Ctx['admin']> {
       VALUES (${email}, 'Входов', 'Пров', '', ${await hashPassword(PASSWORD)}, 'admin', true, now())
       RETURNING id`)
   ).rows;
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  const { accessToken } = login.json<{ accessToken: string }>();
-  return { id: row!.id, auth: { authorization: `Bearer ${accessToken}` } };
+  const session = await loginWithCookies(ctx.app, { email, password: PASSWORD });
+  return { id: row!.id, auth: session.auth() };
 }
 
 // ── Scenes ──
@@ -218,7 +213,7 @@ async function takeIntoWork(requestId: string, vehicleId: string, driverPersonId
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${requestId}/status`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -239,7 +234,7 @@ async function rollBack(requestId: string) {
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${requestId}/status`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: { status: 'new', comment: 'не та машина', version: await versionOf(requestId) },
   });
 }
@@ -249,7 +244,7 @@ async function machinistPreview(requestId: string): Promise<AssignmentPreviewDto
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/assignment-changes/preview`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: {
       kind: 'set',
       dimension: 'driver',

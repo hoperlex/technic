@@ -29,6 +29,7 @@ import type { Principal } from '../src/auth/principal';
 import type * as OfficeEquipmentBlocks from '../src/services/office-equipment-blocks';
 import { officeEquipmentModelId } from './office-equipment-model';
 import { pinExecutorScopeOff } from './executor-scope-flag';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * ИСТОРИЯ ЕДИНИЦЫ ОРГТЕХНИКИ ТРЕМЯ БИЗНЕС-БЛОКАМИ — серверные случаи §10.1 плана
@@ -94,9 +95,7 @@ const ACT_AMOUNT = 12_500;
  */
 const MICRO_MILLISECOND = '2026-09-03T07:00:00.123Z';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -176,7 +175,7 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: auth,
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload === undefined ? {} : { payload }),
   });
@@ -491,14 +490,7 @@ describe.skipIf(!DB_URL)('история единицы оргтехники т�
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,
@@ -1442,7 +1434,7 @@ describe.skipIf(!DB_URL)('история единицы оргтехники т�
       expect(movements.sql, movements.sql.join('\n')).toHaveLength(1);
     });
 
-    it('ручка дороже страницы на два запроса, и ни один из них не про строки', async () => {
+    it('ручка дороже страницы на три запроса, и ни один из них не про строки', async () => {
       const service = await countSql(() =>
         blocks.loadEquipmentRequestsPage(
           adminPrincipal,
@@ -1462,17 +1454,20 @@ describe.skipIf(!DB_URL)('история единицы оргтехники т�
 
       expect(http.value.items).toHaveLength(service.value.items.length);
       /*
-       * ЧТО НЕ ВХОДИТ В БЮДЖЕТ Р10 и почему это честно. Обращение к ручке стоит на два выражения
-       * больше страницы: страж читает принципала (`loadPrincipal`), а обработчик — карточку ради
-       * ОБЛАСТИ (`requireHistoryEquipment`). Оба — цена входа, а не цена страницы: они одинаковы
-       * при одной строке и при двадцати, повторяются на каждой ручке модуля и от предмета Р10
-       * («не появилось ли похода в базу на строку») не зависят. Записывать их в бюджет блока
-       * значило бы мерить бюджетом страницы работу аутентификации; молчать о них — обещать
-       * шестью запросами то, что стоит семи. Поэтому они названы здесь поимённо и посчитаны.
+       * WHAT IS NOT IN THE R10 BUDGET, and why that is honest. A call to the route costs three
+       * statements more than the page: the guard reads the session row and then the principal
+       * (`loadPrincipal`) — ADR 0261, decision 5, the cookie path — and the handler reads the card
+       * for the SCOPE (`requireHistoryEquipment`). All three are the price of entry, not of the
+       * page: they are the same with one row and with twenty, repeat on every route of the module
+       * and do not depend on the subject of R10 («has a trip to the database per row appeared»).
+       * Writing them into the block's budget would measure the work of authentication with the
+       * page's budget; staying silent about them would promise the page's count for what the route really costs.
+       * So they are named here one by one and counted.
        */
-      expect(http.sql.length, http.sql.join('\n')).toBe(service.sql.length + 2);
-      expect(http.sql[0]).toContain('"users"');
-      expect(http.sql[1]).toContain('"office_equipment"');
+      expect(http.sql.length, http.sql.join('\n')).toBe(service.sql.length + 3);
+      expect(http.sql[0]).toContain('"portal_sessions"');
+      expect(http.sql[1]).toContain('"users"');
+      expect(http.sql[2]).toContain('"office_equipment"');
     });
   });
 });

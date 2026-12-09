@@ -18,6 +18,7 @@ import type * as AssignmentRepair from '../src/services/assignment-repair';
 import type * as AssignmentWrite from '../src/services/assignment-write';
 import type * as Esm2 from '../src/services/waybill-esm2';
 import { byReadMode, describeReadModes, useReadModeDatabase } from './assignment-read-mode';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /*
  * THE FILE NEEDS ITS OWN DATABASE. Every command here takes the module's control row `FOR SHARE`
@@ -136,7 +137,7 @@ const TOMORROW = shiftDateKey(TODAY, 1);
 interface Account {
   id: string;
   email: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 interface Ctx {
@@ -267,14 +268,8 @@ async function newAccount(role: Role, suffix: string): Promise<Account> {
               true, now())
       RETURNING id`)
   ).rows;
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  const { accessToken } = login.json<{ accessToken: string }>();
-  return { id: row!.id, email, auth: { authorization: `Bearer ${accessToken}` } };
+  const session = await loginWithCookies(ctx.app, { email, password: PASSWORD });
+  return { id: row!.id, email, auth: session.auth() };
 }
 
 // ── Сцена ──
@@ -439,7 +434,7 @@ const previewRepair = (account: Account, requestId: string, body: Record<string,
   ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/assignment-changes/repair/preview`,
-    headers: account.auth,
+    ...account.auth,
     payload: body,
   });
 
@@ -448,14 +443,14 @@ const inspectRepair = (account: Account, requestId: string) =>
   ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/${requestId}/assignment-changes/repair/state`,
-    headers: account.auth,
+    ...account.auth,
   });
 
 const postRepair = (account: Account, requestId: string, body: Record<string, unknown>) =>
   ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/assignment-changes/repair`,
-    headers: account.auth,
+    ...account.auth,
     payload: body,
   });
 
@@ -2692,7 +2687,7 @@ describeReadModes(
       const preview = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-requests/${scene.requestId}/assignment-changes/preview`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
         payload: command,
       });
       /*
@@ -2716,7 +2711,7 @@ describeReadModes(
       const res = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-requests/${scene.requestId}/assignment-changes`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
         payload: {
           ...command,
           previewFingerprint: dto.fingerprint,

@@ -7,6 +7,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // Только типы: значения этих модулей берутся через `await import` уже после того, как выставлено
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Справочник водителей на живой схеме, через настоящий HTTP-путь: поиск по контактам и должность
@@ -95,7 +96,7 @@ const EMAIL_WITHOUT_PHONE = `${tag(LATIN)}@example.invalid`;
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   /** Машинист с тракторным удостоверением: ему заводят второй документ в проверке видов. */
   machinistId: string;
   /** Категория водительского удостоверения — чужая для тракторного (ADR 0095). */
@@ -155,7 +156,7 @@ async function createDriver(payload: Record<string, unknown>): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/drivers',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload,
   });
   expect(res.statusCode, res.body).toBe(201);
@@ -167,7 +168,7 @@ async function list(query: string): Promise<DriverDto[]> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/drivers?pageSize=200&${query}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json().items as DriverDto[];
@@ -189,7 +190,7 @@ async function categoriesOf(type?: string): Promise<{ id: string; code: string }
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/drivers/license-categories${type ? `?type=${type}` : ''}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as { id: string; code: string }[];
@@ -205,16 +206,11 @@ describe.skipIf(!DB_URL)('справочник водителей: поиск и
     const { closeDb } = await import('../src/db/client');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
     ctx = {
       app,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       machinistId: '',
       driverCategoryId: '',
     };
@@ -361,7 +357,7 @@ describe.skipIf(!DB_URL)('справочник водителей: поиск и
     const res = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/drivers/job-titles',
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(res.statusCode, res.body).toBe(200);
     const rows = res.json() as { jobTitle: string; credentialTypeCode: string; count: number }[];
@@ -400,7 +396,7 @@ describe.skipIf(!DB_URL)('справочник водителей: поиск и
     const res = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/drivers/${ctx.machinistId}/licenses`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         credentialType: 'tractor_license',
         number: '900003',

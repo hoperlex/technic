@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /*
  * ФАЙЛУ НУЖНА СВОЯ БАЗА. Каждая команда берёт управляющую строку модуля `FOR SHARE` (шаг 0 канона),
@@ -101,7 +102,7 @@ const DORMANT_TO = shiftDateKey(TODAY, -40);
 interface Account {
   id: string;
   email: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 interface Ctx {
@@ -263,14 +264,8 @@ async function newAccount(role: Role, suffix: string, permissions?: string[]): P
       INSERT INTO user_grants (user_id, grant_id) VALUES (${row!.id}, ${grant!.id})`);
   }
 
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  const { accessToken } = login.json<{ accessToken: string }>();
-  return { id: row!.id, email, auth: { authorization: `Bearer ${accessToken}` } };
+  const session = await loginWithCookies(ctx.app, { email, password: PASSWORD });
+  return { id: row!.id, email, auth: session.auth() };
 }
 
 // ── Сцена ──
@@ -499,10 +494,10 @@ const url = (requestId: string, tail: string): string =>
   `/api/v1/vehicle-requests/${requestId}${tail}`;
 
 const get = (account: Account, path: string): Promise<Reply> =>
-  ctx.app.inject({ method: 'GET', url: path, headers: account.auth });
+  ctx.app.inject({ method: 'GET', url: path, ...account.auth });
 
 const post = (account: Account, path: string, payload: unknown): Promise<Reply> =>
-  ctx.app.inject({ method: 'POST', url: path, headers: account.auth, payload });
+  ctx.app.inject({ method: 'POST', url: path, ...account.auth, payload });
 
 const operation = (reason: string) => ({ operationId: randomUUID(), reason });
 
