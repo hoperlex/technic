@@ -13,6 +13,7 @@ import {
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Коррекция рейса задним числом (ADR 0101 п. 2, этап 4 плана) — на живой схеме и настоящими путями.
@@ -65,9 +66,9 @@ interface Ctx {
   db: typeof AppDb;
   closeDb: () => Promise<void>;
   /** Три субъекта: у администратора глубина без предела, у диспетчера 30 дней, у менеджера прав нет. */
-  admin: { authorization: string };
-  dispatcher: { authorization: string };
-  manager: { authorization: string };
+  admin: RequestAuth;
+  dispatcher: RequestAuth;
+  manager: RequestAuth;
   adminId: string;
   objectId: string;
   objectAddress: string;
@@ -187,7 +188,7 @@ async function createType(kindId: string, isLinear: boolean): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       kindId,
       code: `${TYPE_PREFIX}_${isLinear ? 'lin' : 'plain'}`,
@@ -204,7 +205,7 @@ async function approve(request: { id: string; version: number }): Promise<number
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: { approved: true, version: request.version },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -216,7 +217,7 @@ async function freightInProgress(): Promise<{ id: string; routeId: string; versi
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       requestType: 'freight_transport',
       objectId: ctx.objectId,
@@ -248,7 +249,7 @@ async function freightInProgress(): Promise<{ id: string; routeId: string; versi
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -274,7 +275,7 @@ async function linearInProgress(): Promise<{ id: string; version: number }> {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -293,7 +294,7 @@ async function linearInProgress(): Promise<{ id: string; version: number }> {
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -321,7 +322,7 @@ async function planDay(requestId: string, date: string): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/days/${date}/route`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: { newRoute: { vehicleId: ctx.vehicleId, driverPersonId: ctx.driverId } },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -335,10 +336,21 @@ async function routeVersion(routeId: string): Promise<number> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-routes/${routeId}`,
-    headers: ctx.admin,
+    ...ctx.admin,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json().version as number;
+}
+
+/**
+ * `waybill-issue-helper` takes plain headers only, so the session cookies travel as a Cookie header
+ * (what the cookie client sends anyway); the CSRF header rides along in `auth.headers`.
+ */
+function cookieHeaders(auth: RequestAuth): Record<string, string> {
+  const cookie = Object.entries(auth.cookies)
+    .map(([name, value]) => `${name}=${value}`)
+    .join('; ');
+  return { ...auth.headers, cookie };
 }
 
 /**
@@ -351,7 +363,7 @@ async function routeVersion(routeId: string): Promise<number> {
 async function issueWaybill(routeId: string): Promise<void> {
   await issueRouteWaybill({
     app: ctx.app,
-    headers: ctx.admin,
+    headers: cookieHeaders(ctx.admin),
     routeId,
     payload: { version: await routeVersion(routeId) },
   });
@@ -374,15 +386,11 @@ async function movePast(routeId: string, daysAgo: number): Promise<string> {
   return day;
 }
 
-async function correct(
-  auth: { authorization: string },
-  routeId: string,
-  payload: Record<string, unknown>,
-) {
+async function correct(auth: RequestAuth, routeId: string, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-routes/${routeId}/correction`,
-    headers: auth,
+    ...auth,
     payload: { version: await routeVersion(routeId), ...payload },
   });
 }
@@ -395,28 +403,24 @@ async function correct(
  * ради того, чтобы подготовка не проглатывала чужой ответ.
  */
 async function correctOk(
-  auth: { authorization: string },
+  auth: RequestAuth,
   routeId: string,
   payload: Record<string, unknown>,
 ): Promise<AcknowledgedCall> {
   return correctRouteWithAck({
     app: ctx.app,
-    headers: auth,
+    headers: cookieHeaders(auth),
     routeId,
     payload: { version: await routeVersion(routeId), ...payload },
   });
 }
 
 /** Обычная правка рейса — та самая соседняя ручка, у которой guard заднего числа тоже спрашивается. */
-async function patchRoute(
-  auth: { authorization: string },
-  routeId: string,
-  payload: Record<string, unknown>,
-) {
+async function patchRoute(auth: RequestAuth, routeId: string, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-routes/${routeId}`,
-    headers: auth,
+    ...auth,
     payload: { version: await routeVersion(routeId), ...payload },
   });
 }
@@ -487,13 +491,7 @@ describe.skipIf(!DB_URL)('коррекция рейса задним число�
     const app = await buildApp();
 
     const login = async (email: string) => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     };
 
     const freight = await db.execute<{ id: string; kind_id: string }>(sql`
@@ -669,11 +667,11 @@ describe.skipIf(!DB_URL)('коррекция рейса задним число�
       vehicleId: ctx.otherVehicleId,
       reason: 'Ехала другая машина',
     };
-    const send = (auth: { authorization: string }, payload: Record<string, unknown>) =>
+    const send = (auth: RequestAuth, payload: Record<string, unknown>) =>
       ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-routes/${request.routeId}/correction`,
-        headers: auth,
+        ...auth,
         payload,
       });
 
@@ -686,7 +684,7 @@ describe.skipIf(!DB_URL)('коррекция рейса задним число�
      */
     const first = await correctRouteWithAck({
       app: ctx.app,
-      headers: ctx.admin,
+      headers: cookieHeaders(ctx.admin),
       routeId: request.routeId,
       payload: body,
     });
@@ -778,14 +776,14 @@ describe.skipIf(!DB_URL)('коррекция рейса задним число�
     const filled = await ctx.app.inject({
       method: 'PUT',
       url: `/api/v1/vehicle-requests/${request.id}/shifts/${ctx.today}`,
-      headers: ctx.admin,
+      ...ctx.admin,
       payload: { startedAt: '08:00', endedAt: '17:00', machineHours: 8, refuel: '', comment: '' },
     });
     expect(filled.statusCode, filled.body).toBe(200);
     const approved = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${request.id}/shifts/${ctx.today}/approval`,
-      headers: ctx.admin,
+      ...ctx.admin,
       payload: { approved: true },
     });
     expect(approved.statusCode, approved.body).toBe(200);
@@ -795,7 +793,7 @@ describe.skipIf(!DB_URL)('коррекция рейса задним число�
     const preview = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/vehicle-routes/${routeId}/correction`,
-      headers: ctx.admin,
+      ...ctx.admin,
     });
     expect(preview.statusCode, preview.body).toBe(200);
     expect(preview.json().shifts).toHaveLength(1);

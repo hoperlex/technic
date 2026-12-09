@@ -17,6 +17,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as S3Ns from '../src/lib/s3';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * The reply intake (ADR 0258): a letter from the mailbox becomes a message of a request's
@@ -79,7 +80,7 @@ vi.mock('../src/lib/s3', async (importOriginal) => {
   };
 });
 
-type Auth = { authorization: string };
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -177,7 +178,7 @@ function internalGet(url: string, token: string | null = TOKEN) {
 }
 
 function portalGet(url: string, auth: Auth) {
-  return ctx.app.inject({ method: 'GET', url, headers: auth, remoteAddress: nextAddress() });
+  return ctx.app.inject({ method: 'GET', url, ...auth, remoteAddress: nextAddress() });
 }
 
 // ── Letters ──
@@ -504,18 +505,11 @@ describe.skipIf(!DB_URL)('replies by mail: the intake of a letter (ADR 0258)', (
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,
-      auth: u.email.includes('inactive') ? { authorization: '' } : await login(u.email),
+      auth: u.email.includes('inactive') ? { cookies: {}, headers: {} } : await login(u.email),
     });
 
     const typeId = (

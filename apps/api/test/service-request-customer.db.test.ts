@@ -9,6 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { pinExecutorScopeOff } from './executor-scope-flag';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * От чьего имени заявка на обслуживание: площадка или отдел (план `docs/department-requests-plan.md`,
@@ -35,9 +36,7 @@ const DB_URL = process.env.TEST_DATABASE_URL;
 const RUN = randomUUID().slice(0, 8);
 const PASSWORD = 'db-test-password-123';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -107,15 +106,8 @@ async function migrate(databaseUrl: string): Promise<void> {
   }
 }
 
-/** Свой адрес на каждый вход: попытки входа ограничены по IP, а учёток здесь четыре. */
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.40.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 function inject(method: 'GET' | 'POST' | 'PATCH', url: string, auth: Auth, payload?: unknown) {
-  return ctx.app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...auth, ...(payload ? { payload } : {}) });
 }
 
 /**
@@ -305,14 +297,7 @@ describe.skipIf(!DB_URL)('заказчик заявки на обслужива�
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
 
     ctx = {

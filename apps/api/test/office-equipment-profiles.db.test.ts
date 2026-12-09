@@ -10,6 +10,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { pinExecutorScopeOff } from './executor-scope-flag';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Разделение набора ИТ-службы на координацию и работу исполнителем — на живой схеме
@@ -100,9 +101,7 @@ function innOf(base9: string): string {
   return `${base9}${(sum % 11) % 10}`;
 }
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -190,31 +189,17 @@ function prepareEnv(databaseUrl: string): void {
   process.env.LOG_LEVEL ??= 'error';
 }
 
-/** Свой адрес на каждый вход: попытки входа ограничены по IP, а входов здесь много. */
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.62.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 function inject(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH',
   url: string,
   auth: Auth,
   payload?: unknown,
 ) {
-  return ctx.app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...auth, ...(payload ? { payload } : {}) });
 }
 
 async function login(email: string): Promise<Auth> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-    remoteAddress: nextAddress(),
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json().accessToken}` };
+  return (await loginWithCookies(ctx.app, { email, password: PASSWORD })).auth();
 }
 
 /** Предпросмотр последствий: им подтверждается именно этот расчёт — так работает и форма. */
@@ -247,7 +232,7 @@ async function revokeGrant(userId: string, grantId: string): Promise<void> {
   const res = await ctx.app.inject({
     method: 'DELETE',
     url: `/api/v1/users/${userId}/grants/${grantId}?expectedImpactHash=${expectedImpactHash}`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
 }
@@ -431,15 +416,15 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
       db,
       closeDb,
       raw,
-      admin: { ...admin, auth: { authorization: '' } },
-      customer: { ...customer, auth: { authorization: '' } },
-      operator: { ...operator, auth: { authorization: '' } },
-      executor: { ...executor, auth: { authorization: '' } },
-      itAdmin: { ...itAdmin, auth: { authorization: '' } },
-      itSite: { ...itSite, auth: { authorization: '' } },
-      office: { ...office, auth: { authorization: '' } },
-      customerB: { ...customerB, auth: { authorization: '' } },
-      serviceUser: { ...serviceUser, auth: { authorization: '' } },
+      admin: { ...admin, auth: { cookies: {}, headers: {} } },
+      customer: { ...customer, auth: { cookies: {}, headers: {} } },
+      operator: { ...operator, auth: { cookies: {}, headers: {} } },
+      executor: { ...executor, auth: { cookies: {}, headers: {} } },
+      itAdmin: { ...itAdmin, auth: { cookies: {}, headers: {} } },
+      itSite: { ...itSite, auth: { cookies: {}, headers: {} } },
+      office: { ...office, auth: { cookies: {}, headers: {} } },
+      customerB: { ...customerB, auth: { cookies: {}, headers: {} } },
+      serviceUser: { ...serviceUser, auth: { cookies: {}, headers: {} } },
       serviceCounterpartyId,
       objectId,
       objectBId,
@@ -1015,7 +1000,7 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
     const removed = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/service-requests/${request.id}`,
-      headers: ctx.operator.auth,
+      ...ctx.operator.auth,
     });
     expect(removed.statusCode, removed.body).toBe(200);
 
@@ -1033,7 +1018,7 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
       const purge = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/service-requests/${request.id}/purge`,
-        headers: auth,
+        ...auth,
       });
       expect(purge.statusCode, `${who}, уничтожение: ${purge.body}`).toBe(403);
     }
@@ -1051,7 +1036,7 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
     const unitGone = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/office-equipment/${unitId}`,
-      headers: ctx.operator.auth,
+      ...ctx.operator.auth,
     });
     expect(unitGone.statusCode, unitGone.body).toBe(200);
 
@@ -1067,7 +1052,7 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
       const purge = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/office-equipment/${unitId}/purge`,
-        headers: auth,
+        ...auth,
       });
       expect(purge.statusCode, `${who}, уничтожение единицы: ${purge.body}`).toBe(403);
     }
@@ -1240,7 +1225,7 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
     const deleteForeign = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/service-requests/${foreignB.id}`,
-      headers: ctx.office.auth,
+      ...ctx.office.auth,
     });
     expect(deleteForeign.statusCode, deleteForeign.body).toBe(403);
 
@@ -1297,7 +1282,7 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
     const detachMine = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/service-requests/${mine.id}/files/${fileMine}`,
-      headers: ctx.office.auth,
+      ...ctx.office.auth,
     });
     expect(detachMine.statusCode, detachMine.body).toBe(200);
 
@@ -1322,7 +1307,7 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
     const deleteMine = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/service-requests/${mine.id}`,
-      headers: ctx.office.auth,
+      ...ctx.office.auth,
     });
     expect(deleteMine.statusCode, deleteMine.body).toBe(200);
   });
@@ -1419,7 +1404,7 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
     const dropForeign = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/service-requests/${foreign.id}`,
-      headers: ctx.itAdmin.auth,
+      ...ctx.itAdmin.auth,
     });
     expect(dropForeign.statusCode, dropForeign.body).toBe(403);
 
@@ -1469,7 +1454,7 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
     const dropMine = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/service-requests/${mine.id}`,
-      headers: ctx.itSite.auth,
+      ...ctx.itSite.auth,
     });
     expect(dropMine.statusCode, dropMine.body).toBe(200);
 
@@ -1499,7 +1484,7 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
     const dropOurs = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/service-requests/${ours.id}`,
-      headers: ctx.itAdmin.auth,
+      ...ctx.itAdmin.auth,
     });
     expect(dropOurs.statusCode, dropOurs.body).toBe(200);
   });
@@ -1553,7 +1538,7 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
     const detach = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/service-requests/${foreign.id}/files/${act}`,
-      headers: ctx.itAdmin.auth,
+      ...ctx.itAdmin.auth,
     });
     expect(detach.statusCode, detach.body).toBe(200);
 
@@ -1594,7 +1579,7 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
     const dropAdmin = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/service-requests/${forAdmin.id}`,
-      headers: ctx.admin.auth,
+      ...ctx.admin.auth,
     });
     expect(dropAdmin.statusCode, dropAdmin.body).toBe(200);
 
@@ -1631,7 +1616,7 @@ describe.skipIf(!DB_URL)('профили модуля «Орг.техника»:
     const dropOperator = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/service-requests/${foreignB.id}`,
-      headers: ctx.itSite.auth,
+      ...ctx.itSite.auth,
     });
     expect(dropOperator.statusCode, dropOperator.body).toBe(200);
   });

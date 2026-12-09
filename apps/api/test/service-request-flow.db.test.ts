@@ -19,6 +19,7 @@ import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
 import { pinExecutorScopeOff } from './executor-scope-flag';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Заявка на обслуживание оргтехники от заведения до гарантийного обращения (ADR 0085, план §5) —
@@ -62,9 +63,7 @@ const PASSWORD = 'db-test-password-123';
 /** День закрытия работ — сегодня по Москве: от него сервер отсчитывает гарантии строк. */
 const TODAY = moscowDateKeyOf(new Date());
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -270,7 +269,7 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: auth,
+    ...auth,
     // Свой адрес на каждый запрос — по той же причине, что и у входа: общий ограничитель считает
     // 300 обращений в минуту с адреса (`app.ts`), а один этот файл проходит цикл заявки полтора
     // десятка раз. С общего адреса он упирался бы в 429 на середине — и падение выглядело бы как
@@ -888,14 +887,7 @@ describe.skipIf(!DB_URL)('обслуживание оргтехники: скв�
     const app = await buildApp();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,

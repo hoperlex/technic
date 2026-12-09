@@ -17,6 +17,7 @@ import type { InjectOptions, LightMyRequestResponse } from 'fastify';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type CookieSession, type RequestAuth } from './cookie-session';
 
 /**
  * **ОБЛАСТЬ ИСПОЛНИТЕЛЯ ЗА РУБИЛЬНИКОМ** — серверная половина решений Р3, Р5, Р7, Р9–Р11 плана
@@ -82,7 +83,7 @@ const REQUESTS = '/api/v1/service-requests';
 const CANDIDATES = '/api/v1/office-equipment-candidates';
 const EXECUTOR_SCOPE = 'service_request_executor_scope';
 
-type Auth = { authorization: string };
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -215,7 +216,8 @@ function inject(
   const options: InjectOptions = {
     method,
     url,
-    headers: { ...auth, ...headers },
+    cookies: auth.cookies,
+    headers: { ...auth.headers, ...headers },
     remoteAddress: nextAddress(),
   };
   if (payload !== undefined) options.payload = payload as InjectOptions['payload'];
@@ -472,15 +474,8 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
     await app.ready();
 
     const login = async (user: { id: string; email: string }): Promise<TestUser> => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        remoteAddress: nextAddress(),
-        payload: { email: user.email, password: PASSWORD },
-      });
-      if (res.statusCode !== 200) throw new Error(`вход ${user.email}: ${res.body}`);
-      const token = (res.json() as { accessToken: string }).accessToken;
-      return { ...user, auth: { authorization: `Bearer ${token}` } };
+      const session = await loginWithCookies(app, { email: user.email, password: PASSWORD });
+      return { ...user, auth: session.auth() };
     };
 
     ctx = {
@@ -1731,8 +1726,10 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
      * one transaction on its own connection.
      *
      * The block stands LAST in the file on purpose: the switch raises `auth_version` of four
-     * subjects, and every token issued before it is refused afterwards. The bumped subjects are
-     * logged in again at the end, so a case added below still has working sessions.
+     * subjects. A cookie session is not revoked by it (ADR 0261, decision 7), but every response to
+     * those subjects carries `X-Auth-Changed` until they read `/auth/me`. The bumped subjects are
+     * logged in again at the end, so a case added below starts from a session that already knows
+     * the new version.
      */
     const MIGRATION_SUFFIX = '_service_request_executor_scope_enable.sql';
 
@@ -1788,24 +1785,9 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
       return { isEnabled: res.rows[0]!.is_enabled, updatedAt: res.rows[0]!.updated_at };
     }
 
-    /** A session the way a tab holds it: the access token and the refresh cookie. */
-    async function openSession(
-      user: TestUser,
-    ): Promise<{ auth: Auth; cookies: Record<string, string> }> {
-      const res = await ctx.app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        remoteAddress: nextAddress(),
-        payload: { email: user.email, password: PASSWORD },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      const cookies = Object.fromEntries(
-        (res.cookies as { name: string; value: string }[]).map((c) => [c.name, c.value]),
-      );
-      return {
-        auth: { authorization: `Bearer ${(res.json() as { accessToken: string }).accessToken}` },
-        cookies,
-      };
+    /** A session the way a tab holds it: the session cookie and the CSRF pair (ADR 0261). */
+    function openSession(user: TestUser): Promise<CookieSession> {
+      return loginWithCookies(ctx.app, { email: user.email, password: PASSWORD });
     }
 
     it('база, доведённая до миграции, приезжает с включённым ключом', () => {
@@ -1816,7 +1798,7 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
       await setExecutorScope(false);
       const tab = await openSession(ctx.sysadmin);
       // Before the switch the system administrator sees the company, foreign requests included.
-      expect(await listIds(tab.auth)).toEqual(
+      expect(await listIds(tab.auth())).toEqual(
         expect.arrayContaining([fx.foreign, fx.contractor, fx.pastExecOnly, fx.past]),
       );
       const before = await authVersions();
@@ -1834,22 +1816,25 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
         expect(after.get(id), id).toBe(holders.has(id) ? version + 1 : version);
       }
 
-      // The open tab: its token is refused, the silent refresh brings the key in `features`.
-      const stale = await inject('GET', `${REQUESTS}?pageSize=200`, tab.auth);
-      expect(stale.statusCode, stale.body).toBe(401);
-      const refreshed = await ctx.app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/refresh',
+      // The open tab: a cookie session is not refused for a bump that revokes nothing — the response
+      // carries `X-Auth-Changed` and the tab re-reads `/auth/me`, which brings the key in `features`
+      // (ADR 0261, decisions 5 and 7). Bearer would have answered 401 here and gone through refresh.
+      const stale = await inject('GET', `${REQUESTS}?pageSize=200`, tab.auth());
+      expect(stale.statusCode, stale.body).toBe(200);
+      expect(stale.headers['x-auth-changed']).toBe('1');
+      const me = await ctx.app.inject({
+        method: 'GET',
+        url: '/api/v1/auth/me',
         remoteAddress: nextAddress(),
-        cookies: tab.cookies,
+        ...tab.auth(),
       });
-      expect(refreshed.statusCode, refreshed.body).toBe(200);
-      const session = refreshed.json() as { accessToken: string; user: AuthUser };
-      expect(session.user.features).toContain(EXECUTOR_SCOPE);
+      expect(me.statusCode, me.body).toBe(200);
+      expect((me.json() as AuthUser).features).toContain(EXECUTOR_SCOPE);
+      expect(me.headers['x-auth-changed']).toBeUndefined();
 
-      // Smoke: the refreshed session sees exactly its scope — assigned and authored; the request
+      // Smoke: the re-read session sees exactly its scope — assigned and authored; the request
       // it was taken off (the removed-from trace is written but not read) is gone from the list.
-      const visible = await listIds({ authorization: `Bearer ${session.accessToken}` });
+      const visible = await listIds(tab.auth());
       expect(visible).toEqual(expect.arrayContaining([fx.assigned, fx.authored]));
       for (const other of [fx.foreign, fx.contractor, fx.pastExecOnly, fx.past]) {
         expect(visible).not.toContain(other);
@@ -1869,7 +1854,7 @@ describe.skipIf(!DB_URL)('область исполнителя за рубил�
 
       for (const key of ['sysadmin', 'sysadminB', 'execOnly', 'itOperator'] as const) {
         const fresh = await openSession(ctx[key]);
-        ctx[key] = { ...ctx[key], auth: fresh.auth };
+        ctx[key] = { ...ctx[key], auth: fresh.auth() };
       }
     });
 

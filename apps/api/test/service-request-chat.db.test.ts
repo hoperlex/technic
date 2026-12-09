@@ -20,6 +20,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { pinExecutorScopeOff } from './executor-scope-flag';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Обсуждение заявки на обслуживание оргтехники (ADR 0141,
@@ -107,9 +108,7 @@ BEGIN
 END
 $check$;`;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -192,7 +191,7 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: auth,
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload ? { payload } : {}),
   });
@@ -311,14 +310,8 @@ async function makeNewcomer(tag: string, objectIds: readonly string[]): Promise<
       INSERT INTO user_construction_objects (user_id, construction_object_id)
       VALUES (${id}, ${objectId})`);
   }
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-    remoteAddress: nextAddress(),
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  return { id, email, auth: { authorization: `Bearer ${login.json().accessToken}` } };
+  const session = await loginWithCookies(ctx.app, { email, password: PASSWORD });
+  return { id, email, auth: session.auth() };
 }
 
 // ── Обращения к обсуждению ──
@@ -586,14 +579,7 @@ describe.skipIf(!DB_URL)('обсуждение заявки на обслужи�
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,
