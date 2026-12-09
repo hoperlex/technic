@@ -37,8 +37,8 @@ export const authApi = {
   },
 
   /**
-   * Sign in. The server sets the session cookie (and the CSRF one) and still answers with an access
-   * token for tabs of the previous client; this client ignores it — it holds no credential.
+   * Sign in. The server sets the session cookie (and the CSRF one) and answers with the user only:
+   * the tab holds no credential.
    *
    * The sign-in is confirmed by `/auth/me` before the tab believes it: a cookie that never came
    * back (a server older than this client reads only `Authorization`) would otherwise show the

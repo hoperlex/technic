@@ -337,9 +337,10 @@ export interface AuthUser extends PersonNameParts {
   features?: FeatureFlagKey[];
 }
 
+/**
+ * The answer of sign-in and change-password. The session is the cookie the server sets (ADR 0261);
+ * since stage 1b there is no access token in the body, so the tab has no credential to hold.
+ */
 export interface LoginResult {
-  accessToken: string;
-  /** секунды до истечения access-токена */
-  expiresIn: number;
   user: AuthUser;
 }

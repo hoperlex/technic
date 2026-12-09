@@ -111,9 +111,9 @@ export function departmentUser(
   });
 }
 
-/** Ответ `/auth/login`: токен доступа (вкладка его не читает, ADR 0261) плюс сам пользователь. */
+/** Ответ `/auth/login`: сам пользователь; сессию несут cookie, токена в теле нет (ADR 0261, этап 1b). */
 export function loginResponse(user: AuthUser = authUser()) {
-  return { accessToken: `token-${user.id}`, user };
+  return { user };
 }
 
 /**

@@ -138,8 +138,8 @@ export function isUnsafeMethod(method: string): boolean {
  *
  * The comparison is strict, so `PUBLIC_ORIGIN` drifting from the address people actually open (a
  * server move that left the old or a nip.io host in `prod.env`) refuses EVERY write of the portal,
- * not only reload as before the cookie session. Reads, sign-in and the Bearer path of old tabs keep
- * working, so nothing else notices, and the refusal reads as a lost session. The code
+ * not only reload as before the cookie session. Reads and sign-in keep working, so nothing else
+ * notices, and the refusal reads as a lost session. The code
  * `origin_mismatch` and the warning below name the cause on purpose: the warning carries both values
  * and is the only trace that tells this apart from a cookie that did not arrive; the values are
  * public, so logging them leaks nothing. The runbook's deploy smoke runs the same check from outside.

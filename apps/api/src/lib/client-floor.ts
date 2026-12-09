@@ -32,8 +32,13 @@ import { z } from 'zod';
  * 8 — release 1B of «Не работал» (ADR 0244) opens the reading kind `idle`: a tab older than client
  * contract 8 drops it from its draft and would resend the numbers hidden under the switch as
  * `values`, and shows an idle row as an empty reading.
+ *
+ * 9 — stage 1b of the portal cookie session (ADR 0261, decision 10) refuses `Authorization: Bearer`,
+ * answers `/auth/refresh` with 401, no longer issues or rotates refresh tokens, and requires the CSRF
+ * header on logout. A tab below contract 9 holds an access token and renews it by refresh, so on this
+ * release it would meet a 401 on every request instead of reloading into the cookie client.
  */
-export const REQUIRED_CLIENT_FLOOR = 8;
+export const REQUIRED_CLIENT_FLOOR = 9;
 
 /**
  * What a tab below the floor would hit. Printed by both refusals and rewritten together with
@@ -41,7 +46,7 @@ export const REQUIRED_CLIENT_FLOOR = 8;
  * a reason left over from the previous raise would describe the wrong release.
  */
 export const REQUIRED_CLIENT_FLOOR_REASON =
-  'старые вкладки не знают показания «Не работал»: черновик потеряет отметку и отправит скрытые под ней числа как показания (ADR 0244)';
+  'старые вкладки работают на токене доступа, который сервер больше не принимает: вместо перезагрузки в клиент с cookie-сессией они получат 401 на каждый запрос (ADR 0261, решение 10)';
 
 /**
  * `MIN_CLIENT_CONTRACT` exactly as the API parses it; `src/config.ts` uses this schema, so the

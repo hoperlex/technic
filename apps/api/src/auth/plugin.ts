@@ -1,7 +1,6 @@
 import fp from 'fastify-plugin';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { AUTH_CHANGED_HEADER, can, type Permission } from '@technic/contracts';
-import { config } from '../config';
 import {
   assertCookieOrigin,
   assertCsrfToken,
@@ -19,7 +18,6 @@ import {
   type PortalSessionRow,
 } from './portal-sessions';
 import { loadPrincipal, type Principal } from './principal';
-import { verifyAccessToken } from './tokens';
 
 /**
  * Страж маршрута с пометкой о том, чем именно он проверяет доступ. Пометка нужна не коду,
@@ -43,9 +41,9 @@ import { verifyAccessToken } from './tokens';
 export type AuthzGuard = ((req: FastifyRequest) => Promise<void>) & { authz: string };
 
 /**
- * The portal session a request was authenticated by (ADR 0261); `null` for a Bearer request. The
- * routes that must act on the session (`/auth/me`, change-password) read it here instead of looking
- * the cookie up a second time.
+ * The portal session a request was authenticated by (ADR 0261). The routes that must act on the
+ * session (`/auth/me`, change-password) read it here instead of looking the cookie up a second
+ * time.
  */
 export interface RequestPortalSession {
   id: string;
@@ -58,6 +56,7 @@ export interface RequestPortalSession {
 declare module 'fastify' {
   interface FastifyRequest {
     principal: Principal | null;
+    /** `null` on a route that did not authenticate; every authenticated request has a session. */
     portalSession: RequestPortalSession | null;
   }
   interface FastifyInstance {
@@ -96,59 +95,11 @@ export function requirePrincipal(req: FastifyRequest): Principal {
 }
 
 /**
- * Authenticates by the access token: the path of old tabs, untouched by the cookie session. A
- * session cookie that comes with it is ignored and CSRF does not apply — a Bearer header is not
- * ambient, a page of another site cannot make the browser send it (ADR 0261, decision 5.1).
- */
-async function authenticateBearer(req: FastifyRequest, header: string): Promise<void> {
-  const token = header.slice('Bearer '.length).trim();
-  let payload;
-  try {
-    payload = await verifyAccessToken(token);
-  } catch {
-    throw err.unauthorized('Недействительный токен');
-  }
-  /*
-   * Token epoch (`docs/maintenance-mode-plan.md`, R3 and §4.2). The check does the same work as `av`
-   * below — it revokes what was issued — but it acts ALWAYS, not only in a maintenance window:
-   * zeroing access is useful on its own, and tying it to the portal state in code is not needed.
-   *
-   * It stands before the principal is read because it needs nothing but the token: when the window
-   * is lifted, every tab of the portal arrives at once with dead tokens, and paying a database query
-   * for each to get an answer that is already known is not worth it.
-   *
-   * **The boundary is "less than or equal", and that is not decoration.** `iat` is measured in whole
-   * seconds: with a strict `<` a token issued in the same second the epoch was raised would stay
-   * alive — and that is exactly the second in which the operator closes the portal. The other side
-   * of the same coin lies on the team's side: a new `api` must not start in the epoch's second, or
-   * its very first token is rejected here and the tab goes round "401 → refresh → 401".
-   *
-   * **A token that cannot be dated is rejected with the old ones**: letting it through would leave
-   * alive exactly the tokens the epoch was raised for. This is asked only when an epoch is set: at
-   * the default `0` there is no epoch at all, there is nothing to compare with, and a new reason
-   * for 401 where nobody declared a reset must not appear — the default has to leave the guard's
-   * behaviour unchanged to the last branch.
-   */
-  if (config.auth.epochSince > 0) {
-    if (typeof payload.iat !== 'number' || payload.iat <= config.auth.epochSince) {
-      throw err.unauthorized('Доступ обновлён — войдите заново');
-    }
-  }
-  const principal = await loadPrincipal(payload.sub);
-  if (!principal) throw err.unauthorized('Сессия недействительна');
-  if (principal.authVersion !== payload.av) {
-    throw err.unauthorized('Токен устарел — войдите заново');
-  }
-  req.principal = principal;
-}
-
-/**
  * The slide of the idle deadline (ADR 0261, decision 1), with its cookies: written at most once a
  * minute per session, and only then are both cookies set again, because the browser's copies expire
- * at the old deadline. Returns the deadline the cookies now carry. Shared by `authenticate` and the
- * access-token mint of `/auth/refresh`, which is a cookie request too.
+ * at the old deadline. Returns the deadline the cookies now carry.
  */
-export async function slidePortalSession(
+async function slidePortalSession(
   reply: FastifyReply,
   row: PortalSessionRow,
   rawToken: string,
@@ -172,14 +123,14 @@ export async function slidePortalSession(
  *     the wrong account;
  *  4. for an unsafe method, `X-CSRF-Token`. It needs the session id, so it runs right after the
  *     lookup and before anything is written, which is what makes a refusal safe to retry;
- *  5. the principal, loaded exactly as the Bearer path loads it;
+ *  5. the principal;
  *  6. the slide of the idle deadline (throttled, and the cookies are set again when it was written);
  *  7. `X-Auth-Changed` when the rights are newer than the tab's last report.
  *
  * A refused request writes nothing: every refusal is thrown before step 6.
  *
- * **The epoch does not apply.** `AUTH_EPOCH_SINCE` kills access tokens; this path has none, and the
- * refresh token survives a maintenance window by design (ADR 0157, decision 5).
+ * **The epoch does not apply.** `AUTH_EPOCH_SINCE` kills access tokens; this path has none (ADR
+ * 0157, decision 5).
  *
  * **No cookie is cleared on a 401.** The 401 may come from a race, not from a dead session: another
  * tab replaced the cookie (change-password, an exchange) and this request left with the old one.
@@ -237,12 +188,15 @@ export default fp(
        * if the account changed between them.
        */
       if (req.principal) return;
-      const header = req.headers.authorization;
-      // A Bearer header decides the path alone: a request that carries one never falls back to the
-      // cookie, so the cookie session cannot be used to dodge the epoch or the `av` check.
-      if (header?.startsWith('Bearer ')) {
-        await authenticateBearer(req, header);
-        return;
+      /*
+       * Since stage 1b (ADR 0261, decisions 5 and 10) the access token is not a credential any more:
+       * a request that carries `Authorization: Bearer` is refused, and it never falls back to the
+       * cookie. Falling back would let a client that still sends the header look signed in by its
+       * cookie and hide that it is a stale bundle; and an old tab is shown the refusal, not served.
+       * Stage 1c removes the token code (`tokens.ts`) and its signing keys.
+       */
+      if (req.headers.authorization?.startsWith('Bearer ')) {
+        throw err.unauthorized('Токен доступа больше не принимается — войдите заново');
       }
       await authenticateSession(req, reply);
     });

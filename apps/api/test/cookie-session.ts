@@ -16,8 +16,10 @@ import type { buildApp } from '../src/app';
  * `secure` picks the production (`__Host-`) names; by default the helper follows what the login
  * response itself carried.
  *
- * Roughly 170 other test files still sign in with `Bearer`; they stay on it through stage 1a and
- * move to this helper with stage 1b, when the server refuses Bearer.
+ * Since stage 1b the server refuses `Authorization: Bearer` and login answers with the user only: no
+ * access token in the body, no refresh row, no refresh cookie. This helper is how every API test
+ * signs in. A test that needs the refresh cookie a browser held BEFORE 1b (the exchange) plants a
+ * refresh row itself and attaches the token with `withRefreshToken`.
  */
 
 /** Only `inject` is needed, so a test may pass the app or any narrower stand-in. */
@@ -42,9 +44,13 @@ export interface AuthOptions {
 export interface CookieSession {
   sessionToken: string;
   csrfToken: string;
-  /** The refresh cookie login issued, for old-tab scenarios. */
-  refreshToken: string | null;
-  accessToken: string;
+  /**
+   * A refresh token a test planted for the exchange (`withRefreshToken`). Login issues none since
+   * stage 1b, so it is `null` after `loginWithCookies`. Optional so that older call sites compile.
+   */
+  refreshToken?: string | null;
+  /** Always absent since stage 1b: login answers with no access token. Kept optional for old call sites. */
+  accessToken?: string;
   secure: boolean;
   /** Cookies and headers for `app.inject`, the way the cookie client would send them. */
   auth: (options?: AuthOptions) => RequestAuth;
@@ -58,7 +64,8 @@ export function nextAddress(): string {
 }
 
 export function withCookieSession(
-  session: Pick<CookieSession, 'sessionToken' | 'csrfToken' | 'refreshToken' | 'accessToken'>,
+  session: Pick<CookieSession, 'sessionToken' | 'csrfToken'> &
+    Partial<Pick<CookieSession, 'refreshToken' | 'accessToken'>>,
   secure: boolean,
 ): CookieSession {
   return {
@@ -78,6 +85,11 @@ export function withCookieSession(
       return { cookies, headers };
     },
   };
+}
+
+/** The same browser, now holding a refresh cookie issued before stage 1b (a planted refresh row). */
+export function withRefreshToken(session: CookieSession, refreshToken: string): CookieSession {
+  return withCookieSession({ ...session, refreshToken }, session.secure);
 }
 
 /** Signs in through `POST /auth/login` and returns the cookie session the response set. */
@@ -104,12 +116,7 @@ export async function loginWithCookies(
   const sessionCookie = find(PORTAL_SESSION_COOKIE);
   const csrfCookie = find(PORTAL_CSRF_COOKIE);
   return withCookieSession(
-    {
-      sessionToken: sessionCookie.value,
-      csrfToken: csrfCookie.value,
-      refreshToken: jar.get('refresh_token') ?? null,
-      accessToken: res.json<{ accessToken: string }>().accessToken,
-    },
+    { sessionToken: sessionCookie.value, csrfToken: csrfCookie.value, refreshToken: null },
     sessionCookie.secure,
   );
 }

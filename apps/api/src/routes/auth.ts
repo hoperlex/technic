@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { and, eq, isNull } from 'drizzle-orm';
 import {
@@ -19,38 +19,35 @@ import {
 import { config } from '../config';
 import { db } from '../db/client';
 import { counterparties, persons, users } from '../db/schema';
-import { AppError, err } from '../lib/errors';
+import { err } from '../lib/errors';
 import { writeAudit } from '../lib/audit';
 import {
   assertCookieOrigin,
+  assertCsrfToken,
   assertSameSiteFetch,
   clearPortalSessionCookies,
   clearRefreshCookie,
   readPortalSessionCookie,
   readRefreshCookie,
   setPortalSessionCookies,
-  setRefreshCookie,
 } from '../lib/cookies';
 import { hashPassword, verifyPassword } from '../auth/password';
 import { verifyCaptcha } from '../auth/captcha';
-import { signAccessToken } from '../auth/tokens';
 import {
+  consumeRefreshToken,
   exchangeRefreshForPortalSession,
   findRefreshTokenOwner,
-  issueSignInSessions,
-  RefreshInFlightError,
-  RefreshTokenRefused,
+  issuePortalSession,
   revokeAllForUser,
-  revokeSessionsOnLogout,
-  rotateRefreshSession,
+  revokeSessionOnLogout,
 } from '../auth/sessions';
 import {
   findPortalSessionByToken,
   markReportedAuthVersion,
   portalSessionRefusal,
 } from '../auth/portal-sessions';
-import { loadPrincipal, type Principal } from '../auth/principal';
-import { requirePrincipal, slidePortalSession } from '../auth/plugin';
+import { loadPrincipal } from '../auth/principal';
+import { requirePrincipal } from '../auth/plugin';
 import { makeAuthUser } from '../auth/session-user';
 import {
   approvalDepartmentIdsExpr,
@@ -565,18 +562,11 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
       );
     }
 
-    const accessToken = await signAccessToken({ sub: u.id, role: u.role, av: u.authVersion });
-    // The access token and the refresh cookie are for old tabs, which run the Bearer client until
-    // the client floor of stage 1b; the session cookies are for the cookie client (ADR 0261). Both
-    // sessions are issued in one transaction, and the portal one records the refresh family.
-    // The session cookie the browser already holds is ended in the same transaction: it is about to be
-    // overwritten, and its row would otherwise live on as an orphan.
-    const { refresh, portal } = await issueSignInSessions(
-      u.id,
-      ctx(req),
-      readPortalSessionCookie(req),
-    );
-    setRefreshCookie(reply, refresh.token, refresh.expiresAt);
+    // One portal session and nothing else (ADR 0261, decision 10): no access token in the answer, no
+    // refresh row and no refresh cookie. The session cookie the browser already holds is ended in
+    // the same transaction: it is about to be overwritten, and its row would otherwise live on as an
+    // orphan.
+    const portal = await issuePortalSession(u.id, ctx(req), readPortalSessionCookie(req));
     setPortalSessionCookies(reply, portal);
     await writeAudit({
       actorUserId: u.id,
@@ -584,128 +574,46 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
       entityType: 'user',
       entityId: u.id,
     });
-    return {
-      accessToken,
-      expiresIn: config.auth.accessTtl,
-      user: makeAuthUser(u, await enabledFeatures(db)),
-    };
+    return { user: makeAuthUser(u, await enabledFeatures(db)) };
   });
 
   /**
-   * The answer of `/auth/refresh`: an access token and the user. Built from a principal, which the
-   * rotation path and the session mint both load, so the two answers cannot drift apart.
+   * Retired by stage 1b (ADR 0261, decision 10): nothing is rotated and no access token is minted,
+   * whatever the request carries. The route stays because the `Origin` check must still run first —
+   * the deploy smoke and `deploy/deploy-auto.sh` probe it from outside, and a foreign `Origin` has
+   * to keep answering 403 (a `PUBLIC_ORIGIN` that drifted from the address people open) — and
+   * because an old bundle that still reaches it must get an honest 401, not a 404 that the gate
+   * of the client contract would not explain. The refresh cookie is cleared: after 1b it is only
+   * theft surface, and the exchange is the one way it can still be used.
    */
-  async function accessAnswer(principal: Principal) {
-    const accessToken = await signAccessToken({
-      sub: principal.id,
-      role: principal.role,
-      av: principal.authVersion,
-    });
-    return {
-      accessToken,
-      expiresIn: config.auth.accessTtl,
-      user: makeAuthUser(principal, await enabledFeatures(db)),
-    };
-  }
-
-  /**
-   * Mints an access token from a live portal session cookie — the coexistence fallback of ADR 0261
-   * (decision 6, rule 3), for an old tab whose refresh cookie is gone or whose token was replaced a
-   * moment ago by another tab. No refresh cookie is issued and nothing is rotated.
-   *
-   * `null` means "no usable session", and the caller keeps its own refusal. A session counts only
-   * when it is live and `method = password` (`portalSessionRefusal` refuses `sso`: the Bearer guard
-   * never reads the session row, so a token minted from an su10 session would dodge its recheck, the
-   * `idle` answer and its end — ADR 0261, decision 6). `familyId`, when given, demands the session
-   * was born with that refresh family: a replaced token's family says which browser asks.
-   *
-   * It is a cookie-authenticated request like any other, so the `Sec-Fetch-Site` refusal applies;
-   * the exact `Origin` check ran at the top of the route. CSRF does not: the old client sends no
-   * such header, and the response is an access token that a foreign page cannot read.
-   */
-  async function mintFromPortalSession(
-    req: FastifyRequest,
-    reply: FastifyReply,
-    familyId?: string,
-  ) {
-    const rawSession = readPortalSessionCookie(req);
-    if (!rawSession) return null;
-    assertSameSiteFetch(req);
-    const row = await findPortalSessionByToken(rawSession);
-    const now = new Date();
-    if (!row || portalSessionRefusal(row, now)) return null;
-    if (familyId !== undefined && row.refreshFamilyId !== familyId) return null;
-    const principal = await loadPrincipal(row.userId);
-    if (!principal) throw err.unauthorized('Сессия недействительна');
-    await slidePortalSession(reply, row, rawSession, now);
-    return accessAnswer(principal);
-  }
-
   r.post('/refresh', { config: authRateLimit }, async (req, reply) => {
     assertCookieOrigin(req);
-    const raw = readRefreshCookie(req);
-    if (!raw) {
-      // No refresh cookie at all: an old tab may still hold a live session cookie.
-      const minted = await mintFromPortalSession(req, reply);
-      if (minted) return minted;
-      throw err.unauthorized('Отсутствует refresh-токен');
-    }
-    let rotated;
-    try {
-      rotated = await rotateRefreshSession(raw, ctx(req));
-    } catch (e) {
-      if (e instanceof RefreshInFlightError) {
-        // Replaced a moment ago by another tab. The cookie is KEPT: its successor is on its way
-        // from that tab, and dropping the cookie here would delete it. The answer is a 503 the old
-        // client survives, unless this browser's session of the same family can mint the token.
-        const minted = await mintFromPortalSession(req, reply, e.familyId);
-        if (minted) return minted;
-        throw e;
-      }
-      /*
-       * Only the server's verdict on the token drops the cookie. A failure on the way to it (the
-       * database did not answer, the rotation rolled back) leaves the token exactly as valid as it
-       * was, and dropping the cookie then logged out everyone who reloaded a page during a failover.
-       * A deadline during COMMIT is the one ambiguous case: if the rotation did land, the kept token
-       * reads as reuse on the next refresh and ends the session, which is no worse than before.
-       */
-      if (e instanceof AppError) clearRefreshCookie(reply);
-      // An unknown or expired token may fall back to a session cookie; a REUSED one never does: the
-      // family was just revoked as stolen, and a session that survived it must not mint.
-      if (e instanceof RefreshTokenRefused && e.reason !== 'reused') {
-        const minted = await mintFromPortalSession(req, reply);
-        if (minted) return minted;
-      }
-      throw e;
-    }
-    const principal = await loadPrincipal(rotated.userId);
-    if (!principal) {
-      clearRefreshCookie(reply);
-      throw err.unauthorized('Сессия недействительна');
-    }
-    setRefreshCookie(reply, rotated.token, rotated.expiresAt);
-    return accessAnswer(principal);
+    clearRefreshCookie(reply);
+    throw err.unauthorized('Обновление токена больше не поддерживается — войдите заново');
   });
 
   /**
-   * The exchange (ADR 0261, decision 6, rule 2): a browser that holds a refresh cookie and no
-   * usable session cookie trades it for a portal session. 204 on success and on the no-op below;
-   * every refusal is a 401 with its own code. Guarded like `/auth/refresh` — the exact `Origin`
-   * check and the `Sec-Fetch-Site` refusal; no CSRF token, because the session does not exist yet.
-   * It is NOT exempt from the maintenance gate: the web bootstrap never reaches it during a window.
+   * The exchange (ADR 0261, decisions 6 and 10): a browser that holds a refresh cookie issued
+   * before stage 1b trades it for a portal session. 204 on success and on the no-op below; every
+   * refusal is a 401 with its own code. Guarded like `/auth/refresh` — the exact `Origin` check and
+   * the `Sec-Fetch-Site` refusal; no CSRF token, because the session does not exist yet. It is NOT
+   * exempt from the maintenance gate: the web bootstrap never reaches it during a window.
    *
-   * What it does, in order:
+   * The token is CONSUMED, never rotated: every 204 clears the refresh cookie, and no refresh token
+   * is issued. What it does, in order:
    *  - no refresh cookie, or a token no row has, or an expired one: 401 `no_session` (the dead
    *    cookie is cleared; a missing one is not there to clear);
-   *  - a session cookie that resolves to a LIVE row of the same user: nothing to do, a parallel tab
-   *    has already done it — 204, no rotation, no new row. A dead or unknown session cookie counts
-   *    as absent; a live row of ANOTHER user does not block the exchange, which replaces it;
-   *  - an account that does not pass the checks of `/auth/refresh` (archived, deactivated, a closed
-   *    driver card): 401, nothing rotated;
-   *  - otherwise the token is rotated within its family, a portal session bound to the family is
-   *    created in the same transaction, and the new refresh cookie and both session cookies are set.
-   *    A token replaced less than 30 s ago answers 401 `refresh_in_flight` and keeps the cookie; a
-   *    token replaced earlier is reuse — the family and its portal sessions are revoked.
+   *  - a session cookie that resolves to a LIVE row of the same user: nothing to create, a parallel
+   *    tab has already done it — the token is consumed (`replaced_by` is that session), the cookie
+   *    cleared, 204. A dead or unknown session cookie counts as absent; a live row of ANOTHER user
+   *    does not block the exchange, which replaces it;
+   *  - an account that does not pass the checks of `loadPrincipal` (archived, deactivated, a closed
+   *    driver card): 401, nothing consumed;
+   *  - otherwise a portal session is created without a refresh family, the token is consumed in the
+   *    same transaction, and the session cookies are set. A token consumed less than 30 s ago
+   *    answers 401 `refresh_in_flight` and revokes nothing; one consumed earlier is reuse — the
+   *    family's refresh rows (and the portal sessions born with it) are revoked and the answer is a
+   *    plain 401. The new session is not reached by that (decision 10, «The price»).
    */
   r.post('/session', { config: authRateLimit }, async (req, reply) => {
     assertCookieOrigin(req);
@@ -722,11 +630,15 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     if (rawSession) {
       const row = await findPortalSessionByToken(rawSession);
       if (row && row.userId === owner.userId && !portalSessionRefusal(row, new Date())) {
+        // A parallel tab has already exchanged. The refresh token has nothing left to do, and after
+        // 1b a token left alive is only theft surface.
+        await consumeRefreshToken(raw, row.id);
+        clearRefreshCookie(reply);
         return reply.code(204).send();
       }
     }
 
-    // Before the rotation, so that a dead account costs no state change.
+    // Before anything is consumed, so that a dead account costs no state change.
     const principal = await loadPrincipal(owner.userId);
     if (!principal) {
       clearRefreshCookie(reply);
@@ -736,11 +648,11 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     const outcome = await exchangeRefreshForPortalSession(raw, ctx(req), rawSession);
     switch (outcome.kind) {
       case 'exchanged':
-        setRefreshCookie(reply, outcome.refresh.token, outcome.refresh.expiresAt);
+        clearRefreshCookie(reply);
         setPortalSessionCookies(reply, outcome.portal);
         return reply.code(204).send();
       case 'in_flight':
-        // The cookie stays: the successor is on its way from the tab that rotated.
+        // Nothing to keep or clear: the winner's answer clears the cookie.
         throw err.refreshInFlight();
       case 'reused':
         clearRefreshCookie(reply);
@@ -753,17 +665,26 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /**
-   * Logout passes on the `Origin` check alone: an old tab sends no CSRF header, and a forced logout
-   * is the mildest thing a forged request could do. It ends the refresh family of the refresh
-   * cookie, the portal sessions born with that family and the portal session of the session cookie,
-   * and clears all three cookies whatever it found.
+   * Logout (ADR 0261, decisions 3 and 10). A request with a LIVE session cookie is a cookie
+   * request like any other unsafe one and needs the CSRF header; then the session (and the refresh
+   * family a 1a session was born with) is revoked. A request with no live session — no cookie, a dead
+   * or unknown one — has nothing to authenticate and nothing to protect: it revokes nothing and
+   * succeeds, because the person who asked to leave must be able to clear the cookies of a browser
+   * whose session ended. The exact `Origin` check runs first either way. All three cookies are
+   * cleared whatever was found.
+   *
+   * The refresh cookie is not read: a refresh token left alive after 1b is consumed by the exchange
+   * or expires, and a family the session was not born with is not this logout's to end.
    */
   r.post('/logout', async (req, reply) => {
     assertCookieOrigin(req);
-    await revokeSessionsOnLogout({
-      refresh: readRefreshCookie(req),
-      portal: readPortalSessionCookie(req),
-    });
+    const rawSession = readPortalSessionCookie(req);
+    const row = rawSession ? await findPortalSessionByToken(rawSession) : undefined;
+    if (row && !portalSessionRefusal(row, new Date())) {
+      assertSameSiteFetch(req);
+      assertCsrfToken(req, row.id);
+      await revokeSessionOnLogout(row);
+    }
     clearRefreshCookie(reply);
     clearPortalSessionCookies(reply);
     return { ok: true };
@@ -837,13 +758,10 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
       // Both tables: the person's other tabs and devices end here, the current session included.
       await revokeAllForUser(u.id);
 
-      // Fresh sessions keep the person signed in: the access token and the refresh cookie for tabs
-      // that still run the Bearer client, a new portal session and its cookies for the cookie
-      // client. The revoke above also ended the session this very request came with, and the new
-      // cookies replace it in the browser.
-      const accessToken = await signAccessToken({ sub: u.id, role: u.role, av: newAuthVersion });
-      const { refresh, portal } = await issueSignInSessions(u.id, ctx(req));
-      setRefreshCookie(reply, refresh.token, refresh.expiresAt);
+      // A fresh session keeps the person signed in: the revoke above also ended the session this very
+      // request came with, and the new cookies replace it in the browser. Only the portal session —
+      // no access token and no refresh cookie since stage 1b.
+      const portal = await issuePortalSession(u.id, ctx(req));
       setPortalSessionCookies(reply, portal);
       await writeAudit({
         actorUserId: u.id,
@@ -867,11 +785,7 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
           entityId: u.id,
         });
       }
-      return {
-        accessToken,
-        expiresIn: config.auth.accessTtl,
-        user: makeAuthUser({ ...u, mustChangePassword: false }, await enabledFeatures(db)),
-      };
+      return { user: makeAuthUser({ ...u, mustChangePassword: false }, await enabledFeatures(db)) };
     },
   );
 }

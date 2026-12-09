@@ -287,7 +287,9 @@ export const ACCESS_MANIFEST = {
   'POST /api/v1/auth/login': { kind: 'public', why: 'сам вход' },
   'POST /api/v1/auth/logout': {
     kind: 'public',
-    why: 'выход гасит cookie и работает даже с истёкшим токеном',
+    why:
+      'выход гасит cookie и работает без живой сессии; с живой сессией сам проверяет CSRF и ' +
+      'отзывает именно её (ADR 0261, решение 10)',
   },
   'GET /api/v1/auth/me': {
     kind: 'authenticated',
@@ -303,7 +305,9 @@ export const ACCESS_MANIFEST = {
   },
   'POST /api/v1/auth/refresh': {
     kind: 'public',
-    why: 'обновление пары токенов по cookie: доступ истёк, права спрашивать нечем',
+    why:
+      'снят этапом 1b (ADR 0261): всегда 401 после проверки Origin; маршрут остаётся ради ' +
+      'проверки выката и честного ответа старой вкладке, до этапа 1c',
   },
   'POST /api/v1/auth/register': {
     kind: 'public',
@@ -313,7 +317,8 @@ export const ACCESS_MANIFEST = {
     kind: 'public',
     why:
       'exchange of a refresh cookie for a portal session (ADR 0261): the caller has no session ' +
-      'yet, the refresh token is the credential, guarded by Origin and Sec-Fetch-Site',
+      'yet, the refresh token is the credential (consumed by the exchange), guarded by Origin and ' +
+      'Sec-Fetch-Site',
   },
   'POST /api/v1/auth/verify-email': {
     kind: 'public',
