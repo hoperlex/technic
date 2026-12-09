@@ -5,16 +5,20 @@ import { importPKCS8, SignJWT } from 'jose';
 import type { Principal } from '../src/auth/principal';
 
 /**
- * Эпоха токенов: обнуление доступа по `iat` (план `docs/maintenance-mode-plan.md`, Р3 и §4.2).
+ * The token epoch and the access token on the guard after stage 1b (ADR 0261, decisions 5 and 10).
  *
- * Заводилась она ради окна технических работ — в окне меняются данные, а бывает, что и права, и
- * всё это время (до 15 минут, `ACCESS_TOKEN_TTL_SECONDS`) старая вкладка ходит с прежним
- * access-токеном. Но действует она **всегда**, а не только в окне, и проверяется здесь так же.
+ * The epoch (`docs/maintenance-mode-plan.md`, R3 and §4.2) zeroed access by `iat` for the window of
+ * technical works: a tab walked with its old access token for up to 15 minutes
+ * (`ACCESS_TOKEN_TTL_SECONDS`) after data and sometimes rights had changed. The check lived in the
+ * Bearer guard, and the Bearer guard is gone: since 1b a request with `Authorization: Bearer` is
+ * refused with 401 whatever the token says, so there is no epoch left to compare with and nothing
+ * for a stale tab to walk with. The epoch of the cookie session is decision 8 of the ADR: it revokes
+ * no cookie session (`portal-session.db.test.ts` pins that on a live schema).
  *
- * Главный тест файла — **`iat === AUTH_EPOCH_SINCE` отбивается**. Наивное `iat < epoch` выглядит
- * правильным и работает почти во всех случаях: расходятся они ровно в ту секунду, в которую
- * оператор закрывает портал, — то есть в единственную секунду, ради которой обнуление и делается.
- * Найдена граница ревью плана, и без теста она вернулась бы первой же правкой «упростить условие».
+ * What this file keeps: `verifyAccessToken` still hands out `iat` (the module goes with stage 1c,
+ * not before), and the guard refuses EVERY token — one that the epoch would have killed and, which is
+ * the point, one it would have let through. A guard that accepted a fresh valid token would be the
+ * stage 1a guard, and the whole client floor 9 exists to make that impossible to need.
  */
 
 /*
@@ -139,9 +143,8 @@ const probe = (app: FastifyInstance, token: string) =>
     headers: { authorization: `Bearer ${token}` },
   });
 
-describe('verifyAccessToken отдаёт время выдачи', () => {
-  it('`iat` доезжает наружу и совпадает с временем подписи', async () => {
-    // До этого выпуска проверка `iat` выбрасывала, и сверять эпоху было не с чем.
+describe('verifyAccessToken hands out the issue time', () => {
+  it('`iat` reaches the caller and equals the time of signing', async () => {
     const { issue } = await withEpoch(0);
     const before = Math.floor(Date.now() / 1000);
     const { verified } = await issue();
@@ -150,98 +153,48 @@ describe('verifyAccessToken отдаёт время выдачи', () => {
     expect(typeof verified.iat).toBe('number');
     expect(verified.iat).toBeGreaterThanOrEqual(before);
     expect(verified.iat).toBeLessThanOrEqual(after);
-    // Остальная нагрузка не потерялась по дороге.
+    // The rest of the payload was not lost on the way.
     expect(verified.av).toBe(AUTH_VERSION);
   });
 });
 
-describe('граница эпохи', () => {
+describe('a Bearer token is refused whatever the epoch says', () => {
   const EPOCH = 1_757_000_000;
 
-  it('токен старее эпохи отбит 401', async () => {
+  it('a token older than the epoch, at the epoch second, younger, undated: all 401', async () => {
     const { app, token } = await withEpoch(EPOCH);
-    const res = await probe(app, await token(EPOCH - 1));
+    for (const iat of [EPOCH - 1, EPOCH, EPOCH + 1, null]) {
+      const res = await probe(app, await token(iat));
+      expect(res.statusCode, `iat ${String(iat)}`).toBe(401);
+      expect(res.json<{ code: string }>().code).toBe('unauthorized');
+    }
+  });
+
+  it('a fresh, perfectly valid token is a 401 with the epoch raised a minute ago', async () => {
+    // What used to pass after a window was lifted: the epoch is in place and the token is newer.
+    const { app, issue } = await withEpoch(Math.floor(Date.now() / 1000) - 60);
+    const { token } = await issue();
+    expect((await probe(app, token)).statusCode).toBe(401);
+  });
+
+  it('with no epoch at all (the default) the answer is the same', async () => {
+    const { app, issue, token } = await withEpoch(0);
+    expect((await probe(app, (await issue()).token)).statusCode).toBe(401);
+    // `iat = 0` and a missing `iat` were the default's special cases; they are not special any more.
+    expect((await probe(app, await token(0))).statusCode).toBe(401);
+    expect((await probe(app, await token(null))).statusCode).toBe(401);
+  });
+
+  it('a request with no credentials at all is the same plain 401', async () => {
+    const { app } = await withEpoch(0);
+    const res = await app.inject({ method: 'GET', url: '/api/v1/probe' });
     expect(res.statusCode).toBe(401);
     expect(res.json<{ code: string }>().code).toBe('unauthorized');
   });
 
-  /**
-   * Та самая граница. `iat` измеряется целыми секундами: при строгом `<` токен, выданный в ту же
-   * секунду, в которую поднята эпоха, остался бы живым — а это ровно секунда, в которую оператор
-   * закрывает портал.
-   */
-  it('токен, выданный В секунду эпохи, отбит тоже', async () => {
-    const { app, token } = await withEpoch(EPOCH);
-    const res = await probe(app, await token(EPOCH));
-    expect(res.statusCode).toBe(401);
-  });
-
-  it('токен моложе эпохи проходит', async () => {
-    const { app, token } = await withEpoch(EPOCH);
-    const res = await probe(app, await token(EPOCH + 1));
-    expect(res.statusCode).toBe(200);
-    expect(res.json<{ id: string }>().id).toBe(USER_ID);
-  });
-
-  /**
-   * Токен, который нельзя датировать, отбивается вместе со старыми: пропустить его значило бы
-   * оставить в живых ровно те токены, ради которых эпоху и поднимали.
-   */
-  it('токен без `iat` отбит при поднятой эпохе', async () => {
-    const { app, token } = await withEpoch(EPOCH);
-    const res = await probe(app, await token(null));
-    expect(res.statusCode).toBe(401);
-  });
-
-  it('нечисловой `iat` неотличим от его отсутствия', async () => {
-    const { app } = await withEpoch(EPOCH);
-    const key = await importPKCS8(PRIVATE_KEY_PEM, 'EdDSA');
-    const { config } = await import('../src/config');
-    // `iat` строкой jose при проверке не отвергает — отвергнуть обязан страж.
-    const token = await new SignJWT({ role: 'admin', av: AUTH_VERSION, iat: 'позавчера' })
-      .setProtectedHeader({ alg: 'EdDSA', kid: config.auth.kid })
-      .setSubject(USER_ID)
-      .setIssuer(config.auth.issuer)
-      .setAudience(config.auth.audience)
-      .setExpirationTime('15m')
-      .sign(key);
-
-    const res = await probe(app, token);
-    expect(res.statusCode).toBe(401);
-  });
-
-  it('свежий боевой токен проходит при эпохе, поднятой минуту назад', async () => {
-    // Сценарий снятия окна: эпоха уже стоит, а токен выдан после неё.
-    const { app, issue } = await withEpoch(Math.floor(Date.now() / 1000) - 60);
-    const { token } = await issue();
-    const res = await probe(app, token);
-    expect(res.statusCode).toBe(200);
-  });
-});
-
-describe('умолчание: эпохи нет — страж прежний', () => {
-  it('боевой токен проходит', async () => {
-    const { app, issue } = await withEpoch(0);
-    const { token } = await issue();
-    expect((await probe(app, token)).statusCode).toBe(200);
-  });
-
-  it('токен с `iat = 0` проходит: `0` — это «эпохи нет», а не «эпоха в нуле»', async () => {
-    // Сравнение `iat <= 0`, выполненное при умолчании, отбивало бы такой токен — и умолчание
-    // перестало бы быть безобидным. Поэтому сверка спрашивается только при поднятой эпохе.
-    const { app, token } = await withEpoch(0);
-    expect((await probe(app, await token(0))).statusCode).toBe(200);
-  });
-
-  it('токен без `iat` при умолчании проходит', async () => {
-    /*
-     * Сверка целиком спрашивается только при поднятой эпохе: пока обнуления никто не объявлял,
-     * сравнивать не с чем, и заводить новый повод для 401 нельзя — умолчание обязано оставить
-     * стража прежним до последней ветки. Проверяется это отдельно ещё и потому, что на такой
-     * токен опираются двойники соседних тестов: подменённый `verifyAccessToken` отдаёт нагрузку
-     * без `iat`, и безусловный отказ обрушил бы их все, ничего не сказав про эпоху.
-     */
-    const { app, token } = await withEpoch(0);
-    expect((await probe(app, await token(null))).statusCode).toBe(200);
+  it('a malformed token does not matter either: the header alone decides', async () => {
+    const { app } = await withEpoch(0);
+    expect((await probe(app, 'not-a-token')).statusCode).toBe(401);
+    expect((await probe(app, '')).statusCode).toBe(401);
   });
 });

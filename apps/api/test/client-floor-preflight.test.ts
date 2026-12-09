@@ -89,17 +89,29 @@ describe('client floor: verdict on the raw prod.env value', () => {
   });
 
   /**
-   * The R1 expectation, pinned on purpose. Production runs with a floor of at least
-   * `CONFIRMED_PRODUCTION_FLOOR` (set by the operator before 12.10.2026), so this release must pass
-   * there. A release that raises `REQUIRED_CLIENT_FLOOR` above it fails here — and that is the
-   * point: it may do so only after the floor operation is confirmed on production, and whoever
-   * confirms it updates the number below (ADR 0226, the R1 → floor 7 → R2 sequence).
+   * The expectation of this release, pinned on purpose. A release that raises `REQUIRED_CLIENT_FLOOR`
+   * may do so only after the floor operation is confirmed on production, and whoever confirms it
+   * updates the number below (ADR 0226). Stage 1b of ADR 0261 requires 9: the operator raises the
+   * floor with `deploy-auto --client-floor=9` on the running 1a release, which already serves the
+   * contract-9 bundle, and only then deploys 1b (`docs/runbook.md`, «Portal cookie session»).
    */
-  it('this release passes on the floor confirmed on production', () => {
-    // 8 — raised by the owner with `deploy-auto --client-floor=8` on 06.11.2026, after the
-    // contract-8 bundle of release 0.1.138.0246 was verified served (ADR 0244, release 1B).
-    const CONFIRMED_PRODUCTION_FLOOR = 8;
+  it('this release passes on the floor it requires', () => {
+    const CONFIRMED_PRODUCTION_FLOOR = 9;
+    expect(REQUIRED_CLIENT_FLOOR).toBe(9);
     expect(judgeClientFloor(String(CONFIRMED_PRODUCTION_FLOOR)).kind).toBe('pass');
+  });
+
+  /**
+   * The other side of the same pin: the floor production had before the operation (8, raised on
+   * 06.11.2026 for release 1B of ADR 0244) is below this release. The preflight must refuse a 1b
+   * deploy on it before any migration — with the floor at 8 the old tabs would keep their access
+   * tokens and meet a 401 on every request instead of reloading into the cookie client.
+   */
+  it('refuses a deploy on the previous floor, before the operation of raising it', () => {
+    expect(judgeClientFloor('8').kind).toBe('below');
+    expect(clientFloorPreflight(judgeClientFloor('8'), 9).lines.join('\n')).toMatch(
+      /^ {4}deploy-auto --client-floor=9$/m,
+    );
   });
 });
 

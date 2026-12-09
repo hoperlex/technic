@@ -3,12 +3,15 @@ import type * as Sessions from '../src/auth/sessions';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
- * Login and refresh while the database does not answer (incident of 26.10.2026).
+ * Login, the cookie session and the exchange while the database does not answer (incident of
+ * 26.10.2026).
  *
- * Both used to hang until nginx gave up. Now the pool's deadlines turn the wait into an error, and
+ * They used to hang until nginx gave up. Now the pool's deadlines turn the wait into an error, and
  * the error must reach the browser as 503 with `Retry-After`, a refusal the page can repeat. The
- * main test is the refresh one: a failure on the way to the token's verdict must not drop the
- * cookie, or every page reload during a failover would log the person out.
+ * main tests are the cookie ones: a failure on the way to the verdict on a credential must not drop
+ * the cookie, or every page reload during a failover would log the person out. Since stage 1b of ADR
+ * 0261 the credential is the session cookie (`/auth/me`), and the refresh cookie only reaches the
+ * exchange; `/auth/refresh` never asks the database at all.
  */
 
 vi.hoisted(() => {
@@ -49,10 +52,10 @@ vi.mock('../src/db/client', () => {
   return { db, pingDb: () => Promise.reject(poolDeadline()), pool: { end: async () => {} } };
 });
 
-const rotate = vi.hoisted(() => vi.fn());
+const refreshOwner = vi.hoisted(() => vi.fn());
 vi.mock('../src/auth/sessions', async (importOriginal) => ({
   ...(await importOriginal<typeof Sessions>()),
-  rotateRefreshSession: rotate,
+  findRefreshTokenOwner: refreshOwner,
 }));
 
 let app: FastifyInstance;
@@ -68,7 +71,7 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
-  rotate.mockReset();
+  refreshOwner.mockReset();
 });
 
 /** The `Set-Cookie` that removes the refresh token, if the answer carries one. */
@@ -82,10 +85,20 @@ function refreshCookieCleared(headers: Record<string, unknown>): boolean {
   );
 }
 
-const refresh = () =>
+/** The cookie names of the stand: no `__Host-` prefix outside production. */
+const SESSION_COOKIE = 'technic_session';
+
+/** The `Set-Cookie` that removes the session cookie, if the answer carries one. */
+function sessionCookieTouched(headers: Record<string, unknown>): boolean {
+  const raw = headers['set-cookie'];
+  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  return cookies.some((c) => String(c).startsWith(`${SESSION_COOKIE}=`));
+}
+
+const exchange = () =>
   app.inject({
     method: 'POST',
-    url: '/api/v1/auth/refresh',
+    url: '/api/v1/auth/session',
     cookies: { refresh_token: 'opaque-token' },
   });
 
@@ -102,22 +115,48 @@ describe('database unavailable', () => {
     expect(res.json<{ code: string }>().code).toBe('db_unavailable');
   });
 
-  it('answers refresh with 503 and keeps the refresh cookie', async () => {
-    rotate.mockRejectedValue(poolDeadline());
+  it('answers a session-cookie request with 503 and keeps the session cookie', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/auth/me',
+      cookies: { [SESSION_COOKIE]: 'opaque-session-token' },
+    });
 
-    const res = await refresh();
+    // Not a 401: the guard never got a verdict on the session, and a 401 would end it in the tab.
+    expect(res.statusCode).toBe(503);
+    expect(res.json<{ code: string }>().code).toBe('db_unavailable');
+    expect(sessionCookieTouched(res.headers)).toBe(false);
+  });
+
+  it('answers the exchange with 503 and keeps the refresh cookie', async () => {
+    refreshOwner.mockRejectedValue(poolDeadline());
+
+    const res = await exchange();
 
     expect(res.statusCode).toBe(503);
     expect(res.json<{ code: string }>().code).toBe('db_unavailable');
     expect(refreshCookieCleared(res.headers)).toBe(false);
   });
 
-  it("still drops the cookie on the server's verdict that the token is dead", async () => {
-    const { err } = await import('../src/lib/errors');
-    rotate.mockRejectedValue(err.unauthorized('refresh-токен истёк'));
+  it("still drops the refresh cookie on the server's verdict that the token is unknown", async () => {
+    refreshOwner.mockResolvedValue(null);
 
-    const res = await refresh();
+    const res = await exchange();
 
+    expect(res.statusCode).toBe(401);
+    expect(res.json<{ code: string }>().code).toBe('no_session');
+    expect(refreshCookieCleared(res.headers)).toBe(true);
+  });
+
+  it('answers the retired /auth/refresh with 401 without asking the database', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+      cookies: { refresh_token: 'opaque-token' },
+    });
+
+    // The route reads no credential, so a failover cannot turn it into a 503: it is a plain 401 and
+    // the refresh cookie goes — after stage 1b it is only theft surface.
     expect(res.statusCode).toBe(401);
     expect(refreshCookieCleared(res.headers)).toBe(true);
   });
