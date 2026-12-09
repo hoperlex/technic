@@ -6,6 +6,7 @@ import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as DbSchema from '../src/db/schema';
 import { eq as sqlEq, sql as sqlRaw } from 'drizzle-orm';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Разбор талона на живых маршрутах: слепая перепроверка (Р31) и предложения перераспознавания
@@ -31,7 +32,7 @@ const PASSWORD = 'Blind-Check-1234';
 
 interface Person {
   id: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 interface Ctx {
@@ -78,13 +79,6 @@ async function migrate(databaseUrl: string): Promise<void> {
   }
 }
 
-/** Свой адрес на запрос: вход ограничен десятью попытками в минуту с адреса. */
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 async function newPerson(tag: string): Promise<Person> {
   const { hashPassword } = await import('../src/auth/password');
   const email = `blind-${RUN}-${tag}@example.invalid`;
@@ -101,16 +95,10 @@ async function newPerson(tag: string): Promise<Person> {
       emailVerifiedAt: new Date(),
     })
     .returning({ id: ctx.schema.users.id });
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    remoteAddress: nextAddress(),
-    payload: { email, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
+  const session = await loginWithCookies(ctx.app, { email, password: PASSWORD });
   return {
     id: created!.id,
-    auth: { authorization: `Bearer ${login.json().accessToken as string}` },
+    auth: session.auth(),
   };
 }
 
@@ -158,7 +146,7 @@ async function confirm(requestId: string, ticketId: string): Promise<void> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/waste-requests/${requestId}/tickets/${ticketId}/confirm`,
-    headers: ctx.owner.auth,
+    ...ctx.owner.auth,
     payload: {},
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -168,7 +156,7 @@ async function queueOf(person: Person): Promise<{ id: string; ticketId: string }
   const res = await ctx.app.inject({
     method: 'GET',
     url: '/api/v1/waste-requests/ticket-blind-checks',
-    headers: person.auth,
+    ...person.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json().items as { id: string; ticketId: string }[];
@@ -232,7 +220,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
     const res = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/waste-requests/ticket-blind-checks',
-      headers: ctx.checker.auth,
+      ...ctx.checker.auth,
     });
     // Слепота держится составом ответа, а не вёрсткой: приедь цифры в браузер — и вся метрика
     // зависела бы от того, открыл человек инструменты разработчика или нет.
@@ -248,7 +236,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
     const res = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${requestId}/tickets/${ticketId}/blind-check`,
-      headers: ctx.owner.auth,
+      ...ctx.owner.auth,
       payload: { number: `C${RUN}`.toUpperCase(), issuedOn: '2026-08-17', volumeM3: 20 },
     });
     expect(res.statusCode, res.body).toBe(403);
@@ -261,7 +249,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
     const res = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${requestId}/tickets/${ticketId}/blind-check`,
-      headers: ctx.checker.auth,
+      ...ctx.checker.auth,
       payload: { number: `D${RUN}`.toUpperCase(), issuedOn: '2026-08-17', volumeM3: 20 },
     });
     expect(res.statusCode, res.body).toBe(200);
@@ -277,7 +265,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
     const read = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${requestId}/tickets/${ticketId}/blind-check`,
-      headers: ctx.checker.auth,
+      ...ctx.checker.auth,
       payload: { number: `E${RUN}`.toUpperCase(), issuedOn: '2026-08-17', volumeM3: 28 },
     });
     expect(read.statusCode, read.body).toBe(200);
@@ -287,7 +275,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
     const own = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${requestId}/blind-checks/${blindCheckId}/arbitrate`,
-      headers: ctx.checker.auth,
+      ...ctx.checker.auth,
       payload: { resolvedFields: ['volumeM3'], volumeM3: 20 },
     });
     expect(own.statusCode, own.body).toBe(403);
@@ -295,7 +283,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
     const byOwner = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${requestId}/blind-checks/${blindCheckId}/arbitrate`,
-      headers: ctx.owner.auth,
+      ...ctx.owner.auth,
       payload: { resolvedFields: ['volumeM3'], volumeM3: 20 },
     });
     // Подтвердивший талон — тоже сторона: он уже сказал, что цифры верны.
@@ -304,7 +292,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
     const byArbiter = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${requestId}/blind-checks/${blindCheckId}/arbitrate`,
-      headers: ctx.arbiter.auth,
+      ...ctx.arbiter.auth,
       payload: { resolvedFields: ['volumeM3'], volumeM3: 20 },
     });
     expect(byArbiter.statusCode, byArbiter.body).toBe(200);
@@ -319,7 +307,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
     const read = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${requestId}/tickets/${ticketId}/blind-check`,
-      headers: ctx.checker.auth,
+      ...ctx.checker.auth,
       payload: { number: `H${RUN}X`.toUpperCase(), issuedOn: '2026-08-17', volumeM3: 28 },
     });
     expect(read.json().status).toBe('mismatch');
@@ -327,7 +315,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
     const partial = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${requestId}/blind-checks/${read.json().id as string}/arbitrate`,
-      headers: ctx.arbiter.auth,
+      ...ctx.arbiter.auth,
       payload: { resolvedFields: ['volumeM3'], volumeM3: 20 },
     });
     expect(partial.statusCode, partial.body).toBe(400);
@@ -337,7 +325,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
     const full = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${requestId}/blind-checks/${read.json().id as string}/arbitrate`,
-      headers: ctx.arbiter.auth,
+      ...ctx.arbiter.auth,
       payload: {
         resolvedFields: ['number', 'volumeM3'],
         number: `H${RUN}`.toUpperCase(),
@@ -353,7 +341,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
     const read = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${first.requestId}/tickets/${first.ticketId}/blind-check`,
-      headers: ctx.checker.auth,
+      ...ctx.checker.auth,
       payload: { number: `F${RUN}X`.toUpperCase(), issuedOn: null, volumeM3: null },
     });
     expect(read.statusCode, read.body).toBe(200);
@@ -363,7 +351,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
     const res = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${other.requestId}/blind-checks/${blindCheckId}/arbitrate`,
-      headers: ctx.arbiter.auth,
+      ...ctx.arbiter.auth,
       payload: { resolvedFields: ['number'], number: `F${RUN}`.toUpperCase() },
     });
     // 404, а не 403: «она есть, но не ваша» позволяло бы перебирать чужие заявки номерами.
@@ -401,7 +389,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
       const res = await ctx.app.inject({
         method: 'GET',
         url: '/api/v1/waste-requests/ticket-recognition/health',
-        headers: ctx.owner.auth,
+        ...ctx.owner.auth,
       });
       expect(res.statusCode, res.body).toBe(200);
       expect(res.json().state).toBe('disabled');
@@ -414,7 +402,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
       const res = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/waste-requests/${requestId}/tickets`,
-        headers: ctx.owner.auth,
+        ...ctx.owner.auth,
       });
       expect(res.statusCode, res.body).toBe(200);
       const file = (res.json().files as { fileId: string; status: string; reason: string }[]).find(
@@ -434,7 +422,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
       const res = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/waste-requests/${requestId}/ticket-files/${fileId}/recognize`,
-        headers: ctx.owner.auth,
+        ...ctx.owner.auth,
         payload: {},
       });
       // Постановка задачи при выключенном модуле молча ничего не делает — и без этой проверки
@@ -474,7 +462,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
       const res = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/waste-requests/${requestId}/tickets/${ticketId}`,
-        headers: ctx.owner.auth,
+        ...ctx.owner.auth,
         payload: { volumeM3: 38 },
       });
       expect(res.statusCode, res.body).toBe(200);
@@ -505,7 +493,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
       const res = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/waste-requests/${requestId}/tickets/${ticketId}/dismiss`,
-        headers: ctx.owner.auth,
+        ...ctx.owner.auth,
         payload: {},
       });
       expect(res.statusCode, res.body).toBe(200);
@@ -563,7 +551,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
       const res = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/waste-requests/${requestId}/tickets/${ticketId}/proposal/accept`,
-        headers: ctx.owner.auth,
+        ...ctx.owner.auth,
         payload: {},
       });
       expect(res.statusCode, res.body).toBe(200);
@@ -594,7 +582,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
       const res = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/waste-requests/${requestId}/tickets/${ticketId}/proposal/dismiss`,
-        headers: ctx.owner.auth,
+        ...ctx.owner.auth,
         payload: {},
       });
       expect(res.statusCode, res.body).toBe(200);
@@ -615,7 +603,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
       const res = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/waste-requests/${requestId}/tickets/${ticketId}/proposal/accept`,
-        headers: ctx.owner.auth,
+        ...ctx.owner.auth,
         payload: {},
       });
       expect(res.statusCode, res.body).toBe(400);
@@ -634,7 +622,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
       const conflict = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/waste-requests/${other.requestId}/tickets/${other.ticketId}/proposal/accept`,
-        headers: ctx.owner.auth,
+        ...ctx.owner.auth,
         payload: {},
       });
       expect(conflict.statusCode, conflict.body).toBe(409);
@@ -642,7 +630,7 @@ describe.skipIf(!DB_URL)('слепая перепроверка на живых 
       const withReason = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/waste-requests/${other.requestId}/tickets/${other.ticketId}/proposal/accept`,
-        headers: ctx.owner.auth,
+        ...ctx.owner.auth,
         payload: { duplicateOverrideReason: 'разные книжки перевозчика' },
       });
       expect(withReason.statusCode, withReason.body).toBe(200);

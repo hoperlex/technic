@@ -7,6 +7,7 @@ import { runSeed, snilsOf } from './db-identity';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Талоны заказчиков в журнале путевых листов: чем сейчас стала заявка, на которую лист выписан.
@@ -54,7 +55,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   vehicle: { id: string; typeId: string; categoryId: string | null };
   objectId: string;
   personId: string;
@@ -186,7 +187,7 @@ async function requestInWorkNow(): Promise<{
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -204,7 +205,7 @@ async function requestInWorkNow(): Promise<{
   const approved = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(approved.statusCode, approved.body).toBe(200);
@@ -212,7 +213,7 @@ async function requestInWorkNow(): Promise<{
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -244,7 +245,7 @@ async function talonOf(requestId: string): Promise<{ displayNumber: string; stat
   const journal = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waybills?dateFrom=${ctx.dateFrom}&dateTo=${ctx.dateTo}&pageSize=100`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(journal.statusCode, journal.body).toBe(200);
   const links = journal
@@ -264,12 +265,7 @@ describe.skipIf(!DB_URL)('талоны заказчиков в журнале л
     const { db, closeDb } = await import('../src/db/client');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     // Своя спецтехника с категорией: заявку на тип с категориями сервер без неё не примет, а
     // недельные листы выписываются только на собственную машину.
@@ -297,7 +293,7 @@ describe.skipIf(!DB_URL)('талоны заказчиков в журнале л
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       vehicle: { id: vehicle.id, typeId: vehicle.type_id, categoryId: vehicle.category_id },
       objectId: object.id,
       personId,
@@ -367,7 +363,7 @@ describe.skipIf(!DB_URL)('талоны заказчиков в журнале л
     const cancelled = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}/status`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         status: 'cancelled',
         // Комментарий при отмене играет роль причины — сервер требует его непустым.
@@ -388,7 +384,7 @@ describe.skipIf(!DB_URL)('талоны заказчиков в журнале л
     const active = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/vehicle-requests/${request.id}/driver`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(active.statusCode, active.body).toBe(200);
     expect(active.json()).toMatchObject({
@@ -400,7 +396,7 @@ describe.skipIf(!DB_URL)('талоны заказчиков в журнале л
     const cancelled = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}/status`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         status: 'cancelled',
         comment: 'Работы отменены заказчиком',
@@ -412,7 +408,7 @@ describe.skipIf(!DB_URL)('талоны заказчиков в журнале л
     const historical = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/vehicle-requests/${request.id}/driver`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(historical.statusCode, historical.body).toBe(200);
     expect(historical.json()).toMatchObject({ personId: ctx.personId, phone: DRIVER_PHONE });

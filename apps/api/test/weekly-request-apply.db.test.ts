@@ -18,6 +18,7 @@ import { runSeed, snilsOf } from './db-identity';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Недельная заявка на технику (ADR 0085, план §11 «По базе») — применение визой на живой схеме.
@@ -121,9 +122,7 @@ const RENTAL_SRC_END =
     ? shiftDateKey(SRC_MONTH_END, 1)
     : SRC_END;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -216,13 +215,6 @@ let ctx: Ctx;
  */
 const stampedLessors: { vehicleId: string; lessorId: string }[] = [];
 
-/** Свой адрес на каждый вход: попытки ограничены по IP, а учёток здесь одиннадцать. */
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -241,7 +233,7 @@ function inject(
   auth: Auth,
   payload?: unknown,
 ) {
-  return ctx.app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...auth, ...(payload ? { payload } : {}) });
 }
 
 /**
@@ -796,14 +788,7 @@ describe.skipIf(!DB_URL)('недельная заявка: применение 
     const app = await buildApp();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,

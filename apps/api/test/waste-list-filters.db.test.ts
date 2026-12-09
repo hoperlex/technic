@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Фильтры рабочего списка заявок на вывоз: вид предмета целиком («все контейнеры», «все
@@ -40,7 +41,7 @@ interface Ctx {
   db: typeof AppDb;
   schema: typeof SchemaNs;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   objectId: string;
   contTypeId: string;
@@ -104,7 +105,7 @@ async function list(query: string): Promise<{ ids: string[]; total: number }> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waste-requests?pageSize=200&objectId=${ctx.objectId}&${query}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   const body = res.json() as { items: { id: string }[]; total: number };
@@ -155,19 +156,14 @@ describe.skipIf(!DB_URL)('вывоз: фильтры списка по виду 
       .limit(1);
 
     const app = await buildApp();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     ctx = {
       app,
       db,
       schema,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       adminId: admin!.id,
       objectId: object!.id,
       contTypeId: cont!.id,

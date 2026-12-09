@@ -12,6 +12,7 @@ import {
 // set — the config validates it at import time and throws without it.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Коррекция задним числом: списание бланка прошедшего дня и гонка печати (ADR 0101, Р20 и Р39).
@@ -95,9 +96,9 @@ interface Ctx {
   db: typeof AppDb;
   closeDb: () => Promise<void>;
   /** Три субъекта: у администратора глубина без предела, у диспетчера 30 дней, у менеджера нет прав вовсе. */
-  admin: { authorization: string };
-  dispatcher: { authorization: string };
-  manager: { authorization: string };
+  admin: RequestAuth;
+  dispatcher: RequestAuth;
+  manager: RequestAuth;
   adminId: string;
   vehicle: { id: string; typeId: string; categoryId: string | null };
   objectId: string;
@@ -234,7 +235,7 @@ async function issueWaybillNow(): Promise<Sheet> {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -252,7 +253,7 @@ async function issueWaybillNow(): Promise<Sheet> {
   const approved = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: { approved: true, version: request.version },
   });
   expect(approved.statusCode, approved.body).toBe(200);
@@ -260,7 +261,7 @@ async function issueWaybillNow(): Promise<Sheet> {
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -339,15 +340,11 @@ async function trimPeriod(
   return { periodTo: wednesday, periodToOriginal: sunday };
 }
 
-async function cancel(
-  auth: { authorization: string },
-  id: string,
-  payload: Record<string, unknown>,
-) {
+async function cancel(auth: RequestAuth, id: string, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/waybills/${id}/cancel`,
-    headers: auth,
+    ...auth,
     payload,
   });
 }
@@ -357,7 +354,7 @@ async function journalRow(id: string) {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waybills/${id}`,
-    headers: ctx.admin,
+    ...ctx.admin,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as {
@@ -381,7 +378,7 @@ async function journalHas(id: string, query: Record<string, string>): Promise<bo
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waybills?${params.toString()}`,
-    headers: ctx.admin,
+    ...ctx.admin,
   });
   expect(res.statusCode, res.body).toBe(200);
   return (res.json().items as { id: string }[]).some((row) => row.id === id);
@@ -420,13 +417,7 @@ describe.skipIf(!DB_URL)('коррекция задним числом: спис
     const app = await buildApp();
 
     const login = async (email: string) => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     };
 
     const vehicles = await db.execute<{ id: string; type_id: string; category_id: string | null }>(
@@ -623,7 +614,7 @@ describe.skipIf(!DB_URL)('коррекция задним числом: спис
       const printed = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/waybills/${sheet.id}/print`,
-        headers: ctx.admin,
+        ...ctx.admin,
       });
       expect(printed.statusCode, printed.body).toBe(200);
       expect(printed.headers['content-type']).toContain('application/pdf');
@@ -642,7 +633,7 @@ describe.skipIf(!DB_URL)('коррекция задним числом: спис
         const res = await ctx.app.inject({
           method: 'GET',
           url: `/api/v1/waybills/${raced.id}/print`,
-          headers: ctx.admin,
+          ...ctx.admin,
         });
         expect(res.statusCode, res.body).toBe(409);
         expect(res.json().message).toBe(WAYBILL_CANCELLED_PRINT_MESSAGE);
@@ -654,7 +645,7 @@ describe.skipIf(!DB_URL)('коррекция задним числом: спис
       const row = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/waybills/${raced.id}`,
-        headers: ctx.admin,
+        ...ctx.admin,
       });
       expect((row.json() as { printedAt: string | null }).printedAt).toBeNull();
     }, 180_000);
@@ -675,7 +666,7 @@ describe.skipIf(!DB_URL)('коррекция задним числом: спис
         const res = await ctx.app.inject({
           method: 'POST',
           url: '/api/v1/waybills/print-batch',
-          headers: ctx.admin,
+          ...ctx.admin,
           payload: { ids: [first.id, second.id] },
         });
         expect(res.statusCode, res.body).toBe(409);

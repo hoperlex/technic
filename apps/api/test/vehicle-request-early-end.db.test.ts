@@ -10,6 +10,7 @@ import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as AssignmentCommand from '../src/services/assignment-command';
 import type * as AssignmentEarlyEnd from '../src/services/assignment-early-end';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * ДОСРОЧНОЕ ЗАВЕРШЕНИЕ ЗАКАЗА — три ветви и два предпросмотра, этап Э10 плана
@@ -90,13 +91,13 @@ interface Ctx {
   earlyEnd: typeof AssignmentEarlyEnd;
   adminUserId: string;
   /** Администратор: заводит сцену, а в двух случаях сам просит и сам визирует. */
-  auth: { authorization: string };
+  auth: RequestAuth;
   /**
    * Руководитель строительства своего объекта — единственный субъект автовизы (`approvesOwnRequestOnCreate`)
    * и он же визирует чужие запросы. Ни `waybills.read`, ни `waybills.correct` у роли нет вовсе, и
    * это здесь предмет проверки, а не обстоятельство сцены.
    */
-  chiefAuth: { authorization: string };
+  chiefAuth: RequestAuth;
   objectId: string;
   vehicleId: string;
   vehicleTypeId: string;
@@ -131,14 +132,8 @@ function prepareEnv(databaseUrl: string): void {
 
 // ── Вход и сцена ──
 
-async function login(email: string): Promise<{ authorization: string }> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json().accessToken}` };
+async function login(email: string): Promise<RequestAuth> {
+  return (await loginWithCookies(ctx.app, { email, password: PASSWORD })).auth();
 }
 
 /**
@@ -152,7 +147,7 @@ async function inWork(options: { dateFrom?: string; dateTo?: string } = {}): Pro
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -177,7 +172,7 @@ async function inWork(options: { dateFrom?: string; dateTo?: string } = {}): Pro
   const approved = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(approved.statusCode, approved.body).toBe(200);
@@ -185,7 +180,7 @@ async function inWork(options: { dateFrom?: string; dateTo?: string } = {}): Pro
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       version: (approved.json() as RequestDto).version,
       status: 'confirmed',
@@ -227,7 +222,7 @@ async function reload(id: string, auth = ctx.auth): Promise<RequestDto & Record<
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/${id}`,
-    headers: auth,
+    ...auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as RequestDto & Record<string, unknown>;
@@ -243,7 +238,7 @@ function askPreview(
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${id}/early-end/preview`,
-    headers: auth,
+    ...auth,
     payload,
   });
 }
@@ -256,7 +251,7 @@ function decisionPreview(
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${id}/early-end/decision/preview`,
-    headers: auth,
+    ...auth,
     payload,
   });
 }
@@ -269,7 +264,7 @@ function ask(
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${id}/early-end`,
-    headers: auth,
+    ...auth,
     payload,
   });
 }
@@ -282,7 +277,7 @@ function decide(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${id}/early-end`,
-    headers: auth,
+    ...auth,
     payload,
   });
 }
@@ -393,7 +388,7 @@ async function fillShift(requestId: string, date: string, approved = false): Pro
   const filled = await ctx.app.inject({
     method: 'PUT',
     url: `/api/v1/vehicle-requests/${requestId}/shifts/${date}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { startedAt: '08:00', endedAt: '17:00', machineHours: 8, refuel: '', comment: '' },
   });
   expect(filled.statusCode, filled.body).toBe(200);
@@ -401,7 +396,7 @@ async function fillShift(requestId: string, date: string, approved = false): Pro
   const signed = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/shifts/${date}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true },
   });
   expect(signed.statusCode, signed.body).toBe(200);
@@ -538,8 +533,8 @@ describe.skipIf(!DB_URL)('досрочное завершение заказа: 
       command: await import('../src/services/assignment-command'),
       earlyEnd: await import('../src/services/assignment-early-end'),
       adminUserId: admin!.id,
-      auth: { authorization: '' },
-      chiefAuth: { authorization: '' },
+      auth: { cookies: {}, headers: {} },
+      chiefAuth: { cookies: {}, headers: {} },
       objectId: object.id,
       vehicleId: vehicle.id,
       vehicleTypeId: vehicle.vehicle_type_id,

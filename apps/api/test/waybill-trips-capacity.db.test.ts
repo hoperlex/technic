@@ -15,6 +15,7 @@ import { issueRouteWaybill } from './waybill-issue-helper';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as WaybillCorrectionModule from '../src/services/waybill-correction';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Printed trips, the issue check, and one count of the form's capacity (ADR 0108 items 11, 20, 21;
@@ -83,7 +84,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  admin: { authorization: string };
+  admin: RequestAuth;
   objectId: string;
   objectAddress: string;
   /** Two fleet trucks on 4-P (capacity 7): the target of a correction and both transfer routes. */
@@ -177,7 +178,7 @@ async function createType(kindId: string, suffix: string, form: '4p' | 'leg3'): 
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       kindId,
       code: `${TYPE_PREFIX}_${suffix}`,
@@ -194,7 +195,7 @@ async function approve(request: { id: string; version: number }): Promise<number
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: { approved: true, version: request.version },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -226,7 +227,7 @@ async function freightInProgress(params: {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       requestType: 'freight_transport',
       objectId: ctx.objectId,
@@ -243,7 +244,7 @@ async function freightInProgress(params: {
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -270,7 +271,7 @@ async function routeVersion(routeId: string): Promise<number> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-routes/${routeId}`,
-    headers: ctx.admin,
+    ...ctx.admin,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json().version as number;
@@ -280,7 +281,8 @@ async function routeVersion(routeId: string): Promise<number> {
 async function issueWaybill(routeId: string): Promise<string> {
   const { res } = await issueRouteWaybill({
     app: ctx.app,
-    headers: ctx.admin,
+    headers: ctx.admin.headers,
+    cookies: ctx.admin.cookies,
     routeId,
     payload: { version: await routeVersion(routeId) },
   });
@@ -327,12 +329,7 @@ describe.skipIf(!DB_URL)('ездки листа и ёмкость бланка �
     const { buildApp } = await import('../src/app');
     const { db, closeDb } = await import('../src/db/client');
     const app = await buildApp();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     const trucks = await db.execute<{ id: string; kind_id: string }>(sql`
       SELECT v.id, vt.kind_id
@@ -356,7 +353,7 @@ describe.skipIf(!DB_URL)('ездки листа и ёмкость бланка �
       app,
       db,
       closeDb,
-      admin: { authorization: `Bearer ${login.json().accessToken}` },
+      admin: session.auth(),
       objectId: object.rows[0]!.id,
       objectAddress,
       truckId: first.id,
@@ -424,7 +421,7 @@ describe.skipIf(!DB_URL)('ездки листа и ёмкость бланка �
     const single = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waybills/${waybillId}`,
-      headers: ctx.admin,
+      ...ctx.admin,
     });
     expect(single.statusCode, single.body).toBe(200);
     const sheet = single.json() as WaybillDto;
@@ -448,7 +445,7 @@ describe.skipIf(!DB_URL)('ездки листа и ёмкость бланка �
     const page = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waybills?driverPersonId=${ctx.driverId}&pageSize=100`,
-      headers: ctx.admin,
+      ...ctx.admin,
     });
     expect(page.statusCode, page.body).toBe(200);
     const row = (page.json().items as WaybillDto[]).find((item) => item.id === waybillId);
@@ -473,7 +470,7 @@ describe.skipIf(!DB_URL)('ездки листа и ёмкость бланка �
     const res = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waybills/${waybillId}`,
-      headers: ctx.admin,
+      ...ctx.admin,
     });
     expect(res.statusCode, res.body).toBe(200);
     const sheet = res.json() as WaybillDto;
@@ -509,7 +506,7 @@ describe.skipIf(!DB_URL)('ездки листа и ёмкость бланка �
         const res = await ctx.app.inject({
           method: 'POST',
           url: `/api/v1/vehicle-routes/${routeId}/waybill`,
-          headers: ctx.admin,
+          ...ctx.admin,
           payload: { version: await routeVersion(routeId) },
         });
         // Blockers come before the handshake: no acknowledgement is asked for a sheet that will
@@ -542,7 +539,7 @@ describe.skipIf(!DB_URL)('ездки листа и ёмкость бланка �
     const res = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-routes/${request.routeId}/correction`,
-      headers: ctx.admin,
+      ...ctx.admin,
       payload: {
         version: await routeVersion(request.routeId),
         operationId: crypto.randomUUID(),
@@ -578,7 +575,7 @@ describe.skipIf(!DB_URL)('ездки листа и ёмкость бланка �
     const res = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-routes/${arrived.routeId}/correction/transfer`,
-      headers: ctx.admin,
+      ...ctx.admin,
       payload: {
         operationId: crypto.randomUUID(),
         version: await routeVersion(arrived.routeId),

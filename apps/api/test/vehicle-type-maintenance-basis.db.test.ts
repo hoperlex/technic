@@ -7,6 +7,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Разметка ТО у типа техники (план «Показания техники», Р13; миграция 0147) — на живой схеме,
@@ -45,7 +46,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   kindId: string;
 }
 
@@ -106,7 +107,7 @@ async function createType(over: Record<string, unknown> = {}): Promise<Record<st
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { kindId: ctx.kindId, code: nextCode(), name: 'Тип для разметки ТО', ...over },
   });
   expect(res.statusCode, res.body).toBe(201);
@@ -120,7 +121,7 @@ function patchType(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-types/${id}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload,
   });
 }
@@ -139,7 +140,7 @@ async function summaryOf(vehicleId: string): Promise<Record<string, unknown>> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-maintenance/vehicles/${vehicleId}/summary`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json();
@@ -177,18 +178,13 @@ describe.skipIf(!DB_URL)('разметка ТО у типа техники (жи
     const kind = kinds.rows[0];
     if (!kind) throw new Error('в базе нет вида ТС: миграции не применены');
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     ctx = {
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       kindId: kind.id,
     };
   }, 120_000);
@@ -230,7 +226,7 @@ describe.skipIf(!DB_URL)('разметка ТО у типа техники (жи
     const list = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/vehicle-types',
-      headers: ctx.auth,
+      ...ctx.auth,
       query: { search: String(tracked.code), pageSize: '100' },
     });
     expect(list.statusCode, list.body).toBe(200);

@@ -9,6 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // конфиг проверяет его при импорте и без него падает.
 import type { db as AppDb } from '../src/db/client';
 import type { buildApp } from '../src/app';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Догрузка талонов к выполненной заявке вывоза (ADR 0189): `POST /waste-requests/:id/ticket-files`.
@@ -43,9 +44,7 @@ const PASSWORD = 'db-waste-add-password-123';
 const REQUESTS = '/api/v1/waste-requests';
 const KEY_PREFIX = 'db-waste-tickets-add/';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -107,7 +106,7 @@ function inject(
   auth: Auth,
   payload?: unknown,
 ): Promise<LightMyRequestResponse> {
-  const options: InjectOptions = { method, url, headers: auth, remoteAddress: nextAddress() };
+  const options: InjectOptions = { method, url, ...auth, remoteAddress: nextAddress() };
   if (payload !== undefined) options.payload = payload as InjectOptions['payload'];
   return ctx.app.inject(options);
 }
@@ -252,14 +251,7 @@ describe.skipIf(!DB_URL)('догрузка талонов к выполненн�
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,

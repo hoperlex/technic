@@ -12,6 +12,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as DbSchema from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Исправление года кнопкой подсказки (ADR 0166, п. 6 и п. 7; Р11 и Р12 плана
@@ -48,7 +49,7 @@ const VOLUME = '20';
 
 interface Person {
   id: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 interface Ticket {
@@ -86,13 +87,6 @@ function prepareEnv(databaseUrl: string): void {
   process.env.TICKET_OCR_BLIND_CHECK_RATE = '0';
 }
 
-/** Свой адрес на запрос: вход ограничен десятью попытками в минуту с адреса. */
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 async function newPerson(tag: string): Promise<Person> {
   const { hashPassword } = await import('../src/auth/password');
   const email = `${MARK}-${tag}@example.invalid`;
@@ -109,16 +103,10 @@ async function newPerson(tag: string): Promise<Person> {
       emailVerifiedAt: new Date(),
     })
     .returning({ id: ctx.schema.users.id });
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    remoteAddress: nextAddress(),
-    payload: { email, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
+  const session = await loginWithCookies(ctx.app, { email, password: PASSWORD });
   return {
     id: created!.id,
-    auth: { authorization: `Bearer ${login.json().accessToken as string}` },
+    auth: session.auth(),
   };
 }
 
@@ -184,7 +172,7 @@ async function card(
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waste-requests/${ticket.requestId}/tickets`,
-    headers: ctx.owner.auth,
+    ...ctx.owner.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   const body = res.json() as { tickets: WasteTicketDto[]; checks: WasteTicketCheckDto[] };
@@ -208,7 +196,7 @@ async function patch(
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/waste-requests/${ticket.requestId}/tickets/${ticket.ticketId}`,
-    headers: ctx.owner.auth,
+    ...ctx.owner.auth,
     payload,
   });
   return { statusCode: res.statusCode, body: res.body };
@@ -411,7 +399,7 @@ describe.skipIf(!DB_URL)('исправление года талона по по
     const dismissed = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${ticket.requestId}/tickets/${ticket.ticketId}/dismiss`,
-      headers: ctx.owner.auth,
+      ...ctx.owner.auth,
       payload: {},
     });
     expect(dismissed.statusCode, dismissed.body).toBe(200);
@@ -432,14 +420,14 @@ describe.skipIf(!DB_URL)('исправление года талона по по
     const confirmed = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${ticket.requestId}/tickets/${ticket.ticketId}/confirm`,
-      headers: ctx.owner.auth,
+      ...ctx.owner.auth,
       payload: {},
     });
     expect(confirmed.statusCode, confirmed.body).toBe(200);
     const accepted = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${ticket.requestId}/checks/date_mismatch/accept?subjectKey=${ticket.ticketId}`,
-      headers: ctx.owner.auth,
+      ...ctx.owner.auth,
       payload: { comment: 'Вывозили позже, дата верна' },
     });
     expect(accepted.statusCode, accepted.body).toBe(200);
