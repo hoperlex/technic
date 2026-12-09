@@ -15,6 +15,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * МАССОВЫЕ ДЕЙСТВИЯ НАД ЗАЯВКАМИ — §11.1 (протокол) и §11.2 (операции) плана
@@ -71,9 +72,7 @@ const BULK = `${REQUESTS}/bulk`;
 /** Ящик службы: он и отправитель, и получатель писем модуля — им считается почта пачки. */
 const SERVICE_MAILBOX = `repair-${RUN}@example.invalid`;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -155,7 +154,8 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: { ...auth, ...headers },
+    ...auth,
+    headers: { ...auth.headers, ...headers },
     remoteAddress: nextAddress(),
     ...(payload === undefined ? {} : { payload }),
   });
@@ -447,14 +447,7 @@ describe.skipIf(!DB_URL)('массовые действия над заявка�
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,

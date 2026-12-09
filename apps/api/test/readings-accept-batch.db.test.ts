@@ -17,6 +17,7 @@ import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
 import type * as ReadingsNs from '../src/services/readings';
 import type * as IntakeNs from '../src/services/readings-intake';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Пакетный приём отчётов дня на живой схеме (план «Показания техники», Р8, Р9).
@@ -64,7 +65,7 @@ interface Ctx {
   service: typeof ReadingsNs;
   intake: typeof IntakeNs;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   objectId: string;
   typeId: string;
@@ -306,7 +307,7 @@ async function acceptBatch(reports: { id: string; version: number }[]) {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-readings/reports/accept-batch',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { reports },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -330,12 +331,7 @@ describe.skipIf(!DB_URL)('пакетный приём отчётов дня на
 
     const adminId = await seedAdmin(db, schema);
     const app = await buildApp();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     const objects = await db.execute<{ id: string }>(
       sql`SELECT id FROM construction_objects WHERE is_active LIMIT 1`,
@@ -362,7 +358,7 @@ describe.skipIf(!DB_URL)('пакетный приём отчётов дня на
       service,
       intake,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       adminId,
       objectId: objects.rows[0].id,
       typeId: types.rows[0].id,

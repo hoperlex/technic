@@ -9,6 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * ТРИ РЕШЕНИЯ ПРОВЕРЯЮЩЕГО ПО СООБЩЕНИЮ О ТЕХНИКЕ (план
@@ -72,9 +73,7 @@ const EQUIPMENT = '/api/v1/office-equipment';
 /** Отказ замка приёмки дословно: по тексту видно, что 422 пришёл от Р16, а не от коридора статусов. */
 const ACCEPT_LOCK = 'Сначала дождитесь решения по технике';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -134,7 +133,7 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: auth,
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload === undefined ? {} : { payload }),
   });
@@ -471,14 +470,7 @@ describe.skipIf(!DB_URL)(
       await app.ready();
 
       async function login(email: string): Promise<Auth> {
-        const res = await app.inject({
-          method: 'POST',
-          url: '/api/v1/auth/login',
-          payload: { email, password: PASSWORD },
-          remoteAddress: nextAddress(),
-        });
-        expect(res.statusCode, res.body).toBe(200);
-        return { authorization: `Bearer ${res.json().accessToken}` };
+        return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
       }
       const users = {} as Record<UserTag, TestUser>;
       for (const [tag, user] of Object.entries(raw) as [UserTag, { id: string; email: string }][]) {

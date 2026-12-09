@@ -9,6 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * ПИСЬМА О СООБЩЕНИИ, ЧТО АППАРАТА НЕТ В СПРАВОЧНИКЕ (план
@@ -69,9 +70,7 @@ const COPY_MAILBOX = `copy-${RUN}@example.invalid`;
 const PENDING = 'office_equipment_candidate_pending';
 const DECIDED = 'office_equipment_candidate_decided';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -162,7 +161,8 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: { ...auth, ...headers },
+    ...auth,
+    headers: { ...auth.headers, ...headers },
     remoteAddress: nextAddress(),
     ...(payload === undefined ? {} : { payload }),
   });
@@ -490,20 +490,13 @@ describe.skipIf(!DB_URL)('письма о сообщении, что техни�
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const users = {} as Record<UserTag, TestUser>;
     for (const [tag, user] of Object.entries(raw) as [UserTag, { id: string; email: string }][]) {
       users[tag] =
         tag === 'retired'
-          ? { ...user, auth: { authorization: 'Bearer нет-входа-у-отключённой' } }
+          ? { ...user, auth: { cookies: {}, headers: {} } } // a disabled account cannot sign in
           : { ...user, auth: await login(user.email) };
     }
 

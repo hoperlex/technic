@@ -7,6 +7,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Архив заявок обоих модулей (ADR 0070) — на живой схеме, через настоящие HTTP-пути.
@@ -34,7 +35,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   objectId: string;
   vehicleTypeId: string;
@@ -69,13 +70,6 @@ async function migrate(databaseUrl: string): Promise<void> {
   }
 }
 
-/** Свой адрес на каждый запрос: вход ограничен попытками с одного IP. */
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 /**
  * Заявка вывоза сразу в рабочем статусе: заводится строкой, а не формой. Форма создаёт «Новую», а
  * её удаление до архива не доходит вовсе (hard delete) — архив начинается с заявки, по которой уже
@@ -107,7 +101,7 @@ async function archive(module: 'waste-requests' | 'vehicle-requests', id: string
   const res = await ctx.app.inject({
     method: 'DELETE',
     url: `/api/v1/${module}/${id}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   expect(res.json().mode).toBe('soft');
@@ -126,7 +120,7 @@ async function list(
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/${module}?pageSize=500&${query}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json().items as ListRow[];
@@ -164,13 +158,7 @@ describe.skipIf(!DB_URL)('архив заявок (живая схема)', () =
 
     const { buildApp } = await import('../src/app');
     const app = await buildApp();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      remoteAddress: nextAddress(),
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
 
     const objects = await db.execute<{ id: string }>(
       sql`SELECT id FROM construction_objects WHERE is_active LIMIT 1`,
@@ -189,7 +177,7 @@ describe.skipIf(!DB_URL)('архив заявок (живая схема)', () =
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       adminId,
       objectId: objects.rows[0].id,
       vehicleTypeId: types.rows[0].id,
@@ -279,7 +267,7 @@ describe.skipIf(!DB_URL)('архив заявок (живая схема)', () =
     const res = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/waste-requests/${id}/purge`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 
     expect(res.statusCode, res.body).toBe(200);
@@ -307,7 +295,7 @@ describe.skipIf(!DB_URL)('архив заявок (живая схема)', () =
     const res = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/vehicle-requests/${id}/purge`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 
     expect(res.statusCode, res.body).toBe(200);
@@ -333,7 +321,7 @@ describe.skipIf(!DB_URL)('архив заявок (живая схема)', () =
     const res = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/vehicle-requests/${id}/purge`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 
     expect(res.statusCode, res.body).toBe(409);
@@ -355,7 +343,7 @@ describe.skipIf(!DB_URL)('архив заявок (живая схема)', () =
       const res = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/${module}/${id}/purge`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(res.statusCode, res.body).toBe(409);
       expect(res.json().message).toContain('не в архиве');
@@ -369,7 +357,7 @@ describe.skipIf(!DB_URL)('архив заявок (живая схема)', () =
     const res = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${id}/restore`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 
     expect(res.statusCode, res.body).toBe(200);
@@ -396,7 +384,7 @@ describe.skipIf(!DB_URL)('архив заявок (живая схема)', () =
     const res = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${id}/restore`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 
     // Своей оси у администратора нет, и обе проверки области он проходит насквозь: возврат

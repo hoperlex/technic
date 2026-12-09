@@ -17,6 +17,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * ПЕРЕМЕЩЕНИЕ ОРГТЕХНИКИ ИЗ КАРТОЧКИ ЗАЯВКИ — серверные случаи §9.1 плана
@@ -72,9 +73,7 @@ const REQUESTS = '/api/v1/service-requests';
 /** День переезда: ручка будущим числом не ограничивает, но фикстуре ходить в будущее незачем. */
 const TODAY = new Date().toISOString().slice(0, 10);
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -144,7 +143,7 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: auth,
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload === undefined ? {} : { payload }),
   });
@@ -396,14 +395,7 @@ describe.skipIf(!DB_URL)('перемещение оргтехники из ка�
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,

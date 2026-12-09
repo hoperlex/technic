@@ -14,6 +14,7 @@ import { readWorkbook } from '../src/lib/xlsx';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Деньги ремонта в КАРТОЧКЕ ЕДИНИЦЫ оргтехники: история обслуживания, лента событий и её выгрузка
@@ -72,8 +73,8 @@ const NEIGHBOUR_AMOUNT = '31502.30';
 const FAR_ASSIGNED_AMOUNT = '58210.70';
 const FAR_NEIGHBOUR_AMOUNT = '19844.10';
 
-/** Заголовок входа: у `inject` заголовки — тип с индексной подписью, интерфейс туда не ложится. */
-type Auth = { authorization: string };
+/** What a signed-in request carries: the session cookies and the CSRF header (`./cookie-session`). */
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -152,15 +153,8 @@ async function migrate(databaseUrl: string): Promise<void> {
   }
 }
 
-let requestNo = 0;
-/** Свой адрес каждому входу: у логина есть ограничитель по адресу, и общий на всех его исчерпал бы. */
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.41.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 function inject(method: 'GET' | 'POST' | 'PATCH', url: string, auth: Auth, payload?: unknown) {
-  return ctx.app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...auth, ...(payload ? { payload } : {}) });
 }
 
 /** Карточка единицы: секция «История обслуживания» приходит в ней самой (§8.2). */
@@ -429,14 +423,7 @@ describe.skipIf(!DB_URL)('деньги ремонта в карточке еди
 
     const app = await buildApp();
     const login = async (email: string): Promise<Auth> => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     };
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,
@@ -652,9 +639,9 @@ describe.skipIf(!DB_URL)('деньги ремонта в карточке еди
     expect(cells.every((cell) => !cell.includes(NEIGHBOUR_AMOUNT))).toBe(true);
 
     /*
-     * Снятие назначения тем же токеном: права и назначения не кэшируются в JWT, `loadPrincipal`
-     * перечитывает их на каждом запросе. Без этого шага «назначенный видит сумму» неотличимо от
-     * «держатель `execute` видит суммы всегда».
+     * The assignment is removed under the same session: rights and assignments are not cached in
+     * the session, `loadPrincipal` rereads them on every request. Without this step «the assignee
+     * sees the amount» is indistinguishable from «a holder of `execute` always sees amounts».
      */
     await ctx.db.execute(sql`
       DELETE FROM service_request_executors
@@ -717,8 +704,9 @@ describe.skipIf(!DB_URL)('деньги ремонта в карточке еди
     ).toBe(false);
 
     /*
-     * Снятие назначения тем же токеном: без этого шага «видит по назначению» неотличимо от «видит
-     * по чему-то ещё» — например по площадке аппарата, которая у субъекта своя.
+     * The assignment is removed under the same session: without this step «sees it by assignment»
+     * is indistinguishable from «sees it for another reason» — for instance the unit's site, which
+     * the subject has of its own.
      */
     await ctx.db.execute(sql`
       DELETE FROM service_request_executors
