@@ -16,6 +16,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Серверный каталог полномочий через HTTP, на живой схеме (ADR 0106, этап 3; план §12 и §13.1).
@@ -64,7 +65,7 @@ const PASSWORD = 'db-test-password-123';
 interface Account {
   id: string;
   email: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 interface Ctx {
@@ -120,7 +121,7 @@ async function cleanup(db: typeof AppDb): Promise<void> {
   await db.execute(sql`DELETE FROM grants WHERE code LIKE ${`${GRANT_PREFIX}%`}`);
 }
 
-/** Учётка в базе. Токен ей не нужен: держатель наборов сам в портал не ходит. */
+/** An account in the database. It needs no session: a grant holder does not use the portal itself. */
 async function newUser(role: Role, suffix: string): Promise<{ id: string; email: string }> {
   seq += 1;
   const email = `${EMAIL_PREFIX}-${suffix}-${RUN}-${seq}@example.invalid`;
@@ -144,14 +145,8 @@ async function newUser(role: Role, suffix: string): Promise<{ id: string; email:
 /** Учётка с настоящим входом: каталог ходит под правом, а не под подменённым принципалом. */
 async function newAccount(role: Role, suffix: string): Promise<Account> {
   const user = await newUser(role, suffix);
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email: user.email, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  const { accessToken } = login.json<{ accessToken: string }>();
-  return { ...user, auth: { authorization: `Bearer ${accessToken}` } };
+  const session = await loginWithCookies(ctx.app, { email: user.email, password: PASSWORD });
+  return { ...user, auth: session.auth() };
 }
 
 /**
@@ -179,19 +174,19 @@ function listGrants(account: Account, query = '') {
   return ctx.app.inject({
     method: 'GET',
     url: `/api/v1/grants${query ? `?${query}` : ''}`,
-    headers: account.auth,
+    ...account.auth,
   });
 }
 
 function getGrant(account: Account, id: string) {
-  return ctx.app.inject({ method: 'GET', url: `/api/v1/grants/${id}`, headers: account.auth });
+  return ctx.app.inject({ method: 'GET', url: `/api/v1/grants/${id}`, ...account.auth });
 }
 
 function postGrant(account: Account, body: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: '/api/v1/grants',
-    headers: account.auth,
+    ...account.auth,
     payload: body,
   });
 }
@@ -200,7 +195,7 @@ function patchGrant(account: Account, id: string, body: Record<string, unknown>)
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/grants/${id}`,
-    headers: account.auth,
+    ...account.auth,
     payload: body,
   });
 }
@@ -217,7 +212,7 @@ function previewGrant(account: Account, id: string, body: Record<string, unknown
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/grants/${id}/preview`,
-    headers: account.auth,
+    ...account.auth,
     payload: body,
   });
 }
@@ -238,7 +233,7 @@ async function applyGrantPatch(account: Account, id: string, body: Record<string
 }
 
 function deleteGrant(account: Account, id: string) {
-  return ctx.app.inject({ method: 'DELETE', url: `/api/v1/grants/${id}`, headers: account.auth });
+  return ctx.app.inject({ method: 'DELETE', url: `/api/v1/grants/${id}`, ...account.auth });
 }
 
 /** Набор, созданный маршрутом: дальше его правят и удаляют те же ручки. */
@@ -334,8 +329,8 @@ describe.skipIf(!DB_URL)('каталог назначаемых полномоч
       db,
       schema,
       closeDb,
-      admin: { id: '', email: '', auth: { authorization: '' } },
-      outsider: { id: '', email: '', auth: { authorization: '' } },
+      admin: { id: '', email: '', auth: { cookies: {}, headers: {} } },
+      outsider: { id: '', email: '', auth: { cookies: {}, headers: {} } },
     };
     ctx.admin = await newAccount('admin', 'admin');
     ctx.outsider = await newAccount('dispatcher', 'outsider');

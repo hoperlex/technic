@@ -9,6 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Руководства пользователя на живой схеме (`docs/manuals-plan.md`, этапы 2 и 5).
@@ -51,7 +52,7 @@ const WHOLE_LIST = 'pageSize=500';
 interface Account {
   id: string;
   email: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 interface Ctx {
@@ -124,14 +125,8 @@ async function newAccount(role: Role, suffix: string): Promise<Account> {
       emailVerifiedAt: new Date(),
     })
     .returning({ id: ctx.schema.users.id });
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  const { accessToken } = login.json<{ accessToken: string }>();
-  return { id: created!.id, email, auth: { authorization: `Bearer ${accessToken}` } };
+  const session = await loginWithCookies(ctx.app, { email, password: PASSWORD });
+  return { id: created!.id, email, auth: session.auth() };
 }
 
 // ── Ручки руководств ──
@@ -140,7 +135,7 @@ function listManuals(account: Account, query = WHOLE_LIST) {
   return ctx.app.inject({
     method: 'GET',
     url: `/api/v1/manuals?${query}`,
-    headers: account.auth,
+    ...account.auth,
   });
 }
 
@@ -148,7 +143,7 @@ function postManual(account: Account, body: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: '/api/v1/manuals',
-    headers: account.auth,
+    ...account.auth,
     payload: body,
   });
 }
@@ -157,13 +152,13 @@ function patchManual(account: Account, id: string, body: Record<string, unknown>
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/manuals/${id}`,
-    headers: account.auth,
+    ...account.auth,
     payload: body,
   });
 }
 
 function deleteManual(account: Account, id: string) {
-  return ctx.app.inject({ method: 'DELETE', url: `/api/v1/manuals/${id}`, headers: account.auth });
+  return ctx.app.inject({ method: 'DELETE', url: `/api/v1/manuals/${id}`, ...account.auth });
 }
 
 interface Page {
@@ -251,8 +246,8 @@ describe.skipIf(!DB_URL)('руководства пользователя: ма�
       db,
       schema,
       closeDb,
-      keeper: { id: '', email: '', auth: { authorization: '' } },
-      reader: { id: '', email: '', auth: { authorization: '' } },
+      keeper: { id: '', email: '', auth: { cookies: {}, headers: {} } },
+      reader: { id: '', email: '', auth: { cookies: {}, headers: {} } },
     };
     ctx.keeper = await newAccount('admin', 'keeper');
     ctx.reader = await newAccount('dispatcher', 'reader');

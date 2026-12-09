@@ -6,6 +6,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // Только типы: значения берутся через `await import` после того, как выставлено окружение.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Отладочная отправка письма администратору — через настоящие HTTP-пути, на живой схеме.
@@ -32,7 +33,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   dispatcherId: string;
 }
@@ -72,17 +73,11 @@ async function migrate(databaseUrl: string): Promise<void> {
   }
 }
 
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 async function sendTest(body: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: '/api/v1/admin/mail/test',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: body,
   });
 }
@@ -131,18 +126,13 @@ describe.skipIf(!DB_URL)('отладочная отправка письма (ж
     const app = await buildApp();
     await app.ready();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      remoteAddress: nextAddress(),
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
 
     ctx = {
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${login.json<{ accessToken: string }>().accessToken}` },
+      auth: session.auth(),
       adminId: admin!.id,
       dispatcherId: dispatcher!.id,
     };
@@ -250,7 +240,7 @@ describe.skipIf(!DB_URL)('отладочная отправка письма (ж
     const res = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/admin/mail/test-recipients',
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 
     expect(res.statusCode).toBe(200);

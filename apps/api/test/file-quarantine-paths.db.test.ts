@@ -7,6 +7,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
 import type { buildApp } from '../src/app';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * ВСЕ ПУТИ К ЗАПЕРТОМУ ФАЙЛУ — настоящими ручками, модуль за модулем.
@@ -39,8 +40,8 @@ interface Ctx {
   db: typeof AppDb;
   schema: typeof SchemaNs;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
-  viewerAuth: { authorization: string };
+  auth: RequestAuth;
+  viewerAuth: RequestAuth;
   adminId: string;
   viewerId: string;
   objectId: string;
@@ -144,14 +145,14 @@ async function quarantine(fileId: string): Promise<void> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/files/${fileId}/quarantine`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { reason: 'Судья круга 2: в заявку попал чужой документ с персональными данными' },
   });
   expect(res.statusCode, `постановка в карантин: ${res.body}`).toBe(200);
 }
 
-async function get(url: string, headers = ctx.auth): Promise<{ raw: string; body: unknown }> {
-  const res = await ctx.app.inject({ method: 'GET', url, headers });
+async function get(url: string, auth = ctx.auth): Promise<{ raw: string; body: unknown }> {
+  const res = await ctx.app.inject({ method: 'GET', url, ...auth });
   expect(res.statusCode, `${url}: ${res.body}`).toBe(200);
   return { raw: res.body, body: res.json() };
 }
@@ -264,7 +265,7 @@ async function patchWaste(requestId: string, body: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/waste-requests/${requestId}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { ...body, version: await requestVersion(requestId) },
   });
 }
@@ -393,13 +394,7 @@ describe.skipIf(!DB_URL)('СУДЬЯ круга 2: улика и имя', () => 
     const { buildApp } = await import('../src/app');
     const app = await buildApp();
     const login = async (email: string) => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken as string}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     };
 
     ctx = {
@@ -465,7 +460,7 @@ describe.skipIf(!DB_URL)('СУДЬЯ круга 2: улика и имя', () => 
     const res = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/waste-requests/${requestId}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(res.statusCode, res.body).toBe(200);
 
@@ -528,7 +523,7 @@ describe.skipIf(!DB_URL)('СУДЬЯ круга 2: улика и имя', () => 
     const denied = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/files/${locked.id}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(denied.statusCode, denied.body).toBe(409);
     expect((await fileState(locked.id))?.status).toBe('active');
@@ -536,7 +531,7 @@ describe.skipIf(!DB_URL)('СУДЬЯ круга 2: улика и имя', () => 
     const ok = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/files/${plain.id}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(ok.statusCode, `регресс удаления: ${ok.body}`).toBe(200);
   });
@@ -552,7 +547,7 @@ describe.skipIf(!DB_URL)('СУДЬЯ круга 2: улика и имя', () => 
     const asAuthor = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/files/${locked.id}/download`,
-      headers: ctx.viewerAuth,
+      ...ctx.viewerAuth,
     });
     expect(asAuthor.statusCode, `автор загрузки: ${asAuthor.body}`).toBe(404);
     expect(asAuthor.body, 'имя файла не уходит и в отказе').not.toContain(locked.filename);
@@ -560,7 +555,7 @@ describe.skipIf(!DB_URL)('СУДЬЯ круга 2: улика и имя', () => 
     const asAudit = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/files/${locked.id}/download`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(asAudit.statusCode, `право разбора: ${asAudit.body}`).toBe(200);
     const audit = await ctx.db.execute<{ c: string }>(sql`
@@ -584,7 +579,7 @@ describe.skipIf(!DB_URL)('СУДЬЯ круга 2: улика и имя', () => 
     const denied = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${requestId}/ticket-files/${locked.id}/recognize`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(denied.statusCode, `запертый талон: ${denied.body}`).toBe(422);
     expect(denied.body).toContain('карантин');
@@ -592,7 +587,7 @@ describe.skipIf(!DB_URL)('СУДЬЯ круга 2: улика и имя', () => 
     const allowed = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${requestId}/ticket-files/${plain.id}/recognize`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(allowed.statusCode, `регресс распознавания: ${allowed.body}`).toBe(200);
 
@@ -644,7 +639,7 @@ describe.skipIf(!DB_URL)('СУДЬЯ круга 2: улика и имя', () => 
     const back = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/waste-requests/${requestId}/status`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         status: 'new',
         comment: 'Откат прогона судьи: проверка судьбы запертого талона',

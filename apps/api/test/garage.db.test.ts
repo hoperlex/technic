@@ -16,6 +16,7 @@ import {
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Гараж на живой схеме: срез дня собирается из четырёх источников сразу (ADR 0076).
@@ -87,7 +88,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   /** Учётка файла значением: ею подписаны заявки и рейсы, заведённые прямой вставкой. */
   adminId: string;
   /** Спецтехника с категорией: на неё заводится заказ на объект. */
@@ -326,7 +327,7 @@ async function softDeleteRequest(requestId: string): Promise<void> {
   const res = await ctx.app.inject({
     method: 'DELETE',
     url: `/api/v1/vehicle-requests/${requestId}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   expect(res.json().mode).toBe('soft');
@@ -347,7 +348,7 @@ async function vehicleRow(
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/garage/vehicles?on=${on}&pageSize=500${ONLY_MINE}${query}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   expect(res.json().onDate).toBe(on);
@@ -372,7 +373,7 @@ async function driverList(
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/garage/drivers?on=${on}&pageSize=500${query}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   expect(res.json().onDate).toBe(on);
@@ -685,12 +686,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
     const { db, closeDb } = await import('../src/db/client');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
 
     const today = moscowDateKeyOf(new Date());
 
@@ -749,7 +745,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       adminId: admin.rows[0]!.id,
       special: {
         id: specialVehicleId,
@@ -831,7 +827,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
     const createdRequest = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/vehicle-requests',
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         requestType: 'special_equipment',
         objectId: ctx.objectId,
@@ -850,7 +846,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
     const approved = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}/approval`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { approved: true, version: request.version },
     });
     expect(approved.statusCode, approved.body).toBe(200);
@@ -858,7 +854,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
     const confirmed = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}/status`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         status: 'confirmed',
         comment: '',
@@ -904,7 +900,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
     const route = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/vehicle-routes',
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         vehicleId: ctx.routeVehicle.id,
         routeDate: ctx.today,
@@ -1009,7 +1005,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
       const res = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/drivers/available?vehicleId=${ctx.routeVehicle.id}&on=${ctx.today}`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(res.statusCode, res.body).toBe(200);
       const option = (res.json().drivers as DriverOptionDto[]).find(
@@ -1035,7 +1031,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
     const patched = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicles/${ctx.spare.id}`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { status: 'maintenance' },
     });
     expect(patched.statusCode, patched.body).toBe(200);
@@ -1049,7 +1045,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
       await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicles/${ctx.spare.id}`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: { status: 'active' },
       });
     }
@@ -1069,7 +1065,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
     const summary = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/garage/vehicles/summary?on=${ctx.today}${ONLY_MINE}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(summary.statusCode, summary.body).toBe(200);
     const totals = summary.json();
@@ -1086,7 +1082,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
     const freeOnly = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/garage/vehicles?on=${ctx.today}&state=free&pageSize=500${ONLY_MINE}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(freeOnly.statusCode, freeOnly.body).toBe(200);
     const rows = freeOnly.json().items as GarageVehicleDto[];
@@ -1121,7 +1117,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
     const pending = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/garage/vehicles?on=${ctx.today}&pageSize=500&readings=pending${ONLY_MINE}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(pending.statusCode, pending.body).toBe(200);
     const ids = (pending.json().items as GarageVehicleDto[]).map((item) => item.id);
@@ -1139,7 +1135,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
     const res = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/garage/vehicles?on=${yesterday}&pageSize=500${ONLY_MINE}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json().onDate).toBe(yesterday);
@@ -1534,7 +1530,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
         const res = await ctx.app.inject({
           method: 'GET',
           url: `/api/v1/garage/drivers/summary?on=${on}${query}`,
-          headers: ctx.auth,
+          ...ctx.auth,
         });
         expect(res.statusCode, res.body).toBe(200);
         return res.json() as { total: number; free: number; assigned: number };
@@ -1607,14 +1603,14 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
         `/api/v1/garage/vehicles?on=${ctx.today}&forms=esm2${ONLY_MINE}`,
         `/api/v1/garage/vehicles/summary?on=${ctx.today}&forms=esm2${ONLY_MINE}`,
       ]) {
-        const res = await ctx.app.inject({ method: 'GET', url, headers: ctx.auth });
+        const res = await ctx.app.inject({ method: 'GET', url, ...ctx.auth });
         expect(res.statusCode, res.body).toBe(400);
       }
       // Площадки той же вкладке, наоборот, разрешены: запрет точечный, а не строгость на всю схему.
       const objects = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/garage/vehicles?on=${f.compositionDay}${objectsQuery([f.routeObject])}${ONLY_MINE}`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(objects.statusCode, objects.body).toBe(200);
     });
@@ -1722,7 +1718,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
       const res = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/garage/vehicles/summary?on=${d.summaryDay}${ONLY_MINE}`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(res.statusCode, res.body).toBe(200);
       // Рейсов без водителя в этот день два, работа есть у одного — цифра называет один.
@@ -1831,7 +1827,7 @@ describe.skipIf(!DB_URL)('гараж: срез дня на живой схеме
       const res = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/garage/vehicles/summary?on=${d.deletedRequestDay}${ONLY_MINE}`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(res.statusCode, res.body).toBe(200);
       expect(res.json().routesWithoutDriver).toBe(0);

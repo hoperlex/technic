@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Служебные адресаты писем модулей на живой схеме (план
@@ -32,9 +33,7 @@ const DB_URL = process.env.TEST_DATABASE_URL;
 const RUN = randomUUID().slice(0, 8);
 const PASSWORD = 'Test-Password-123';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -73,20 +72,13 @@ async function migrate(databaseUrl: string): Promise<void> {
   }
 }
 
-/** Свой адрес на каждый вход: попытки входа ограничены по IP. */
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.20.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 function inject(
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   url: string,
   auth: Auth,
   payload?: unknown,
 ) {
-  return ctx.app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...auth, ...(payload ? { payload } : {}) });
 }
 
 const PATH = '/api/v1/admin/mail/recipients';
@@ -116,14 +108,7 @@ describe.skipIf(!DB_URL)('служебные адресаты писем (жив
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
 
     const adminEmail = await makeUser('admin', 'admin');

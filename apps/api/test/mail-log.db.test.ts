@@ -14,6 +14,7 @@ import { mailKindEnum, mailStatusEnum } from '../src/db/schema';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Журнал отправки писем на живой схеме (ADR 0199).
@@ -38,9 +39,7 @@ const RUN = randomUUID().slice(0, 8);
 const PASSWORD = 'Test-Password-123';
 const PATH = '/api/v1/admin/mail/log';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -82,15 +81,8 @@ async function migrate(databaseUrl: string): Promise<void> {
   }
 }
 
-/** Свой адрес на каждый вход: попытки входа ограничены по IP. */
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.30.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 function inject(url: string, auth: Auth) {
-  return ctx.app.inject({ method: 'GET', url, headers: auth });
+  return ctx.app.inject({ method: 'GET', url, ...auth });
 }
 
 /** Адреса свои на каждый прогон: база общая, и чужие письма в ней остаются от соседних файлов. */
@@ -149,14 +141,7 @@ describe.skipIf(!DB_URL)('журнал отправки писем (живая �
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
 
     const adminEmail = await makeUser('admin', 'admin');
