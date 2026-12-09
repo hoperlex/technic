@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { config } from '../config';
 import { db } from '../db/client';
-import { refreshSessions, users } from '../db/schema';
+import { portalSessions, refreshSessions, users } from '../db/schema';
 import { err } from '../lib/errors';
 import { randomToken, sha256hex } from '../lib/crypto';
 import { logger } from '../logger';
@@ -45,10 +45,11 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  *   them back — random 500s on sign-in and token refresh instead of an honest wait. The order has
  *   to be one for the whole module, so the owner of a token is looked up WITHOUT a lock, the
  *   account is taken `FOR SHARE`, and only then is the session re-read `FOR UPDATE`;
- * - **The same for the two session tables.** A path that updates both takes `refresh_sessions`
- *   first, then `portal_sessions`: sign-in inserts in that order, reuse detection and logout revoke
- *   in it, and the revoke-all helpers revoke in it. A path that went the other way would deadlock
- *   with them;
+ * - **The same for the two session tables.** A path that touches both takes `refresh_sessions`
+ *   first, then `portal_sessions`: the exchange locks the refresh row and then inserts the portal
+ *   session, a sign-in that consumes the browser's own refresh token does the same, reuse detection
+ *   and logout revoke in that order, and the revoke-all helpers revoke in it. A path that went the
+ *   other way would deadlock with them;
  * - **A session row of ANOTHER account is never touched while this account's `users` row is held.**
  *   The lock order of a path that touches two accounts is not defined, and the one existing path
  *   with the opposite shape — a directory import, which locks the members' `users` rows and then
@@ -195,22 +196,37 @@ export async function createRefreshSession(
  * Sign-in (login and change-password): ONE portal session, since stage 1b (ADR 0261, decision 10).
  * No refresh session is issued any more and the new session is born without a refresh family
  * (`refresh_family_id` NULL); only the exchange still reads refresh rows, and those were issued
- * before 1b. The lock order is kept all the same: `users` first, then the inserts.
+ * before 1b. The lock order is kept all the same: `users` first, then the refresh row (when one is
+ * consumed), then the inserts.
  *
  * `replacesSessionToken` is the session cookie the sign-in request carried: login passes it, and the
  * session it names is revoked — in the same transaction when it is this account's own, after the
  * commit when it belongs to another account (see `revokeReplacedPortalSession`).
+ *
+ * `refreshToken` is the refresh cookie the sign-in request carried (login passes it). A token of THIS
+ * account that is still live is consumed here, `replaced_by` the new session: the person has just
+ * proved who holds the browser, and a refresh token left alive in it would be a way back in for
+ * whoever holds the browser next. A token of ANOTHER account is NOT touched — its row would have to
+ * be locked while this account's `users` row is held, which the lock order forbids for foreign rows
+ * (see `revokeReplacedPortalSession`); the route clears the cookie, and the row expires on its own.
+ * The cleared cookie is what keeps that foreign token from being exchanged by the next 401 of the
+ * new session.
  */
 export async function issuePortalSession(
   userId: string,
   ctx: { ip?: string; userAgent?: string } = {},
   replacesSessionToken?: string | null,
+  refreshToken?: string | null,
 ): Promise<IssuedPortalSession> {
   const { issued, otherAccountSessionId } = await db.transaction(async (tx) => {
     const locked = await lockUserShared(tx, userId);
     // The caller has just read the account, so only a deletion in between can get here.
     if (!locked) throw err.unauthorized('Сессия недействительна');
+    const own = refreshToken ? await lockOwnRefreshRow(tx, refreshToken, userId) : null;
     const portal = await createPortalSession(tx, locked, ctx);
+    if (own && !own.revokedAt && own.expiresAt.getTime() >= Date.now()) {
+      await consume(tx, own.id, portal.id);
+    }
     const otherAccountSessionId = await revokeReplacedPortalSession(
       tx,
       replacesSessionToken,
@@ -273,6 +289,32 @@ async function lockRefreshRow(tx: Tx, rawToken: string): Promise<RefreshRow | nu
     .where(eq(refreshSessions.id, owner.sessionId))
     .for('update');
   return session ?? null;
+}
+
+/**
+ * The refresh row of a token that belongs to THIS account, locked `FOR UPDATE`; `null` for an unknown
+ * token or one of another account. The caller holds `users FOR SHARE` for the account already, so
+ * no `users` row is taken here, and a row of another account is never locked — it is not even
+ * selected `FOR UPDATE`, only compared by `user_id` in a plain read.
+ */
+async function lockOwnRefreshRow(
+  tx: Tx,
+  rawToken: string,
+  userId: string,
+): Promise<RefreshRow | null> {
+  const [found] = await tx
+    .select({ id: refreshSessions.id })
+    .from(refreshSessions)
+    .where(
+      and(eq(refreshSessions.tokenHash, sha256hex(rawToken)), eq(refreshSessions.userId, userId)),
+    );
+  if (!found) return null;
+  const [row] = await tx
+    .select()
+    .from(refreshSessions)
+    .where(eq(refreshSessions.id, found.id))
+    .for('update');
+  return row ?? null;
 }
 
 /**
@@ -419,9 +461,17 @@ export async function findRefreshTokenOwner(
 
 /**
  * Logout of a live portal session (ADR 0261, decision 10): revokes the session and, when it was
- * born with a refresh family (a session of stage 1a), the family's refresh rows and every portal
- * session of that family — what the logout of an old tab did through the refresh cookie. A session
- * born from stage 1b on has no family and only itself is revoked.
+ * born with a refresh family (a session of stage 1a), the family's refresh rows, every portal
+ * session of that family, and every portal session that was exchanged FROM a token of that family.
+ * A session born from stage 1b on has no family and only itself is revoked.
+ *
+ * **The third part is what keeps decision 6's «the victim's own logout ends it».** An exchange
+ * consumes a token and creates a session with no family (decision 10), so a thief who exchanged a
+ * stolen pre-1b token holds a session no family reaches; the only link left is `replaced_by` of the
+ * consumed row, which names that session. The victim's logout follows it. Rows rotated by a stage 1a
+ * client name REFRESH rows there, which match no portal session and so revoke nothing. Reuse
+ * detection does NOT follow the link: that would end the legitimate owner's session whenever the
+ * stolen token is replayed, and decision 10 accepts that price instead.
  *
  * One transaction, `users` first, then the refresh table, then the portal table. The refresh cookie
  * of the request is NOT read: a cookie is a claim and the session row is the proof, and a family the
@@ -432,17 +482,26 @@ export async function revokeSessionOnLogout(
 ): Promise<void> {
   await db.transaction(async (tx) => {
     await lockUserShared(tx, session.userId);
-    if (session.refreshFamilyId) {
+    const familyId = session.refreshFamilyId;
+    if (familyId) {
       await tx
         .update(refreshSessions)
         .set({ revokedAt: new Date() })
+        .where(and(eq(refreshSessions.familyId, familyId), isNull(refreshSessions.revokedAt)));
+      await revokePortalSessionsOfFamilyTx(tx, familyId);
+      await tx
+        .update(portalSessions)
+        .set({ revokedAt: new Date() })
         .where(
           and(
-            eq(refreshSessions.familyId, session.refreshFamilyId),
-            isNull(refreshSessions.revokedAt),
+            isNull(portalSessions.revokedAt),
+            sql`${portalSessions.id} IN (
+              SELECT ${refreshSessions.replacedBy} FROM ${refreshSessions}
+               WHERE ${refreshSessions.familyId} = ${familyId}
+                 AND ${refreshSessions.replacedBy} IS NOT NULL
+            )`,
           ),
         );
-      await revokePortalSessionsOfFamilyTx(tx, session.refreshFamilyId);
     }
     await revokePortalSession(session.id, tx);
   });

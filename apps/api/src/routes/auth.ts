@@ -562,11 +562,22 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
       );
     }
 
-    // One portal session and nothing else (ADR 0261, decision 10): no access token in the answer, no
-    // refresh row and no refresh cookie. The session cookie the browser already holds is ended in
-    // the same transaction: it is about to be overwritten, and its row would otherwise live on as an
-    // orphan.
-    const portal = await issuePortalSession(u.id, ctx(req), readPortalSessionCookie(req));
+    // One portal session and no refresh token (ADR 0261, decision 10): no access token in the answer
+    // and no refresh row. The session cookie the browser already holds is ended in the same
+    // transaction: it is about to be overwritten, and its row would otherwise live on as an orphan.
+    //
+    // The refresh cookie the browser holds is cleared, whoever it belongs to. Left in the jar it is a
+    // way back into ANOTHER account: A signed in during 1a (a refresh token and a session), B signs in
+    // over it, and when B's session later ends without a logout the web's re-check exchanges the
+    // refresh cookie and lands in A's account with no password. A token of this very account is also
+    // consumed (in `issuePortalSession`); a foreign one only loses its cookie.
+    const portal = await issuePortalSession(
+      u.id,
+      ctx(req),
+      readPortalSessionCookie(req),
+      readRefreshCookie(req),
+    );
+    clearRefreshCookie(reply);
     setPortalSessionCookies(reply, portal);
     await writeAudit({
       actorUserId: u.id,
@@ -665,13 +676,14 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /**
-   * Logout (ADR 0261, decisions 3 and 10). A request with a LIVE session cookie is a cookie
-   * request like any other unsafe one and needs the CSRF header; then the session (and the refresh
-   * family a 1a session was born with) is revoked. A request with no live session — no cookie, a dead
-   * or unknown one — has nothing to authenticate and nothing to protect: it revokes nothing and
-   * succeeds, because the person who asked to leave must be able to clear the cookies of a browser
-   * whose session ended. The exact `Origin` check runs first either way. All three cookies are
-   * cleared whatever was found.
+   * Logout (ADR 0261, decisions 3 and 10). The exact `Origin` check runs first, then
+   * `Sec-Fetch-Site` for a request that carries a session cookie. A request with a LIVE session
+   * cookie is a cookie request like any other unsafe one and needs the CSRF header; then the session
+   * (and what a 1a session ties to: its refresh family and the sessions exchanged from it) is
+   * revoked. A request with no live session — no cookie, a dead or unknown one — has nothing to
+   * authenticate and nothing to protect: it revokes nothing and succeeds, because the person who
+   * asked to leave must be able to clear the cookies of a browser whose session ended. All three
+   * cookies are cleared whatever was found.
    *
    * The refresh cookie is not read: a refresh token left alive after 1b is consumed by the exchange
    * or expires, and a family the session was not born with is not this logout's to end.
@@ -679,9 +691,11 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
   r.post('/logout', async (req, reply) => {
     assertCookieOrigin(req);
     const rawSession = readPortalSessionCookie(req);
+    // Row-free checks first, as the guard does (decision 5): a request that carries a session cookie
+    // is a cookie request, and one from another site is refused before the database is asked.
+    if (rawSession) assertSameSiteFetch(req);
     const row = rawSession ? await findPortalSessionByToken(rawSession) : undefined;
     if (row && !portalSessionRefusal(row, new Date())) {
-      assertSameSiteFetch(req);
       assertCsrfToken(req, row.id);
       await revokeSessionOnLogout(row);
     }
@@ -760,8 +774,11 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
 
       // A fresh session keeps the person signed in: the revoke above also ended the session this very
       // request came with, and the new cookies replace it in the browser. Only the portal session —
-      // no access token and no refresh cookie since stage 1b.
+      // no access token and no refresh token since stage 1b. The refresh cookie is cleared for the
+      // reason given at login: the revoke above ended this account's refresh rows, and a cookie of
+      // ANOTHER account that the browser still holds must not outlive the sign-in.
       const portal = await issuePortalSession(u.id, ctx(req));
+      clearRefreshCookie(reply);
       setPortalSessionCookies(reply, portal);
       await writeAudit({
         actorUserId: u.id,
