@@ -7,6 +7,7 @@ import { runSeed, snilsOf } from './db-identity';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Журнал путевых листов: отбор по номеру, порядок строк, отказ в бумаге аннулированному бланку и
@@ -91,7 +92,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   vehicle: { id: string; typeId: string; categoryId: string | null };
   objectId: string;
   personId: string;
@@ -276,7 +277,7 @@ async function requestInWorkNow(driverPersonId = ctx.personId): Promise<{ id: st
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -294,7 +295,7 @@ async function requestInWorkNow(driverPersonId = ctx.personId): Promise<{ id: st
   const approved = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(approved.statusCode, approved.body).toBe(200);
@@ -302,7 +303,7 @@ async function requestInWorkNow(driverPersonId = ctx.personId): Promise<{ id: st
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -347,7 +348,7 @@ async function journalPage(query: Record<string, string> = {}): Promise<{
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waybills?${params.toString()}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json();
@@ -397,7 +398,7 @@ async function cancel(id: string): Promise<void> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/waybills/${id}/cancel`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { reason: 'Испорчен при печати' },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -412,12 +413,7 @@ describe.skipIf(!DB_URL)('журнал путевых листов: поиск, 
     const { db, closeDb } = await import('../src/db/client');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     // Своя спецтехника с категорией: заявку на тип с категориями сервер без неё не примет, а
     // недельные листы выписываются только на собственную машину.
@@ -451,7 +447,7 @@ describe.skipIf(!DB_URL)('журнал путевых листов: поиск, 
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       vehicle: { id: vehicle.id, typeId: vehicle.type_id, categoryId: vehicle.category_id },
       objectId: object.id,
       personId,
@@ -607,7 +603,7 @@ describe.skipIf(!DB_URL)('журнал путевых листов: поиск, 
       const res = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/waybills/${sheet.id}/${path}`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(res.statusCode, res.body).toBe(409);
       expect(res.json().message).toBe(WAYBILL_CANCELLED_PRINT_MESSAGE);
@@ -620,7 +616,7 @@ describe.skipIf(!DB_URL)('журнал путевых листов: поиск, 
     const exported = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waybills/${sheet.id}/export`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(exported.statusCode, exported.body).toBe(200);
     expect(exported.headers['content-disposition']).toContain('attachment');
@@ -631,7 +627,7 @@ describe.skipIf(!DB_URL)('журнал путевых листов: поиск, 
     const printed = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waybills/${sheet.id}/print`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     if (printed.statusCode === 200) {
       expect(printed.headers['content-type']).toContain('application/pdf');
@@ -649,7 +645,7 @@ describe.skipIf(!DB_URL)('журнал путевых листов: поиск, 
     const res = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/waybills/print-batch',
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { ids: [good.id, spoiled.id] },
     });
     expect(res.statusCode, res.body).toBe(409);
@@ -662,7 +658,7 @@ describe.skipIf(!DB_URL)('журнал путевых листов: поиск, 
     const empty = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/waybills/print-batch',
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { ids: [] },
     });
     // Пустой выбор отсекает схема — до ручки запрос не доходит.
@@ -674,7 +670,7 @@ describe.skipIf(!DB_URL)('журнал путевых листов: поиск, 
     const unknown = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/waybills/print-batch',
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { ids: ['00000000-0000-4000-8000-000000000000'] },
     });
     expect(unknown.statusCode, unknown.body).toBe(404);
@@ -742,7 +738,7 @@ describe.skipIf(!DB_URL)('журнал путевых листов: поиск, 
     const exported = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waybills/${sheet.id}/export`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(exported.statusCode, exported.body).toBe(200);
 

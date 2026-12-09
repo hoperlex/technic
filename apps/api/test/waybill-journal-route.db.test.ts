@@ -8,6 +8,7 @@ import { issueRouteWaybill } from './waybill-issue-helper';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Номер рейса в журнале путевых листов (ADR 0120, план «маршрут и заявка окнами», §3.6).
@@ -57,7 +58,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   /** Своя грузовая машина: на неё заводится рейс, и бланк её типа — 4-П. */
   truckId: string;
   /** Своя спецтехника с категорией: ею берут в работу заказ, а он выписывает недельный ЭСМ-2. */
@@ -192,7 +193,7 @@ async function journal(): Promise<JournalRow[]> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waybills?driverPersonId=${ctx.personId}&pageSize=100`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json().items as JournalRow[];
@@ -206,6 +207,17 @@ function rowOf(rows: JournalRow[], waybillId: string, what: string): JournalRow 
 }
 
 /**
+ * `waybill-issue-helper` takes plain headers only, so the session cookies travel as a Cookie header
+ * (what the cookie client sends anyway); the CSRF header rides along in `auth.headers`.
+ */
+function cookieHeaders(auth: RequestAuth): Record<string, string> {
+  const cookie = Object.entries(auth.cookies)
+    .map(([name, value]) => `${name}=${value}`)
+    .join('; ');
+  return { ...auth.headers, cookie };
+}
+
+/**
  * Рейс с выписанным по нему листом: машина, дата и водитель — всё, чего требует бланк 4-П.
  *
  * Рейс намеренно пустой, без заявок (ADR 0071): предмет проверки — связь листа с рейсом, а не
@@ -215,7 +227,7 @@ async function routeWithWaybill(): Promise<{ routeId: string; waybillId: string;
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-routes',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       vehicleId: ctx.truckId,
       routeDate: ctx.date,
@@ -232,7 +244,7 @@ async function routeWithWaybill(): Promise<{ routeId: string; waybillId: string;
    */
   const { res } = await issueRouteWaybill({
     app: ctx.app,
-    headers: ctx.auth,
+    headers: cookieHeaders(ctx.auth),
     routeId: route.id,
     payload: { version: route.version },
   });
@@ -260,7 +272,7 @@ async function weeklyWaybillNow(): Promise<{ requestId: string; waybillId: strin
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -278,7 +290,7 @@ async function weeklyWaybillNow(): Promise<{ requestId: string; waybillId: strin
   const approved = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(approved.statusCode, approved.body).toBe(200);
@@ -286,7 +298,7 @@ async function weeklyWaybillNow(): Promise<{ requestId: string; waybillId: strin
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -323,12 +335,7 @@ describe.skipIf(!DB_URL)('номер рейса в журнале путевых
     const { db, closeDb } = await import('../src/db/client');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     // Своя активная грузовая машина: рейс заводится только на неё, а бланк её типа — 4-П.
     const trucks = await db.execute<{ id: string }>(sql`
@@ -364,7 +371,7 @@ describe.skipIf(!DB_URL)('номер рейса в журнале путевых
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       truckId: truck.id,
       special: { id: special.id, typeId: special.type_id, categoryId: special.category_id },
       objectId: object.id,

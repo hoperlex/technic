@@ -10,6 +10,7 @@ import { issueRouteWaybill } from './waybill-issue-helper';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as RoutePointsNs from '../src/services/route-points';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Задание 4-П для дня линейного заказа (ADR 0100 §10, миграция 0127).
@@ -95,7 +96,7 @@ interface Ctx {
   /** Раскладка строк состава точками: ею живёт бумага (Р11б), и подменять её тесту нечем. */
   placeLinearDay: (typeof RoutePointsNs)['placeLinearDay'];
   placeRequestTrips: (typeof RoutePointsNs)['placeRequestTrips'];
-  auth: { authorization: string };
+  auth: RequestAuth;
   /** Своя грузовая машина с бланком 4-П: рейс заводится только на собственную технику. */
   vehicleId: string;
   personId: string;
@@ -220,7 +221,7 @@ async function createType(kindId: string, isLinear: boolean): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       kindId,
       code: `${TYPE_PREFIX}_${isLinear ? 'lin' : 'frt'}`,
@@ -237,7 +238,7 @@ async function approve(request: { id: string; version: number }): Promise<number
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -256,7 +257,7 @@ async function linearRequest(
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: object.id,
@@ -275,7 +276,7 @@ async function linearRequest(
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -311,7 +312,7 @@ async function freightRequest(): Promise<string> {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'freight_transport',
       objectId: ctx.objectA.id,
@@ -357,7 +358,7 @@ async function createRoute(): Promise<string> {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-routes',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       vehicleId: ctx.vehicleId,
       routeDate: ctx.routeDate,
@@ -405,7 +406,7 @@ async function routeVersion(routeId: string): Promise<number> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-routes/${routeId}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json().version as number;
@@ -418,6 +419,17 @@ interface IssuedSheet {
 }
 
 /**
+ * `waybill-issue-helper` takes plain headers only, so the session cookies travel as a Cookie header
+ * (what the cookie client sends anyway); the CSRF header rides along in `auth.headers`.
+ */
+function cookieHeaders(auth: RequestAuth): Record<string, string> {
+  const cookie = Object.entries(auth.cookies)
+    .map(([name, value]) => `${name}=${value}`)
+    .join('; ');
+  return { ...auth.headers, cookie };
+}
+
+/**
  * Выписать лист по рейсу и прочитать его снимок из журнала — им и проверяется бумага.
  *
  * Выписка идёт через помощника: предмет теста — напечатанное задание, а не рукопожатие (Р21),
@@ -427,7 +439,7 @@ interface IssuedSheet {
 async function issue(routeId: string): Promise<IssuedSheet> {
   const { res } = await issueRouteWaybill({
     app: ctx.app,
-    headers: ctx.auth,
+    headers: cookieHeaders(ctx.auth),
     routeId,
     payload: { version: await routeVersion(routeId) },
   });
@@ -475,12 +487,7 @@ describe.skipIf(!DB_URL)('задание 4-П для дня линейного �
     const { placeLinearDay, placeRequestTrips } = await import('../src/services/route-points');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     // Машина — из справочника, а не своя: её наполняют миграции, и рейс заводится только на
     // собственную активную технику. Грузовой вид с бланком 4-П: на этой же машине едет
@@ -505,7 +512,7 @@ describe.skipIf(!DB_URL)('задание 4-П для дня линейного �
       closeDb,
       placeLinearDay,
       placeRequestTrips,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       vehicleId: vehicle.id,
       personId: await seedDriver(),
       linearTypeId: undefined as never,

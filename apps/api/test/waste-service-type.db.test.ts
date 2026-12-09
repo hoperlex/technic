@@ -26,6 +26,7 @@ import type * as WasteTypesNs from '../src/services/waste-types';
 import type * as EngineNs from '../src/services/directory-transfer/engine';
 import type * as XlsxNs from '../src/lib/xlsx';
 import type { AnyDirectory } from '../src/services/directory-transfer/types';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * The reserved service waste type «Снег» at the directory entry points (snow-removal plan, §3.2,
@@ -51,9 +52,7 @@ const PASSWORD = 'db-test-password-123';
 const CODE = `wst_${RUN.replace(/[^a-z0-9]/gu, '')}`;
 const EMAIL = (tag: string) => `db-waste-service-${tag}-${RUN}@example.invalid`;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -140,7 +139,7 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: auth,
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload ? { payload } : {}),
   });
@@ -188,13 +187,7 @@ describe.skipIf(!DB_URL)('служебный тип «Снег» в справо
     expect(admin.rows).toHaveLength(1);
 
     const app = await buildApp();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: EMAIL('admin'), password: PASSWORD },
-      remoteAddress: nextAddress(),
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: EMAIL('admin'), password: PASSWORD });
 
     const inn = randomInn();
     const operator = await db.execute<{ id: string }>(sql`
@@ -211,7 +204,7 @@ describe.skipIf(!DB_URL)('служебный тип «Снег» в справо
     ctx = {
       app,
       db,
-      admin: { authorization: `Bearer ${login.json().accessToken}` },
+      admin: session.auth(),
       adminId: admin.rows[0]!.id,
       engine: await import('../src/services/directory-transfer/engine'),
       xlsx: await import('../src/lib/xlsx'),

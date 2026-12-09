@@ -24,6 +24,7 @@ import type { db as AppDb } from '../src/db/client';
 import type { config as AppConfig } from '../src/config';
 import type { buildApp } from '../src/app';
 import type * as ReviewStateNs from '../src/services/waste-ticket-review-state';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Ticket review of snow and garbage on the live schema (snow-removal plan, §3.2 and §4 «Close and
@@ -66,7 +67,7 @@ interface Ctx {
   config: typeof AppConfig;
   reviewState: typeof ReviewStateNs;
   closeDb: () => Promise<void>;
-  auth: Record<string, string>;
+  auth: RequestAuth;
   adminId: string;
   objectId: string;
 }
@@ -109,7 +110,11 @@ function inject(
     method,
     url,
     // A snow-aware portal sends the capability on every waste request call (plan §3.5).
-    headers: { ...ctx.auth, [WASTE_REQUEST_CAPABILITY_HEADER]: WASTE_REQUEST_CAPABILITY_SNOW },
+    cookies: ctx.auth.cookies,
+    headers: {
+      ...ctx.auth.headers,
+      [WASTE_REQUEST_CAPABILITY_HEADER]: WASTE_REQUEST_CAPABILITY_SNOW,
+    },
     remoteAddress: nextAddress(),
   };
   if (payload !== undefined) options.payload = payload as InjectOptions['payload'];
@@ -392,13 +397,7 @@ describe.skipIf(!DB_URL)('ticket review of snow and garbage (live schema)', () =
 
     const app = await buildApp();
     await app.ready();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-      remoteAddress: nextAddress(),
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
 
     ctx = {
       app,
@@ -406,7 +405,7 @@ describe.skipIf(!DB_URL)('ticket review of snow and garbage (live schema)', () =
       config,
       reviewState,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken as string}` },
+      auth: session.auth(),
       adminId: admin.rows[0]!.id,
       objectId: object.rows[0]!.id,
     };

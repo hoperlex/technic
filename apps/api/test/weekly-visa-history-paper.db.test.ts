@@ -15,6 +15,7 @@ import {
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { describeReadModes, useReadModeDatabase } from './assignment-read-mode';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * The weekly visa leads ESM-2 paper by the segment plan in `read_mode = history` (ADR 0220 —
@@ -69,7 +70,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  admin: { id: string; auth: { authorization: string } };
+  admin: { id: string; auth: RequestAuth };
   vehicleA: { id: string; typeId: string };
   vehicleB: { id: string; typeId: string };
   personA: string;
@@ -159,14 +160,8 @@ async function newAdmin(): Promise<Ctx['admin']> {
       VALUES (${email}, 'Визов', 'Пров', '', ${await hashPassword(PASSWORD)}, 'admin', true, now())
       RETURNING id`)
   ).rows;
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  const { accessToken } = login.json<{ accessToken: string }>();
-  return { id: row!.id, auth: { authorization: `Bearer ${accessToken}` } };
+  const session = await loginWithCookies(ctx.app, { email, password: PASSWORD });
+  return { id: row!.id, auth: session.auth() };
 }
 
 // ── Scenes ──
@@ -257,7 +252,7 @@ async function changeVehicleToday(requestId: string): Promise<void> {
   const preview = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/assignment/preview`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: body,
   });
   expect(preview.statusCode, preview.body).toBe(200);
@@ -265,7 +260,7 @@ async function changeVehicleToday(requestId: string): Promise<void> {
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${requestId}/assignment`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: {
       ...body,
       previewFingerprint: dto.fingerprint,
@@ -291,7 +286,7 @@ async function changeMachinist(
   const preview = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/assignment-changes/preview`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: body,
   });
   expect(preview.statusCode, preview.body).toBe(200);
@@ -299,7 +294,7 @@ async function changeMachinist(
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/assignment-changes`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: {
       ...body,
       previewFingerprint: dto.fingerprint,
@@ -319,7 +314,7 @@ async function pendingWeekly(
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/weekly-vehicle-requests',
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: {
       objectId,
       weekStart,
@@ -331,7 +326,7 @@ async function pendingWeekly(
   const submitted = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/weekly-vehicle-requests/${weekly.id}/status`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: { status: 'pending', version: weekly.version },
   });
   expect(submitted.statusCode, submitted.body).toBe(200);
@@ -347,7 +342,7 @@ function approve(
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/weekly-vehicle-requests/${weekly.id}/approval`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: {
       approved: true,
       comment: '',
@@ -522,7 +517,7 @@ describeReadModes(
       const preview = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/weekly-vehicle-requests/${weekly.id}/correction`,
-        headers: ctx.admin.auth,
+        ...ctx.admin.auth,
       });
       expect(preview.statusCode, preview.body).toBe(200);
       const dto = preview.json<WeeklyCorrectionPreviewDto>();

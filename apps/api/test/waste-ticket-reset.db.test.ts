@@ -12,6 +12,7 @@ import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
 import type * as WasteTicketsNs from '../src/services/waste-tickets';
 import type { buildApp } from '../src/app';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Стык заявки на вывоз с распознаванием талонов: постановка задач при закрытии и уборка при
@@ -61,7 +62,7 @@ interface Ctx {
   schema: typeof SchemaNs;
   service: typeof WasteTicketsNs;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   objectId: string;
 }
@@ -337,7 +338,7 @@ async function rollbackToNew(requestId: string): Promise<void> {
     const res = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/waste-requests/${requestId}/status`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         status,
         version: await requestVersion(requestId),
@@ -387,12 +388,7 @@ describe.skipIf(!DB_URL)('заявка на вывоз ↔ распознава�
     const adminId = await seedAdmin(db, schema);
     const { buildApp } = await import('../src/app');
     const app = await buildApp();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
     const objects = await db.execute<{ id: string }>(
       sql`SELECT id FROM construction_objects WHERE is_active ORDER BY id LIMIT 1`,
     );
@@ -404,7 +400,7 @@ describe.skipIf(!DB_URL)('заявка на вывоз ↔ распознава�
       schema,
       service,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken as string}` },
+      auth: session.auth(),
       adminId,
       objectId: objects.rows[0].id,
     };
@@ -446,7 +442,7 @@ describe.skipIf(!DB_URL)('заявка на вывоз ↔ распознава�
       const removed = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/waste-requests/${requestId}`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
 
       expect(removed.statusCode, removed.body).toBe(200);
@@ -467,7 +463,7 @@ describe.skipIf(!DB_URL)('заявка на вывоз ↔ распознава�
       const archived = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/waste-requests/${requestId}`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(archived.statusCode, archived.body).toBe(200);
       expect(archived.json().mode).toBe('soft');
@@ -475,7 +471,7 @@ describe.skipIf(!DB_URL)('заявка на вывоз ↔ распознава�
       const purged = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/waste-requests/${requestId}/purge`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
 
       expect(purged.statusCode, purged.body).toBe(200);

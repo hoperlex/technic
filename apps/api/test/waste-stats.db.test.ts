@@ -15,6 +15,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Waste removal statistics for a reporting month (plan `docs/waste-stats-tab-plan.md`, three-volume
@@ -70,11 +71,11 @@ interface Ctx {
   db: typeof AppDb;
   schema: typeof SchemaNs;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
-  siteAuth: { authorization: string };
+  auth: RequestAuth;
+  siteAuth: RequestAuth;
   /** Роль отдела, которой не назначено ни одной площадки: её ответ обязан быть пустым. */
-  emptyScopeAuth: { authorization: string };
-  operatorAuth: { authorization: string };
+  emptyScopeAuth: RequestAuth;
+  operatorAuth: RequestAuth;
   adminId: string;
   objectId: string;
   otherObjectId: string;
@@ -251,14 +252,11 @@ async function seedScan(
   }
 }
 
-async function stats(
-  auth: { authorization: string } = ctx.auth,
-  month: string = MONTH,
-): Promise<WasteStatsDto> {
+async function stats(auth: RequestAuth = ctx.auth, month: string = MONTH): Promise<WasteStatsDto> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waste-requests/stats?month=${month}`,
-    headers: auth,
+    ...auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as WasteStatsDto;
@@ -340,14 +338,8 @@ describe.skipIf(!DB_URL)('вывоз: статистика за отчётный
 
     const app = await buildApp();
     await app.ready();
-    const login = async (email: string): Promise<{ authorization: string }> => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+    const login = async (email: string): Promise<RequestAuth> => {
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     };
 
     ctx = {
@@ -731,7 +723,7 @@ describe.skipIf(!DB_URL)('вывоз: статистика за отчётный
     const denied = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waste-requests/stats?month=${MONTH}`,
-      headers: ctx.operatorAuth,
+      ...ctx.operatorAuth,
     });
     expect(denied.statusCode, denied.body).toBe(403);
     expect(denied.json().message).toContain('область ограничена');
@@ -842,7 +834,7 @@ describe.skipIf(!DB_URL)('вывоз: статистика за отчётный
     const book = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/analytics/summary?from=${dto.from}&to=${dto.to}&step=month`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(book.statusCode, book.body).toBe(200);
     const customers = (book.json() as AnalyticsSummaryDto).rows;
