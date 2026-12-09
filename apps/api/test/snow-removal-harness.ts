@@ -15,6 +15,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // after `prepareEnv` has run.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { asHeaders, loginWithCookies } from './cookie-session';
 
 /**
  * Shared scene of the snow removal API db tests (snow-removal plan, §4 «Requests and permissions»,
@@ -34,9 +35,12 @@ export const SNOW = {
 };
 export const PASSWORD = 'db-snow-removal-password-123';
 
-export interface Auth {
-  authorization: string;
-}
+/**
+ * The credential of a test user as plain request headers: the session and CSRF cookies folded into
+ * a `cookie` header next to `x-csrf-token` (`asHeaders`). A plain header map, not the `cookies`
+ * option, because the test files spread it into their own `headers` (`{ ...user.auth, ...SNOW }`).
+ */
+export type Auth = Record<string, string>;
 
 export interface TestUser {
   id: string;
@@ -253,14 +257,8 @@ export async function buildScene(
   const app = await buildApp();
   await app.ready();
   const login = async (u: { id: string; email: string }): Promise<TestUser> => {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: u.email, password: PASSWORD },
-      remoteAddress: nextAddress(),
-    });
-    if (res.statusCode !== 200) throw new Error(`login ${u.email}: ${res.body}`);
-    return { ...u, auth: { authorization: `Bearer ${res.json().accessToken}` } };
+    const session = await loginWithCookies(app, { email: u.email, password: PASSWORD });
+    return { ...u, auth: asHeaders(session.auth()) };
   };
 
   extraUser = async (input) => {

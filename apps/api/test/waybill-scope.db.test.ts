@@ -9,7 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
-import type * as TokensNs from '../src/auth/tokens';
+import { authForUser } from './cookie-session';
 
 /**
  * Waybill journal for sites and departments: the scope, its derived nature, and every door to the
@@ -61,7 +61,6 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   schema: typeof SchemaNs;
-  tokens: typeof TokensNs;
   closeDb: () => Promise<void>;
   adminId: string;
   typeId: string;
@@ -334,25 +333,12 @@ async function attachFile(waybillId: string): Promise<string> {
 
 // ── HTTP ──
 
-async function headersOf(userId: string): Promise<{ authorization: string }> {
-  const [row] = await ctx.db
-    .select({ role: ctx.schema.users.role, authVersion: ctx.schema.users.authVersion })
-    .from(ctx.schema.users)
-    .where(eq(ctx.schema.users.id, userId));
-  const token = await ctx.tokens.signAccessToken({
-    sub: userId,
-    role: row!.role,
-    av: row!.authVersion,
-  });
-  return { authorization: `Bearer ${token}` };
-}
-
 /** Идентификаторы листов, которые журнал показал учётке. */
 async function journalIds(userId: string, filter = ''): Promise<string[]> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waybills?pageSize=100${filter}`,
-    headers: await headersOf(userId),
+    ...(await authForUser(userId)),
   });
   expect(res.statusCode, res.body).toBe(200);
   return (res.json() as { items: { id: string }[] }).items.map((item) => item.id);
@@ -383,7 +369,6 @@ describe.skipIf(!DB_URL)('область журнала путевых лист�
 
     const { db, closeDb } = await import('../src/db/client');
     const schema = await import('../src/db/schema');
-    const tokens = await import('../src/auth/tokens');
     const { buildApp: build } = await import('../src/app');
     await cleanup(db);
 
@@ -406,7 +391,6 @@ describe.skipIf(!DB_URL)('область журнала путевых лист�
       app: await build(),
       db,
       schema,
-      tokens,
       closeDb,
       adminId: '',
       typeId: types.rows[0].id,
@@ -507,13 +491,13 @@ describe.skipIf(!DB_URL)('область журнала путевых лист�
    * идентификатором.
    */
   it('карточка, выгрузка и печать чужого листа отвечают «не найден»', async () => {
-    const headers = await headersOf(sitePerson);
+    const headers = await authForUser(sitePerson);
     for (const url of [
       `/api/v1/waybills/${wbOther}`,
       `/api/v1/waybills/${wbOther}/export`,
       `/api/v1/waybills/${wbOther}/print`,
     ]) {
-      const res = await ctx.app.inject({ method: 'GET', url, headers });
+      const res = await ctx.app.inject({ method: 'GET', url, ...headers });
       expect(res.statusCode, `${url}: ${res.body}`).toBe(404);
     }
     // Свой лист до области доходит: карточка отдаётся, а бланк собирается настоящим конвертером —
@@ -521,7 +505,7 @@ describe.skipIf(!DB_URL)('область журнала путевых лист�
     const own = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waybills/${wbMine}`,
-      headers,
+      ...headers,
     });
     expect(own.statusCode, own.body).toBe(200);
   });
@@ -536,7 +520,7 @@ describe.skipIf(!DB_URL)('область журнала путевых лист�
     const res = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/waybills/print-batch',
-      headers: await headersOf(sitePerson),
+      ...(await authForUser(sitePerson)),
       payload: { ids: [wbMine, wbOther] },
     });
     expect(res.statusCode, res.body).toBe(404);
@@ -549,17 +533,17 @@ describe.skipIf(!DB_URL)('область журнала путевых лист�
    * всё»: держателю набора сканы своей бумаги обещаны решением Р4.
    */
   it('скан своего листа открывается, чужого — нет', async () => {
-    const headers = await headersOf(sitePerson);
+    const headers = await authForUser(sitePerson);
     const foreign = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/files/${fileOfOther}/download`,
-      headers,
+      ...headers,
     });
     expect([403, 404]).toContain(foreign.statusCode);
     const own = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/files/${fileOfMine}/download`,
-      headers,
+      ...headers,
     });
     // Своя бумага до запрета не доходит: дальше файл ищут в S3, которого у теста нет, — но это уже
     // не решение о доступе, и отказом «не ваш файл» оно быть не может.
@@ -598,7 +582,7 @@ describe.skipIf(!DB_URL)('область журнала путевых лист�
     const res = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/waybills',
-      headers: await headersOf(siteWithoutGrant),
+      ...(await authForUser(siteWithoutGrant)),
     });
     expect(res.statusCode, res.body).toBe(403);
   });

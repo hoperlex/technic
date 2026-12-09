@@ -134,11 +134,11 @@ function prepareEnvironment(databaseUrl: string): void {
   process.env.CSRF_SECRET ??= 'test-csrf-secret-0123456789abcdef';
   if (!process.env.JWT_PRIVATE_KEY_PEM || !process.env.JWT_PUBLIC_KEY_PEM) {
     /*
-     * `ed25519`, а не P-256: портал подписывает токены алгоритмом `EdDSA`
-     * ([tokens.ts](../src/auth/tokens.ts)), и ключ другой кривой он не примет — вход по логину
-     * падает `DataError: Invalid key type` уже внутри `jose`. Файлам, которые зовут сервисы
-     * напрямую, тип ключа безразличен, поэтому дефект и не проявлялся на пилотах: он ждал первого
-     * файла, поднимающего приложение и логинящегося по HTTP.
+     * A real `ed25519` pair, not a placeholder: the config still demands a verification key until
+     * stage 1c of ADR 0261 removes the access token, and since stage 1b the portal signs nothing, so
+     * the key is only parsed. The curve stays `ed25519` (not P-256) because the token code of
+     * [tokens.ts](../src/auth/tokens.ts) is still in the tree and `EdDSA` is what it imports; the
+     * file `assignment-read-mode.db.test.ts` proves that the environment raises a working portal.
      */
     const { publicKey, privateKey } = generateKeyPairSync('ed25519');
     process.env.JWT_PRIVATE_KEY_PEM = String(privateKey.export({ type: 'pkcs8', format: 'pem' }));

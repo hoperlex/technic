@@ -10,6 +10,7 @@ import {
   describeReadModes,
   useReadModeDatabase,
 } from './assignment-read-mode';
+import { nextAddress, sessionForUser } from './cookie-session';
 
 /**
  * Круговая проверка самой механики двух прогонов
@@ -99,26 +100,43 @@ describe.skipIf(!readMode.enabled)('после прогонов', () => {
   });
 
   /*
-   * Окружение, которое ставит механика, обязано годиться **работающему порталу**, а не только
-   * прямым вызовам сервисов. Механика однажды генерировала ключ подписи не той кривой (P-256 при
-   * `EdDSA` у портала), и на файлах, зовущих сервисы напрямую, это не проявлялось вовсе — дефект
-   * ждал первого, кто поднимет приложение и войдёт по логину. Такая ошибка стоит дорого: она даёт
-   * `500 Invalid key type` в середине чужого случая, и ищут её в этом случае, а не в механике.
+   * The environment the harness sets must suit a **working portal**, not only direct calls of the
+   * services. The harness once generated a signing key of the wrong curve (P-256 where the portal
+   * wanted `EdDSA`), which files that call services directly never noticed: the defect waited for
+   * the first file that raised the app and signed in, and it cost a `500 Invalid key type` in the
+   * middle of somebody else's case, searched for there and not in the harness.
    *
-   * Поэтому проверяется самое дешёвое, что покрывает весь класс: ключ из окружения принимается тем
-   * же кодом, которым портал подписывает и проверяет токен.
+   * Since stage 1b (ADR 0261) the portal signs no token, so the check is the cheapest one that
+   * still covers the whole class: the app is built in this environment, and a session issued for an
+   * account of the harness base answers `/auth/me`. That crosses the config, the database address,
+   * the cookie and CSRF secrets and the session guard, exactly what a sign-in needs.
    */
-  it('ключ подписи из окружения годится порталу, а не только сервисам', async () => {
+  it('окружение механики годится порталу: сессия учётки отвечает на /auth/me', async () => {
     if (!readMode.enabled) return;
-    const tokens = await import('../src/auth/tokens');
-    const token = await tokens.signAccessToken({
-      sub: '00000000-0000-0000-0000-000000000001',
-      role: 'admin',
-      av: 1,
-    });
-    const claims = await tokens.verifyAccessToken(token);
-    expect(claims.role).toBe('admin');
-  });
+    const [user] = (
+      await ctx.db.execute<{ id: string }>(sql`
+        INSERT INTO users (email, last_name, first_name, middle_name, password_hash, role,
+                           is_active, email_verified_at)
+        VALUES (${`read-mode-${Date.now().toString(36)}@example.invalid`}, 'Тестовый', 'Сотрудник',
+                'механика', 'db-test-not-a-hash', 'admin', true, now())
+        RETURNING id`)
+    ).rows;
+    const { buildApp } = await import('../src/app');
+    const app = await buildApp();
+    try {
+      const session = await sessionForUser(user!.id);
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/v1/auth/me',
+        remoteAddress: nextAddress(),
+        ...session.auth(),
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json<{ id: string }>().id).toBe(user!.id);
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
 
   it('режимов ровно два и они те же, что у управляющей строки', () => {
     // Появись третий — механика обязана узнать об этом падением, а не молча гонять два прогона из

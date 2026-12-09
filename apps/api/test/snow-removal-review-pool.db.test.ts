@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { WasteRequestDto } from '@technic/contracts';
 import {
   addUser,
+  type Auth,
   buildScene,
   card,
   current,
@@ -38,7 +39,7 @@ afterAll(async () => {
   await s?.close();
 }, 120_000);
 
-function move(id: string, auth: { authorization: string }, status: string, version: number) {
+function move(id: string, auth: Auth, status: string, version: number) {
   // A reason is sent always: a cancellation without one would stop at validation, before the
   // corridor is asked at all.
   return inject('PATCH', `${REQUESTS}/${id}/status`, auth, {

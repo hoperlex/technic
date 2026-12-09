@@ -9,7 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
-import type * as TokensNs from '../src/auth/tokens';
+import { authForUser, type RequestAuth } from './cookie-session';
 import type * as JobsNs from '../src/lib/jobs';
 
 /**
@@ -68,7 +68,6 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   schema: typeof SchemaNs;
-  tokens: typeof TokensNs;
   jobs: typeof JobsNs;
   closeDb: () => Promise<void>;
   users: {
@@ -286,21 +285,6 @@ async function newFile(uploaderId = ctx.users.mech): Promise<{ id: string; objec
 
 // ── HTTP ──
 
-type Headers = { authorization: string };
-
-async function headersOf(userId: string): Promise<Headers> {
-  const [row] = await ctx.db
-    .select({ role: ctx.schema.users.role, authVersion: ctx.schema.users.authVersion })
-    .from(ctx.schema.users)
-    .where(eq(ctx.schema.users.id, userId));
-  const token = await ctx.tokens.signAccessToken({
-    sub: userId,
-    role: row!.role,
-    av: row!.authVersion,
-  });
-  return { authorization: `Bearer ${token}` };
-}
-
 interface LineBody {
   vehicleId?: string | null;
   toWarehouse?: boolean;
@@ -327,18 +311,18 @@ function receiptBody(over: Record<string, unknown> = {}): Record<string, unknown
   };
 }
 
-function post(headers: Headers, payload: Record<string, unknown>) {
+function post(headers: RequestAuth, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: '/api/v1/auto-part-receipts',
-    headers,
+    ...headers,
     payload,
   });
 }
 
 /** Заведение с проверкой успеха: почти каждому сценарию чек нужен как обстановка, а не как предмет. */
 async function createReceipt(
-  headers: Headers,
+  headers: RequestAuth,
   payload: Record<string, unknown>,
 ): Promise<AutoPartReceiptDto> {
   const res = await post(headers, payload);
@@ -346,83 +330,83 @@ async function createReceipt(
   return res.json() as AutoPartReceiptDto;
 }
 
-function patch(headers: Headers, id: string, payload: Record<string, unknown>) {
+function patch(headers: RequestAuth, id: string, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/auto-part-receipts/${id}`,
-    headers,
+    ...headers,
     payload,
   });
 }
 
-function mark(headers: Headers, id: string, payload: Record<string, unknown>) {
+function mark(headers: RequestAuth, id: string, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/auto-part-receipts/${id}/deletion-mark`,
-    headers,
+    ...headers,
     payload,
   });
 }
 
-function unmark(headers: Headers, id: string, version: number) {
+function unmark(headers: RequestAuth, id: string, version: number) {
   return ctx.app.inject({
     method: 'DELETE',
     url: `/api/v1/auto-part-receipts/${id}/deletion-mark?version=${version}`,
-    headers,
+    ...headers,
   });
 }
 
-function remove(headers: Headers, id: string, version: number) {
+function remove(headers: RequestAuth, id: string, version: number) {
   return ctx.app.inject({
     method: 'DELETE',
     url: `/api/v1/auto-part-receipts/${id}?version=${version}`,
-    headers,
+    ...headers,
   });
 }
 
-function card(headers: Headers, id: string) {
-  return ctx.app.inject({ method: 'GET', url: `/api/v1/auto-part-receipts/${id}`, headers });
+function card(headers: RequestAuth, id: string) {
+  return ctx.app.inject({ method: 'GET', url: `/api/v1/auto-part-receipts/${id}`, ...headers });
 }
 
-function feed(headers: Headers, query = '') {
-  return ctx.app.inject({ method: 'GET', url: `/api/v1/auto-part-receipts${query}`, headers });
+function feed(headers: RequestAuth, query = '') {
+  return ctx.app.inject({ method: 'GET', url: `/api/v1/auto-part-receipts${query}`, ...headers });
 }
 
-function summary(headers: Headers, query = '') {
+function summary(headers: RequestAuth, query = '') {
   return ctx.app.inject({
     method: 'GET',
     url: `/api/v1/auto-part-receipts/summary${query}`,
-    headers,
+    ...headers,
   });
 }
 
-function warehouse(headers: Headers, query = '') {
+function warehouse(headers: RequestAuth, query = '') {
   return ctx.app.inject({
     method: 'GET',
     url: `/api/v1/auto-part-receipts/warehouse${query}`,
-    headers,
+    ...headers,
   });
 }
 
-function snapshot(headers: Headers, ids: string[], to?: string) {
+function snapshot(headers: RequestAuth, ids: string[], to?: string) {
   const at = to === undefined ? '' : `&to=${to}`;
   return ctx.app.inject({
     method: 'GET',
     url: `/api/v1/auto-part-receipts/vehicles/snapshot?ids=${ids.join(',')}${at}`,
-    headers,
+    ...headers,
   });
 }
 
-function spend(headers: Headers, vehicleId: string, query = '') {
+function spend(headers: RequestAuth, vehicleId: string, query = '') {
   return ctx.app.inject({
     method: 'GET',
     url: `/api/v1/auto-part-receipts/vehicles/${vehicleId}${query}`,
-    headers,
+    ...headers,
   });
 }
 
-function download(headers: Headers, fileId: string) {
-  return ctx.app.inject({ method: 'GET', url: `/api/v1/files/${fileId}/download`, headers });
+function download(headers: RequestAuth, fileId: string) {
+  return ctx.app.inject({ method: 'GET', url: `/api/v1/files/${fileId}/download`, ...headers });
 }
 
 // ── Вопросы к базе ──
@@ -752,17 +736,17 @@ const LINK_CASES: { table: string; link: (fileId: string) => Promise<void> }[] =
     table: 'auto_part_receipt_files',
     link: async (fileId) => {
       // Десятая ветвь — сам предмет выпуска. Чек заводится РУЧКОЙ: связь ставит модуль, а не тест.
-      await createReceipt(await headersOf(ctx.users.mech), receiptBody({ fileIds: [fileId] }));
+      await createReceipt(await authForUser(ctx.users.mech), receiptBody({ fileIds: [fileId] }));
     },
   },
 ];
 
 describe.skipIf(!DB_URL)('чеки на автозапчасти: ведение, суммы, доступ и след (план, §10)', () => {
-  let admin: Headers;
-  let manager: Headers;
-  let mech: Headers;
-  let reader: Headers;
-  let outsider: Headers;
+  let admin: RequestAuth;
+  let manager: RequestAuth;
+  let mech: RequestAuth;
+  let reader: RequestAuth;
+  let outsider: RequestAuth;
 
   beforeAll(async () => {
     prepareEnv(DB_URL!);
@@ -770,7 +754,6 @@ describe.skipIf(!DB_URL)('чеки на автозапчасти: ведение
     const { buildApp } = await import('../src/app');
     const { db, closeDb } = await import('../src/db/client');
     const schema = await import('../src/db/schema');
-    const tokens = await import('../src/auth/tokens');
     const jobs = await import('../src/lib/jobs');
     const app = await buildApp();
 
@@ -785,7 +768,6 @@ describe.skipIf(!DB_URL)('чеки на автозапчасти: ведение
       app,
       db,
       schema,
-      tokens,
       jobs,
       closeDb,
       users: {} as Ctx['users'],
@@ -808,11 +790,11 @@ describe.skipIf(!DB_URL)('чеки на автозапчасти: ведение
       outsider: await newUser('outsider', 'site'),
       exMech: await newUser('exmech', 'mechanic'),
     };
-    admin = await headersOf(ctx.users.admin);
-    mech = await headersOf(ctx.users.mech);
-    manager = await headersOf(ctx.users.manager);
-    reader = await headersOf(ctx.users.reader);
-    outsider = await headersOf(ctx.users.outsider);
+    admin = await authForUser(ctx.users.admin);
+    mech = await authForUser(ctx.users.mech);
+    manager = await authForUser(ctx.users.manager);
+    reader = await authForUser(ctx.users.reader);
+    outsider = await authForUser(ctx.users.outsider);
     parents = await seedLinkParents();
   }, 180_000);
 
@@ -1767,7 +1749,7 @@ describe.skipIf(!DB_URL)('чеки на автозапчасти: ведение
   // ── 16. Скачивание скана ──
 
   it('скан чека открывает держатель гаража — и только он (Р20)', async () => {
-    const exMech = await headersOf(ctx.users.exMech);
+    const exMech = await authForUser(ctx.users.exMech);
     const own = await newFile(ctx.users.exMech);
     const foreign = await newFile();
 
@@ -1798,7 +1780,7 @@ describe.skipIf(!DB_URL)('чеки на автозапчасти: ведение
       .update(ctx.schema.users)
       .set({ role: 'site' })
       .where(eq(ctx.schema.users.id, ctx.users.exMech));
-    const demoted = await headersOf(ctx.users.exMech);
+    const demoted = await authForUser(ctx.users.exMech);
     expect((await download(demoted, own.id)).statusCode).toBe(404);
   });
 
@@ -1907,20 +1889,20 @@ describe.skipIf(!DB_URL)('чеки на автозапчасти: ведение
     return sha;
   }
 
-  function recognize(headers: Headers, fileId: string) {
+  function recognize(headers: RequestAuth, fileId: string) {
     return ctx.app.inject({
       method: 'POST',
       url: `/api/v1/auto-part-receipts/scans/${fileId}/recognize`,
-      headers,
+      ...headers,
       payload: {},
     });
   }
 
-  function recognition(headers: Headers, fileId: string) {
+  function recognition(headers: RequestAuth, fileId: string) {
     return ctx.app.inject({
       method: 'GET',
       url: `/api/v1/auto-part-receipts/scans/${fileId}/recognition`,
-      headers,
+      ...headers,
     });
   }
 
@@ -2212,7 +2194,7 @@ describe.skipIf(!DB_URL)('чеки на автозапчасти: ведение
       ctx.app.inject({
         method: 'GET',
         url: '/api/v1/auto-part-receipts/recognition/health',
-        headers: mech,
+        ...mech,
       });
 
     /*

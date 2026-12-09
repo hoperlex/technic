@@ -10,10 +10,14 @@ import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
 import type * as ScopesNs from '../src/services/user-scopes';
-import type * as SessionsNs from '../src/auth/sessions';
 import type * as PrincipalNs from '../src/auth/principal';
 import type * as PurgeNs from '../src/services/directory-purge';
-import type * as TokensNs from '../src/auth/tokens';
+import {
+  authForUser,
+  sessionForUser,
+  type CookieSession,
+  type RequestAuth,
+} from './cookie-session';
 
 /**
  * Площадки отдела множеством (ADR 0144, миграция 0221) — на живой схеме.
@@ -77,10 +81,8 @@ interface Ctx {
   sideDb: typeof AppDb;
   schema: typeof SchemaNs;
   scopes: typeof ScopesNs;
-  sessions: typeof SessionsNs;
   principal: typeof PrincipalNs;
   purge: typeof PurgeNs;
-  tokens: typeof TokensNs;
   closeDb: () => Promise<void>;
   closeSide: () => Promise<void>;
   /** Кто правит: `created_by` привязок и автор событий журнала ссылаются на живую учётку. */
@@ -194,8 +196,8 @@ async function newUser(tag: string, role: 'admin' | 'department' = 'department')
       lastName: 'Тестовый',
       firstName: 'Сотрудник',
       middleName: tag,
-      // Входа по паролю в файле нет: access-токен подписывается напрямую, refresh-сессия
-      // заводится сервисом. Хеш здесь только ради `NOT NULL`.
+      // There is no password login in this file: a session is issued by the service for the
+      // account (`sessionForUser`). The hash is here only for `NOT NULL`.
       passwordHash: 'db-test-not-a-hash',
       role,
       isActive: true,
@@ -263,12 +265,12 @@ async function authVersionOf(userId: string): Promise<number> {
 
 async function liveSessionIds(userId: string): Promise<string[]> {
   const rows = await ctx.db
-    .select({ id: ctx.schema.refreshSessions.id })
-    .from(ctx.schema.refreshSessions)
+    .select({ id: ctx.schema.portalSessions.id })
+    .from(ctx.schema.portalSessions)
     .where(
       and(
-        eq(ctx.schema.refreshSessions.userId, userId),
-        isNull(ctx.schema.refreshSessions.revokedAt),
+        eq(ctx.schema.portalSessions.userId, userId),
+        isNull(ctx.schema.portalSessions.revokedAt),
       ),
     );
   return rows.map((r) => r.id);
@@ -303,8 +305,8 @@ function auditObjects(metadata: Record<string, unknown>): { added: string[]; rem
 // ── HTTP ──
 
 /**
- * Свой адрес на каждый запрос: у ручек `/auth` лимит десять обращений в минуту с адреса, а файл
- * дёргает `refresh` подряд. Разные адреса стоят ноль и снимают вопрос целиком.
+ * Its own address for every request: the `/auth` routes allow ten requests a minute per address,
+ * and the file probes `/auth/me` over and over. Different addresses cost nothing and remove the question.
  */
 let requestNo = 0;
 function nextAddress(): string {
@@ -312,56 +314,36 @@ function nextAddress(): string {
   return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
 }
 
-/**
- * Заголовок с access-токеном. Подписывается напрямую, а не входом по паролю: предмет файла —
- * площадки, а не вход, и хеширование пароля стоило бы секунд на пустом месте. Версия доступа
- * читается из базы в момент выдачи — иначе токен, выписанный до смены области, получил бы 401
- * ровно за то, что проверяется другим тестом.
- */
-async function authHeaders(userId: string): Promise<{ authorization: string }> {
-  const [row] = await ctx.db
-    .select({ role: ctx.schema.users.role, authVersion: ctx.schema.users.authVersion })
-    .from(ctx.schema.users)
-    .where(eq(ctx.schema.users.id, userId));
-  const token = await ctx.tokens.signAccessToken({
-    sub: userId,
-    role: row!.role,
-    av: row!.authVersion,
-  });
-  return { authorization: `Bearer ${token}` };
-}
-
-function patchDepartment(
-  headers: { authorization: string },
-  id: string,
-  payload: Record<string, unknown>,
-) {
+function patchDepartment(headers: RequestAuth, id: string, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/departments/${id}`,
     remoteAddress: nextAddress(),
-    headers,
+    ...headers,
     payload,
   });
 }
 
-function postDepartment(headers: { authorization: string }, payload: Record<string, unknown>) {
+function postDepartment(headers: RequestAuth, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: '/api/v1/departments',
     remoteAddress: nextAddress(),
-    headers,
+    ...headers,
     payload,
   });
 }
 
-/** Обновление токена по refresh-сессии — единственный способ проверить, что сессия жива. */
-function refresh(token: string) {
+/**
+ * `/auth/me` under the session: 200 while the session is alive, 401 once it is revoked. The one way
+ * to check that a session WORKS and not only that its row is unrevoked.
+ */
+function me(session: CookieSession) {
   return ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/refresh',
+    method: 'GET',
+    url: '/api/v1/auth/me',
     remoteAddress: nextAddress(),
-    cookies: { refresh_token: token },
+    ...session.auth(),
   });
 }
 
@@ -374,10 +356,8 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
     const { db, closeDb } = await import('../src/db/client');
     const schema = await import('../src/db/schema');
     const scopes = await import('../src/services/user-scopes');
-    const sessions = await import('../src/auth/sessions');
     const principal = await import('../src/auth/principal');
     const purge = await import('../src/services/directory-purge');
-    const tokens = await import('../src/auth/tokens');
     const { buildApp } = await import('../src/app');
     const app = await buildApp();
     await app.ready();
@@ -393,10 +373,8 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
       sideDb,
       schema,
       scopes,
-      sessions,
       principal,
       purge,
-      tokens,
       closeDb,
       closeSide: () => sidePool.end(),
       adminId: '',
@@ -507,7 +485,7 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
         method: 'GET',
         url: '/api/v1/auth/me',
         remoteAddress: nextAddress(),
-        headers: await authHeaders(user),
+        ...(await authForUser(user)),
       });
       expect(res.statusCode, res.body).toBe(200);
       expect(res.json<{ departmentObjectIds: string[] }>().departmentObjectIds).toEqual(
@@ -525,7 +503,7 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
       await setObjects(dept, [kept.id, dropped.id]);
       const user = await newUser('diff');
       await joinDepartment(user, dept);
-      const session = await ctx.sessions.createRefreshSession(user);
+      const session = await sessionForUser(user);
       const versionBefore = await authVersionOf(user);
 
       await ctx.db.transaction(async (tx) => {
@@ -541,9 +519,9 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
 
         // Внутри транзакции всё уже случилось: счётчик поднят, сессия погашена.
         const [inside] = await tx
-          .select({ revokedAt: ctx.schema.refreshSessions.revokedAt })
-          .from(ctx.schema.refreshSessions)
-          .where(eq(ctx.schema.refreshSessions.id, session.sessionId));
+          .select({ revokedAt: ctx.schema.portalSessions.revokedAt })
+          .from(ctx.schema.portalSessions)
+          .where(eq(ctx.schema.portalSessions.id, session.sessionId));
         expect(
           inside!.revokedAt,
           'отзыв сессий обязан идти внутри правки, а не после коммита (Р6)',
@@ -552,36 +530,36 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
         // …а снаружи, с другого соединения, не видно ничего: правка и отзыв — одно целое, и
         // это ровно то, чего не даёт `afterCommit`.
         const [outside] = await ctx.sideDb
-          .select({ revokedAt: ctx.schema.refreshSessions.revokedAt })
-          .from(ctx.schema.refreshSessions)
-          .where(eq(ctx.schema.refreshSessions.id, session.sessionId));
+          .select({ revokedAt: ctx.schema.portalSessions.revokedAt })
+          .from(ctx.schema.portalSessions)
+          .where(eq(ctx.schema.portalSessions.id, session.sessionId));
         expect(outside!.revokedAt).toBeNull();
       });
 
       expect(await objectsOf(dept)).toEqual([kept.id, added.id].sort());
-      // Оба действия обязательны и отвечают на разное: счётчик гасит выданные access-токены,
-      // отзыв — живую refresh-сессию.
+      // Both actions are required and answer different questions: the counter tells a live session
+      // that its rights changed (`X-Auth-Changed`), the revoke ends the session itself.
       expect(await authVersionOf(user)).toBe(versionBefore + 1);
       expect(await liveSessionIds(user)).toEqual([]);
     });
 
-    it('после коммита старой refresh-сессией токен уже не обновить', async () => {
-      // `authVersion` сам по себе живую сессию не трогает: `POST /auth/refresh` прозрачно выдал бы
-      // новый access-токен с новой версией, и человек остался бы в портале.
+    it('после коммита старая сессия уже не работает', async () => {
+      // `authVersion` by itself does not end a live session: the session would go on working and
+      // answer `X-Auth-Changed` (ADR 0261, decision 7), and the person would stay in the portal with
+      // the rights he had. Only the revoke ends it.
       const a = await newObject('revoke-a');
       const dept = await newDepartment('revoke');
       const user = await newUser('revoke');
       await joinDepartment(user, dept);
-      const session = await ctx.sessions.createRefreshSession(user);
+      const session = await sessionForUser(user);
 
       // Пока область не трогали, сессия работает — иначе проверка ниже сошлась бы на чём угодно.
-      const before = await refresh(session.token);
+      const before = await me(session);
       expect(before.statusCode, before.body).toBe(200);
-      const rotated = before.cookies.find((c) => c.name === 'refresh_token')!.value;
 
       await setObjects(dept, [a.id]);
 
-      const after = await refresh(rotated);
+      const after = await me(session);
       expect(after.statusCode, after.body).toBe(401);
     });
 
@@ -592,7 +570,7 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
       const dept = await newDepartment('rollback');
       const user = await newUser('rollback');
       await joinDepartment(user, dept);
-      const session = await ctx.sessions.createRefreshSession(user);
+      const session = await sessionForUser(user);
       const versionBefore = await authVersionOf(user);
 
       await expect(
@@ -606,7 +584,7 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
       expect(await authVersionOf(user)).toBe(versionBefore);
       expect(await liveSessionIds(user)).toEqual([session.sessionId]);
       // Не только строка в базе: сессия действительно рабочая.
-      const res = await refresh(session.token);
+      const res = await me(session);
       expect(res.statusCode, res.body).toBe(200);
     });
   });
@@ -725,7 +703,7 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
         method: 'DELETE',
         url: `/api/v1/objects/${a.id}/purge`,
         remoteAddress: nextAddress(),
-        headers: await authHeaders(ctx.adminId),
+        ...(await authForUser(ctx.adminId)),
       });
 
       expect(res.statusCode, res.body).toBe(409);
@@ -779,7 +757,7 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
       const dept = await newDepartment('legacy-ignored');
       await setObjects(dept, [a.id, b.id]);
 
-      const res = await patchDepartment(await authHeaders(ctx.adminId), dept, {
+      const res = await patchDepartment(await authForUser(ctx.adminId), dept, {
         name: `Renamed with the old key ${RUN}`,
         constructionObjectId: a.id,
       });
@@ -803,7 +781,7 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
       seq += 1;
       const code = `${CODE_PREFIX}-${RUN}-D${seq}-legacy-post`;
 
-      const res = await postDepartment(await authHeaders(ctx.adminId), {
+      const res = await postDepartment(await authForUser(ctx.adminId), {
         code,
         name: `Created with the old key ${RUN}`,
         constructionObjectId: a.id,
@@ -819,15 +797,15 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
 
   describe('правка одних руководителей гасит их сессии', () => {
     it('PATCH с одними руководителями поднимает версию и отзывает сессии назначенного', async () => {
-      // Отзыв переехал внутрь `replaceDepartmentHeads` (ADR 0144, решение 6): маршрутный
-      // `revokeScopeChanged` снят целиком, и не перенеси его — правка ОДНИХ руководителей
-      // осталась бы без отзыва вовсе, а снятый руководитель дообновлял бы токен по живой сессии.
+      // The revoke moved inside `replaceDepartmentHeads` (ADR 0144, decision 6): the route's
+      // `revokeScopeChanged` is gone entirely, and had it not been moved, an edit of the heads ALONE
+      // would be left without a revoke, and a removed head would keep working on his live session.
       const dept = await newDepartment('heads');
       const head = await newUser('head');
-      const session = await ctx.sessions.createRefreshSession(head);
+      const session = await sessionForUser(head);
       const versionBefore = await authVersionOf(head);
 
-      const res = await patchDepartment(await authHeaders(ctx.adminId), dept, {
+      const res = await patchDepartment(await authForUser(ctx.adminId), dept, {
         headUserIds: [head],
       });
 
@@ -835,7 +813,7 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
       expect(res.json<DepartmentDto>().heads.map((h) => h.id)).toEqual([head]);
       expect(await authVersionOf(head)).toBe(versionBefore + 1);
       expect(await liveSessionIds(head)).toEqual([]);
-      const after = await refresh(session.token);
+      const after = await me(session);
       expect(after.statusCode, after.body).toBe(401);
     });
   });
@@ -848,7 +826,7 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
       const a = await newObject('dup-a');
       const dept = await newDepartment('dup-one');
 
-      const res = await patchDepartment(await authHeaders(ctx.adminId), dept, {
+      const res = await patchDepartment(await authForUser(ctx.adminId), dept, {
         constructionObjectIds: [a.id, a.id],
       });
 
@@ -871,7 +849,7 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
       const dept = await newDepartment('dup-set');
       const user = await newUser('dup-set');
       await joinDepartment(user, dept);
-      const headers = await authHeaders(ctx.adminId);
+      const headers = await authForUser(ctx.adminId);
 
       const first = await patchDepartment(headers, dept, {
         constructionObjectIds: [a.id, a.id, b.id],
@@ -888,7 +866,7 @@ describe.skipIf(!DB_URL)('площадки отдела множеством (AD
 
       const versionAfterFirst = await authVersionOf(user);
       const linksAfterFirst = await linksOf(dept);
-      const session = await ctx.sessions.createRefreshSession(user);
+      const session = await sessionForUser(user);
 
       const second = await patchDepartment(headers, dept, {
         constructionObjectIds: [b.id, a.id, a.id, b.id],
