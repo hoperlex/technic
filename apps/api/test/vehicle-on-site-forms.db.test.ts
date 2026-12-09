@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { describeReadModes, inLegacy, useReadModeDatabase } from './assignment-read-mode';
 import { moscowDateKeyOf, shiftDateKey } from '@technic/contracts';
-import { issueRequestEsm2, type InjectingApp } from './waybill-issue-helper';
+import { issueRequestEsm2 } from './waybill-issue-helper';
 // Только типы: значения этих модулей берутся через `await import` уже после того, как выставлено
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
@@ -274,19 +274,12 @@ async function versionOf(requestId: string): Promise<number> {
   return res.json().version as number;
 }
 
-/**
- * The shared waybill helper forwards only `headers` to `inject`, so the session cookies ride on a
- * wrapped `inject`; the CSRF header still goes through `headers`.
- */
-function withSessionCookies(app: Ctx['app'], auth: RequestAuth): InjectingApp {
-  return { inject: (options) => app.inject({ ...options, cookies: auth.cookies }) };
-}
-
 /** Лист ЭСМ-2 по требованию на неделю сегодняшнего дня (ADR 0100 §5): его называет человек. */
 async function issueEsm2OnDemand(requestId: string, vehicleId: string): Promise<void> {
   const { res } = await issueRequestEsm2({
-    app: withSessionCookies(ctx.app, ctx.auth),
+    app: ctx.app,
     headers: ctx.auth.headers,
+    cookies: ctx.auth.cookies,
     requestId,
     payload: {
       weekOf: ctx.today,

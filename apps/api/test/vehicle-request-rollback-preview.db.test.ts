@@ -15,7 +15,7 @@ import {
   type TestReadMode,
   useReadModeDatabase,
 } from './assignment-read-mode';
-import { issueRouteWaybill, type InjectingApp } from './waybill-issue-helper';
+import { issueRouteWaybill } from './waybill-issue-helper';
 // Types only: the values of these modules are imported with `await import` after the environment
 // is set — the config checks it at import time and fails without it.
 import type { buildApp } from '../src/app';
@@ -274,19 +274,12 @@ async function routeVersion(routeId: string): Promise<number> {
   return res.json().version as number;
 }
 
-/**
- * The shared waybill helper forwards only `headers` to `inject`, so the session cookies ride on a
- * wrapped `inject`; the CSRF header still goes through `headers`.
- */
-function withSessionCookies(app: Ctx['app'], auth: RequestAuth): InjectingApp {
-  return { inject: (options) => app.inject({ ...options, cookies: auth.cookies }) };
-}
-
 /** Issue a route waybill (with the handshake the portal does) and return its id. */
 async function issueWaybill(routeId: string): Promise<string> {
   await issueRouteWaybill({
-    app: withSessionCookies(ctx.app, ctx.admin),
+    app: ctx.app,
     headers: ctx.admin.headers,
+    cookies: ctx.admin.cookies,
     routeId,
     payload: { version: await routeVersion(routeId) },
   });

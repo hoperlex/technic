@@ -8,7 +8,7 @@ import {
   shiftDateKey,
   weekStartKey,
 } from '@technic/contracts';
-import { issueRequestEsm2, type InjectingApp } from './waybill-issue-helper';
+import { issueRequestEsm2 } from './waybill-issue-helper';
 // Types only: the values of these modules come through `await import` after the environment is
 // set — the config validates it at import time and throws without it.
 import type { buildApp } from '../src/app';
@@ -235,14 +235,6 @@ async function linearRequestInProgress(): Promise<{ id: string; version: number 
 }
 
 /**
- * The shared waybill helper forwards only `headers` to `inject`, so the session cookies ride on a
- * wrapped `inject`; the CSRF header still goes through `headers`.
- */
-function withSessionCookies(app: Ctx['app'], auth: RequestAuth): InjectingApp {
-  return { inject: (options) => app.inject({ ...options, cookies: auth.cookies }) };
-}
-
-/**
  * Выписка ЭСМ-2 по требованию — через общее рукопожатие (Р21, Р21а).
  *
  * ЭСМ-2 оказался **пятым** путём выпуска номера: у машиниста бывают пробелы в документах
@@ -255,8 +247,9 @@ async function issueEsm2(
   body: { weekOf: string; vehicleId?: string; driverPersonId?: string; version: number },
 ): Promise<Awaited<ReturnType<typeof ctx.app.inject>>> {
   const { res } = await issueRequestEsm2({
-    app: withSessionCookies(ctx.app, ctx.auth),
+    app: ctx.app,
     headers: ctx.auth.headers,
+    cookies: ctx.auth.cookies,
     requestId,
     payload: {
       weekOf: body.weekOf,

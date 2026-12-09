@@ -10,7 +10,7 @@ import {
 } from '@technic/contracts';
 import { runSeed, snilsOf } from './db-identity';
 import { applyMigrations } from '../src/db/migration-journal';
-import { issueRouteWaybill, type InjectingApp } from './waybill-issue-helper';
+import { issueRouteWaybill } from './waybill-issue-helper';
 // Только типы: значения этих модулей берутся через `await import` уже после того, как выставлено
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
@@ -230,14 +230,6 @@ async function emptyRoute(
   return { id: route.id, version: route.version };
 }
 
-/**
- * The shared waybill helper forwards only `headers` to `inject`, so the session cookies ride on a
- * wrapped `inject`; the CSRF header still goes through `headers`.
- */
-function withSessionCookies(app: Ctx['app'], auth: RequestAuth): InjectingApp {
-  return { inject: (options) => app.inject({ ...options, cookies: auth.cookies }) };
-}
-
 async function login(email: string): Promise<RequestAuth> {
   return (await loginWithCookies(ctx.app, { email, password: PASSWORD })).auth();
 }
@@ -333,8 +325,9 @@ describe.skipIf(!DB_URL)('пустой путевой лист по рейсу �
      * отказе номер не расходуется, проверяет `waybill-ack.db.test.ts`; здесь смотрят на бумагу.
      */
     const { res: issued } = await issueRouteWaybill({
-      app: withSessionCookies(ctx.app, ctx.admin),
+      app: ctx.app,
       headers: ctx.admin.headers,
+      cookies: ctx.admin.cookies,
       routeId: route.id,
       payload: { version: route.version },
     });
@@ -416,8 +409,9 @@ describe.skipIf(!DB_URL)('пустой путевой лист по рейсу �
     });
 
     const { res: issued } = await issueRouteWaybill({
-      app: withSessionCookies(ctx.app, ctx.admin),
+      app: ctx.app,
       headers: ctx.admin.headers,
+      cookies: ctx.admin.cookies,
       routeId: route.id,
       payload: { version: route.version },
     });

@@ -22,7 +22,7 @@ import {
   type VehicleRequestDayBatchResultDto,
 } from '@technic/contracts';
 import { applyMigrations } from '../src/db/migration-journal';
-import { issueRouteWaybill, type InjectingApp } from './waybill-issue-helper';
+import { issueRouteWaybill } from './waybill-issue-helper';
 // Types only: the values of these modules are taken through `await import` once the environment is
 // set — the config checks it at import time and crashes without it.
 import type { buildApp } from '../src/app';
@@ -319,14 +319,6 @@ async function routeOf(routeId: string): Promise<{ version: number; displayNumbe
 }
 
 /**
- * The shared waybill helper forwards only `headers` to `inject`, so the session cookies ride on a
- * wrapped `inject`; the CSRF header still goes through `headers`.
- */
-function withSessionCookies(app: Ctx['app'], auth: RequestAuth): InjectingApp {
-  return { inject: (options) => app.inject({ ...options, cookies: auth.cookies }) };
-}
-
-/**
  * Issue a waybill on the route — that is what freezes the route.
  *
  * Through the helper: the subject of the case is the fate of a day under paper already issued, not
@@ -335,8 +327,9 @@ function withSessionCookies(app: Ctx['app'], auth: RequestAuth): InjectingApp {
  */
 async function freezeRoute(routeId: string): Promise<void> {
   await issueRouteWaybill({
-    app: withSessionCookies(ctx.app, ctx.admin),
+    app: ctx.app,
     headers: ctx.admin.headers,
+    cookies: ctx.admin.cookies,
     routeId,
     payload: { version: (await routeOf(routeId)).version },
   });

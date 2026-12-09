@@ -29,8 +29,9 @@ import { loginWithCookies, type RequestAuth } from './cookie-session';
  * коммита — тест сервиса пройдёт целиком. Здесь же проверяется то, чего у сервиса нет вовсе:
  * `granted_by` берётся из принципала запроса (а не из первого попавшегося администратора),
  * несовместимость возвращает 400 и **не оставляет строк**, а сменившийся набор поднимает
- * `authVersion` — то есть гасит выданные токены. Последнее и связывает выдачу с безопасностью:
- * назначение, записанное без отзыва токенов, начинает действовать не тогда, когда его выдали.
+ * `authVersion` — то есть помечает права учётки изменившимися, а сессии учётки маршрут отзывает
+ * (ADR 0261, решение 7). Последнее и связывает выдачу с безопасностью: назначение, записанное без
+ * поднятой версии, не дало бы вкладке узнать, что права сменились.
  *
  * **What steps 1d and 1e changed.** `applyAddonGrants` is the only writer of assignments, and the old
  * add-on table is gone (step 1e), so no claims about its rows remain here; the single writer is the
@@ -567,7 +568,7 @@ describe.skipIf(!DB_URL)('назначения на путях учётки: м�
     expect(res.json<{ fields?: { addons?: string } }>().fields?.addons).toMatch(
       /не прикрепляется/u,
     );
-    // Роль не сменилась, и версия прав не выросла: токены гасить не за что — ничего не произошло.
+    // Роль не сменилась, и версия прав не выросла: поднимать и отзывать нечего — ничего не произошло.
     expect(await userRow(id)).toEqual(stateBefore);
     const after = await grantRows(id);
     expect(after.map((row) => row.code)).toEqual([OPERATOR]);
@@ -577,14 +578,16 @@ describe.skipIf(!DB_URL)('назначения на путях учётки: м�
   });
 
   /**
-   * Чем выдача связана с безопасностью. Access-токен сверяется с `authVersion` на каждом
-   * запросе, и записанное назначение без поднятой версии начало бы действовать не тогда, когда его
-   * выдали, а когда истёк последний выданный токен: снятая надстройка ещё несколько минут даёт
-   * права, а выданная — не даёт.
+   * What ties issuing to security. The session stores the `authVersion` its tab was last told
+   * about, and a response whose principal has a newer version carries `X-Auth-Changed` (ADR 0261,
+   * decision 7). An assignment written without a raised version would give the tab nothing to
+   * learn from; the route also ends the account's sessions, so the new rights apply from the next
+   * request. This test asserts the version.
    *
-   * Вторая половина — правка без изменений: набор прислан тот же, разницы нет, и версия обязана
-   * остаться прежней. Иначе «сохранить карточку не меняя ничего» выкидывало бы человека из портала,
-   * и отличить настоящую смену прав от нажатия кнопки стало бы нечем.
+   * The second half is an edit without changes: the same set is sent, there is no difference, and
+   * the version must stay as it was. Otherwise «save the card without changing anything» would
+   * throw the person out of the portal, and a real rights change could not be told from a button
+   * press.
    */
   it('правка набора поднимает версию прав, а правка без изменений — нет', async () => {
     const { id } = await createAccount(ctx.admin, { addons: [] });
@@ -598,7 +601,7 @@ describe.skipIf(!DB_URL)('назначения на путях учётки: м�
     expect((await patchUser(ctx.admin, id, { addons: [OPERATOR] })).statusCode).toBe(200);
     expect((await userRow(id)).authVersion).toBe(granted.authVersion);
 
-    // Снятие — то же гашение: прежний токен иначе дожил бы до истечения с правами оператора.
+    // Removal raises the version too: it is a rights change just like the grant.
     expect((await patchUser(ctx.admin, id, { addons: [] })).statusCode).toBe(200);
     expect((await userRow(id)).authVersion).toBeGreaterThan(granted.authVersion);
     expect(await grantRows(id)).toHaveLength(0);
