@@ -2,28 +2,31 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { AuthUser } from '@technic/contracts';
+import { PORTAL_CSRF_COOKIE, PORTAL_SESSION_COOKIE, type AuthUser } from '@technic/contracts';
 import { applyMigrations } from '../src/db/migration-journal';
 // Только типы: значения этих модулей берутся `await import` уже после того, как выставлено
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { withCookieSession } from './cookie-session';
 
 /**
  * РУБИЛЬНИК ПРИЁМА В ОТВЕТАХ СЕССИИ (план `docs/office-equipment-request-subject-plan.md`, Р10,
  * этап Э4; контракт — `docs/office-equipment-candidate-plan.md`, §14).
  *
- * Проверяется ровно одно утверждение и его цена: **все четыре ответа, устанавливающие сессию
- * (`login`, `refresh`, `/auth/me`, смена пароля), отдают одно и то же значение**, по умолчанию
- * выключенное, и `UPDATE` по строке меняет его во всех четырёх сразу.
+ * Проверяется ровно одно утверждение и его цена: **все ответы, устанавливающие сессию (`login`,
+ * `/auth/me`, смена пароля), отдают одно и то же значение**, по умолчанию выключенное, и `UPDATE`
+ * по строке меняет его во всех сразу.
  *
- * WHY FOUR AND NOT ONE `/auth/me`. There is one response builder
+ * WHY THREE AND NOT ONE `/auth/me`. There is one response builder
  * (`apps/api/src/auth/session-user.ts`), and "the field is there" could be checked with a single
- * request. But each of the four routes is a hole of its own: the portal draws screens from the
- * LOGIN response before it asks `/auth/me`; `refresh` must deliver an emergency switch-off to an
- * open tab; password change issues a new session and a new response with it. A field forgotten in
- * one of them would mean candidate intake is open or closed depending on HOW the person signed in,
- * and only a request to each route catches that.
+ * request. But each route is a hole of its own: the portal draws screens from the LOGIN response
+ * before it asks `/auth/me`; `/auth/me` is what an open tab re-reads to learn of an emergency
+ * switch-off (since stage 1b of ADR 0261 `/auth/refresh` answers no user at all, so it is no longer
+ * a fourth route — the server refuses the closed door on its own, whatever the tab shows); password
+ * change issues a new session and a new response with it. A field forgotten in one of them would
+ * mean candidate intake is open or closed depending on HOW the person signed in, and only a request
+ * to each route catches that. Every request is made as the cookie client makes it.
  *
  * ЗАЧЕМ БАЗА. Значение живёт строкой (`feature_flags`, миграция 0293), и всё, что здесь
  * утверждается, — про эту строку: что миграция её завела, что умолчание выключенное и что `UPDATE`
@@ -112,18 +115,25 @@ async function newUser(): Promise<string> {
 }
 
 interface SessionResponse {
-  accessToken: string;
   user: AuthUser;
 }
 
-function cookieJar(cookies: { name: string; value: string }[]): Record<string, string> {
-  return Object.fromEntries(cookies.map((c) => [c.name, c.value]));
+/** The cookies a login answered with, as the cookie client sends them back (session and CSRF). */
+function sessionOf(cookies: { name: string; value: string }[]) {
+  const byName = new Map(cookies.map((c) => [c.name, c.value]));
+  return withCookieSession(
+    {
+      sessionToken: byName.get(PORTAL_SESSION_COOKIE) ?? '',
+      csrfToken: byName.get(PORTAL_CSRF_COOKIE) ?? '',
+    },
+    false,
+  );
 }
 
 /**
- * Все четыре ответа сессии одной учётки, в порядке жизни вкладки: вход → `refresh` → `/auth/me` →
- * смена пароля. Учётка на каждый вызов своя: смена пароля отзывает сессии и меняет пароль, и
- * второй прогон по тому же человеку проверял бы уже не рубильник, а порядок вызовов.
+ * All the responses of the session of one account, in the order of a tab's life: sign-in → `/auth/me`
+ * → password change. A fresh account per call: a password change revokes sessions and changes the
+ * password, and a second run over the same person would check the order of calls, not the switch.
  */
 async function sessionResponses(): Promise<Record<string, AuthUser>> {
   const email = await newUser();
@@ -135,22 +145,13 @@ async function sessionResponses(): Promise<Record<string, AuthUser>> {
   });
   expect(loginRes.statusCode, loginRes.body).toBe(200);
   const login = loginRes.json<SessionResponse>();
-  const jar = cookieJar(loginRes.cookies as { name: string; value: string }[]);
-
-  const refreshRes = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/refresh',
-    remoteAddress: nextAddress(),
-    cookies: jar,
-  });
-  expect(refreshRes.statusCode, refreshRes.body).toBe(200);
-  const refresh = refreshRes.json<SessionResponse>();
+  const session = sessionOf(loginRes.cookies as { name: string; value: string }[]);
 
   const meRes = await ctx.app.inject({
     method: 'GET',
     url: '/api/v1/auth/me',
     remoteAddress: nextAddress(),
-    headers: { authorization: `Bearer ${refresh.accessToken}` },
+    ...session.auth(),
   });
   expect(meRes.statusCode, meRes.body).toBe(200);
 
@@ -158,31 +159,30 @@ async function sessionResponses(): Promise<Record<string, AuthUser>> {
     method: 'POST',
     url: '/api/v1/auth/change-password',
     remoteAddress: nextAddress(),
-    headers: { authorization: `Bearer ${refresh.accessToken}` },
+    ...session.auth(),
     payload: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
   });
   expect(changeRes.statusCode, changeRes.body).toBe(200);
 
   return {
     login: login.user,
-    refresh: refresh.user,
     me: meRes.json<AuthUser>(),
     changePassword: changeRes.json<SessionResponse>().user,
   };
 }
 
-/** Что ответили все четыре — списком, чтобы расхождение было видно с именем ручки. */
+/** What all of them answered — as a list, so a divergence is visible with the name of the route. */
 function featuresOf(responses: Record<string, AuthUser>): Record<string, string[] | undefined> {
   return Object.fromEntries(Object.entries(responses).map(([name, user]) => [name, user.features]));
 }
 
 /**
- * Есть ли СВОЙ ключ в каждом из четырёх ответов — и ничего про чужие.
+ * Есть ли СВОЙ ключ в каждом из ответов — и ничего про чужие.
  *
  * Полным равенством списка это писалось, пока рубильник был один. Ключей с тех пор стало больше
  * (приём писем от аппаратов открыт миграцией 0328), и равенство ломало бы этот тест на чужой
  * работе, ничего не проверив про этот ключ. Строгость за своим ключом остаётся полная: он обязан
- * быть во всех четырёх ответах или не быть ни в одном — половинчатый ответ и есть та беда, ради
+ * быть во всех ответах или не быть ни в одном — половинчатый ответ и есть та беда, ради
  * которой файл написан.
  */
 function intakeIn(responses: Record<string, AuthUser>): Record<string, boolean> {
@@ -196,10 +196,9 @@ function intakeIn(responses: Record<string, AuthUser>): Record<string, boolean> 
   );
 }
 
-/** Ожидание «ключ виден всюду» / «не виден нигде» — одной строкой на четыре ответа. */
+/** Ожидание «ключ виден всюду» / «не виден нигде» — одной строкой на все ответы. */
 const everywhere = (seen: boolean) => ({
   login: seen,
-  refresh: seen,
   me: seen,
   changePassword: seen,
 });
@@ -285,10 +284,10 @@ describe.skipIf(!DB_URL)('рубильник приёма в ответах се
       expect(res.rows).toEqual([{ key: INTAKE, is_enabled: true }]);
     });
 
-    it('все четыре ответа сессии называют включённый ключ', async () => {
+    it('все ответы сессии называют включённый ключ', async () => {
       const responses = await sessionResponses();
 
-      // Поле присутствует во всех четырёх и называет ключ. Отсутствие ключа клиент трактует как
+      // Поле присутствует во всех и называет ключ. Отсутствие ключа клиент трактует как
       // «закрыто» (fail-closed), и подмена одного другим прошла бы незамеченной без этой строгости.
       expect(intakeIn(responses)).toEqual(everywhere(true));
     });
@@ -301,7 +300,7 @@ describe.skipIf(!DB_URL)('рубильник приёма в ответах се
   });
 
   describe('аварийное выключение и обратное включение', () => {
-    it('обратный UPDATE закрывает приём: во всех четырёх ответах пустой список', async () => {
+    it('обратный UPDATE закрывает приём: во всех ответах нет ключа', async () => {
       await setIntake(false);
       const responses = await sessionResponses();
 
