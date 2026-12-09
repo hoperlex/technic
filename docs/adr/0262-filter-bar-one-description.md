@@ -1,6 +1,6 @@
 # ADR 0262. One description of a list's filters draws both the desktop strip and the phone sheet
 
-- Статус: Принято (07.12.2026); the code is on the branch small-c3-filterbar, not pushed
+- Статус: Реализовано (07.12.2026), release 0.1.150.0263; not deployed
 - Домены: каркас-портала
 - Изменяет: [ADR 0030](0030-responsive-layout.md) — decision 4, the clause that allows extracting the
   filter descriptors only while the desktop render keeps its DOM and props: for the filter strip it

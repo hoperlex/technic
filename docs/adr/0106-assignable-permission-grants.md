@@ -1,6 +1,11 @@
 # ADR 0106. Назначаемые полномочия и безопасный переход с надстроек роли
 
 - Статус: Принято
+- Изменён: [ADR 0263](0263-executor-directories-narrow-read.md) —
+  decision 1 ("no subtraction of rights") and invariant 5 of decision 6 (the grant-scope matrix
+  checks an assignment only): for an external executor the matrix now also decides what its
+  existing sets give, the cell `directories × counterparty` is `forbidden`, and the narrow
+  directory read is not grantable
 - Развивает: [ADR 0021](0021-permissions-model.md) (право — единица доступа, роль и область
   разделены), [ADR 0086](0086-role-addons.md) (надстройка роли — назначаемый набор прав)
 - Сохраняет исключение: [ADR 0096](0096-office-equipment-it-approval.md), решение 5 — системное
@@ -70,6 +75,11 @@ ADR фиксирует только этапы 1–3 плана:
 Запрещающих правил и вычитания прав нет. Наборы не наследуют другие наборы: в границах этого ADR
 их состав всегда плоский. Если наследование понадобится, оно требует отдельного решения и не
 может появиться как деталь реализации.
+
+_Changed by [ADR 0263](0263-executor-directories-narrow-read.md)
+(07.12.2026):_ for an external executor a set permission that the grant-scope matrix forbids on the
+counterparty axis is not added to its rights when they are computed (`setPermissionApplies`);
+internal roles keep every set permission, and nothing else is subtracted.
 
 Словарь прав остаётся закрытым и типизированным в `PERMISSIONS`. Администратор свободно собирает
 только комбинацию существующих прав; новое право по-прежнему требует кода, стража маршрута и
@@ -194,6 +204,9 @@ Refresh обязан заменить пользователя в состоян
    эффективного права субъекта выполняется `PERMISSION_REQUIRES[право] ⊆ эффективные права`;
 5. **выдача проверяется по матрице «ось роли × модуль»**: право модуля, помеченного `forbidden`
    для оси области этой роли, не попадает в набор, которому такая роль разрешена;
+   _Changed by [ADR 0263](0263-executor-directories-narrow-read.md) (07.12.2026):_ for an external
+   executor the matrix also cuts the permissions of sets assigned before the ban when its rights
+   are computed, and the cell `directories × counterparty` is `forbidden`;
 6. администратор не меняет собственную роль, активность и назначения;
 7. конструктор доступен только роли `admin`; само право `users.manage` не делает его доступным.
 

@@ -2842,8 +2842,9 @@ describe('каталог наборов отбирается ролью', () => 
  * The runtime side of the matrix (owner decision O16, 07.12.2026): for the executor role a set
  * permission whose counterparty cell is `forbidden` does not apply, in every module.
  *
- * The module list and the counts are asserted because three texts quote them — the ADR, the
- * runbook step «Старый набор исполнителя» and the access model: an operator following that step
+ * The module list and the counts are asserted because three texts quote them — ADR 0263
+ * (docs/adr/0263-executor-directories-narrow-read.md, decision 8), the runbook step
+ * «Старый набор исполнителя» and the access model: an operator following that step
  * relies on which modules keep acting for an executor. A new module or a flipped cell has to come
  * through this case, not around it.
  */

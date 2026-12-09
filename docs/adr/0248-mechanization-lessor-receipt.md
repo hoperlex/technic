@@ -2,6 +2,10 @@
 
 - Статус: Реализовано (09.11.2026), release 0.1.142.0248; deployed 12.11.2026
 - Домены: механизация, доступ
+- Изменён: [ADR 0263](0263-executor-directories-narrow-read.md) —
+  the consequence "Directories stay open to the lessor (O16)": the executor role's base
+  `directories.read` is gone, and the lessor reads the directories by the narrow rule of that
+  decision like every executor
 - Изменяет: [ADR 0152](0152-mechanization-module.md) — decision 6 (the mechanization lessor has no
   accounts: since this release he has, with exactly two permissions of his type) and the consequence
   "the executor status boundary is removed by the decision that gives the lessor accounts" (it is
@@ -404,6 +408,9 @@ permission on the server — with the door guard refusing him every unmarked rou
   tariffs to every executor account, the mechanization lessor included, as it already does for the
   vehicle lessor. Accepted for this release; narrowing directories for all executors is the journal
   card «Доступ: сузить справочники для внешних исполнителей».
+  _Changed by [ADR 0263](0263-executor-directories-narrow-read.md) (07.12.2026):_ the narrowing was
+  done — the role grants nothing, and the lessor, like every executor, reads sites, departments by
+  code and name, and counterparties of its own type, in a narrow shape.
 - **Deactivating a lessor counterparty does not end its accounts' sessions.** `loadPrincipal` checks
   the account, not its counterparty. To cut a lessor off the administrator deactivates his accounts
   (runbook). Tying sessions to the counterparty's state would change every executor and is not this

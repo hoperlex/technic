@@ -53,15 +53,16 @@ export const PERMISSIONS = [
   // Чтение нужно всем ролям: без него не заполнить форму заявки (объект, тип ТС, тип контейнера).
   'directories.read',
   /**
-   * The external executor's read of the directories (owner decision O16, answered 04.12.2026):
-   * sites without their waste operators, all departments by code and name only, and the
-   * counterparties of the executor's OWN type without INN, e-mail, comment, synonyms or site
-   * links. The handlers of those three lists shape the answer for whoever holds this right
-   * without `directories.read`; every other directory door stays behind
-   * `directories.read`, so a door nobody narrowed answers an executor 403 instead of the whole
-   * company. It comes from the counterparty type (`COUNTERPARTY_TYPE_PERMISSIONS`) and never from
-   * a set: it is not grantable (`NON_GRANTABLE_PERMISSIONS`, 07.12.2026), and the grant-scope cell
-   * `directories × counterparty` is `forbidden`, so no set gives an executor the full read either.
+   * The external executor's read of the directories (owner decision O16, answered 04.12.2026;
+   * ADR 0263, docs/adr/0263-executor-directories-narrow-read.md): sites without their waste
+   * operators, all departments by code and name only, and the counterparties of the executor's OWN
+   * type without INN, e-mail, comment, synonyms or site links. The handlers of those three lists
+   * shape the answer for whoever holds this right without `directories.read`; every other
+   * directory door stays behind `directories.read`, so a door nobody narrowed answers an executor
+   * 403 instead of the whole company. It comes from the counterparty type
+   * (`COUNTERPARTY_TYPE_PERMISSIONS`) and never from a set: it is not grantable
+   * (`NON_GRANTABLE_PERMISSIONS`, 07.12.2026), and the grant-scope cell `directories ×
+   * counterparty` is `forbidden`, so no set gives an executor the full read either.
    */
   'directories.readLimited',
   'directories.write',

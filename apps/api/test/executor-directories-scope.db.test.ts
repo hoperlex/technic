@@ -10,7 +10,8 @@ import type { db as AppDb } from '../src/db/client';
 
 /**
  * WHAT AN EXTERNAL EXECUTOR READS FROM THE DIRECTORIES (owner decision O16 of 03.11.2026, its scope
- * answered by the owner on 04.12.2026).
+ * answered by the owner on 04.12.2026; recorded in ADR 0263,
+ * docs/adr/0263-executor-directories-narrow-read.md).
  *
  * An executor account (waste operator, vehicle lessor, mechanization lessor, service company) no
  * longer holds the company-wide `directories.read`. What it reads instead:

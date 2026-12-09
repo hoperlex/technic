@@ -1,6 +1,10 @@
 # ADR 0038. Права внешнего исполнителя следуют из типа его контрагента
 
 - Статус: Принято
+- Изменён: [ADR 0263](0263-executor-directories-narrow-read.md) —
+  decision 2, the clause that leaves the executor role "only the common part — reading the
+  directories": the role's base set is empty now, and every executor right, the narrow directory
+  read included, comes from the counterparty type
 - Развивает: [ADR 0021](0021-permissions-model.md) (единая модель прав),
   [ADR 0010](0010-counterparties.md) (контрагенты и роль «Оператор»)
 - Отменяет: [ADR 0018](0018-vehicle-ownership-and-rental.md) §9 и §12 — «у арендодателя не может
@@ -45,6 +49,11 @@
    внешнего исполнителя (`operator`, подпись «Оператор (внешний исполнитель)») остаётся только
    общая часть — чтение справочников. Модуль приходит из типа: `operator` → вывоз мусора,
    `vehicle_lessor` → заказ ТС. Набор прав в модуле один и тот же: `*.read` и `*.status`.
+
+   _Changed by [ADR 0263](0263-executor-directories-narrow-read.md) (07.12.2026):_ the role keeps
+   no common part any more — its base set is empty, and the directory reading comes from the type
+   as a narrow right (own counterparty type, sites, departments by code and name), not as the
+   full `directories.read`.
 
 3. **Почему не вторая роль.** Роль-близнец пришлось бы держать в согласии с первой руками: право,
    выданное оператору вывоза, — это решение про исполнителя вообще, и забыть его у второй роли

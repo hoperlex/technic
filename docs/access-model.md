@@ -379,7 +379,8 @@ permissions are the whole of his powers. The grant matrix keeps the mechanizatio
 cell `forbidden`, so no set adds to them, and the module refuses him every route but his three doors
 (§9.5).
 
-¹⁰ The executor's directory read (owner decision O16, 04.12.2026). The role no longer grants
+¹⁰ The executor's directory read (owner decision O16, 04.12.2026,
+[ADR 0263](adr/0263-executor-directories-narrow-read.md)). The role no longer grants
 `directories.read`; the type grants the narrow read: all sites without their waste operators, all
 departments by code and name only (no heads, no sites: the answer carries `heads: []` and
 `objects: []`), and the counterparties of the executor's own type. A narrow counterparty row keeps

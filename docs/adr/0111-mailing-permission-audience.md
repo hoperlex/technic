@@ -1,6 +1,9 @@
 # ADR 0111. Адресация рассылок правом вместо роли
 
 - Статус: Принято
+- Изменён: [ADR 0263](0263-executor-directories-narrow-read.md) —
+  decision 10 (the form offers the whole dictionary): the narrow directory read
+  `directories.readLimited` is not offered and a schedule body cannot carry it
 - Изменяет: [ADR 0078](0078-role-digests.md) — п. 1 в части «роль отвечает на вопрос кому
   отправлять»: адресом становится право; [ADR 0093](0093-mailing-window-and-digest-tables.md) — ось
   «роли» в аудитории заменена осью «права», две другие оси (области и поимённый перечень) и их
@@ -126,6 +129,13 @@ check:mailing-audience`, runbook). Она считает «до» по роля�
     оно уже есть, и `NON_GRANTABLE_PERMISSIONS` к этому вопросу отношения не имеет. Спрятать здесь
     невыдаваемое право значило бы ещё и скрыть от формы то, что мог подобрать перенос: открыв такое
     расписание, администратор молча снял бы его адресацию, ничего в форме не тронув.
+
+    _Changed by [ADR 0263](0263-executor-directories-narrow-read.md)
+    (07.12.2026):_ one exception — the narrow directory read `directories.readLimited` is held by
+    every external executor account, so an address on it would reach every waste operator, lessor
+    and service company at once. The form does not offer it and the server refuses it in a
+    schedule body (`isMailingAddressable`). No stored schedule can hold it: the permission is new
+    and was never addressable.
 
 11. **Умолчание новой сводки — `vehicleRequests.read`**, а не «все роли», как было. Прежнее
     умолчание заведомо не отвечало ни на один вопрос о работе и сужалось вручную при первой же
