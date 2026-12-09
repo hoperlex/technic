@@ -3,8 +3,11 @@ import pg from 'pg';
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  AUTH_CHANGED_HEADER,
   can,
   PERMISSIONS,
+  PORTAL_CSRF_COOKIE,
+  PORTAL_SESSION_COOKIE,
   permissionsFor,
   ROLE_ADDON_PERMISSIONS,
   type AccessSubject,
@@ -18,21 +21,26 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
+import { withCookieSession, type CookieSession } from './cookie-session';
 
 /**
- * Сервер отдаёт эффективные права учётки (ADR 0106, решение 5; план реструктуризации доступа §10.1)
- * — во всех четырёх ответах, которые устанавливают или обновляют сессию, на живой схеме.
+ * The server hands out the account's effective permissions (ADR 0106, decision 5; the access
+ * restructuring plan §10.1) in every response that sets or renews the session, on a live schema.
  *
- * **Why four responses and not only `/auth/me`.** There is one response builder
+ * **Why three responses and not only `/auth/me`.** There is one response builder
  * (`apps/api/src/auth/session-user.ts`), and "the field is there" could be checked with a single
- * request. But the plan lists four places precisely because each of them is a hole of its own:
- * login draws the menu before the first `/auth/me`; `refresh` after `authVersion + 1` must refresh
- * the whole user, otherwise the server already computes the new way while the menu stays old until
- * a page reload; password change issues a new session and must refresh access along with it. The
- * builder can stay single while the subject reaches it **truncated**, which is exactly what login
- * and password change did before this step: they read grant codes (for the badges next to the
- * role) and did not read grant permissions at all. Only a request to each of the four routes
- * catches that.
+ * request. But each place is a hole of its own: login draws the menu before the first `/auth/me`;
+ * password change issues a new session and must refresh access along with it; and after
+ * `authVersion + 1` the tab must be able to refresh the whole user, otherwise the server already
+ * computes the new way while the menu stays old until a page reload. The builder can stay single
+ * while the subject reaches it **truncated**, which is exactly what login and password change did
+ * before this step: they read grant codes (for the badges next to the role) and did not read grant
+ * permissions at all. Only a request to each route catches that.
+ *
+ * **Since stage 1b (ADR 0261) `/auth/refresh` is not among them.** It no longer answers a user at
+ * all, and the way the tab learns of a rights change is `X-Auth-Changed` on any response and then
+ * `/auth/me` (decision 7); the tests below read the rights that way. Every request is made as the
+ * cookie client makes it, with the session and CSRF cookies.
  *
  * **Зачем база.** Права наборов считает SQL (`grantPermissionsExpr`) с гейтом совместимости по роли,
  * и собранный администратором набор существует только в таблицах — ни роль, ни пометки о нём не
@@ -208,19 +216,26 @@ function nextAddress(): string {
   return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
 }
 
+/** The answer of login and change-password: the user only, the session is in the cookies. */
 interface SessionResponse {
-  accessToken: string;
   user: AuthUser;
 }
 
-/** Cookie ответа целиком: имя refresh-токена тест не повторяет — он возвращает то, что выдал сервер. */
-function cookieJar(cookies: { name: string; value: string }[]): Record<string, string> {
-  return Object.fromEntries(cookies.map((c) => [c.name, c.value]));
+interface LoggedIn extends SessionResponse {
+  /** What the browser holds after login: the session cookie and the CSRF cookie with its header. */
+  session: CookieSession;
 }
 
-interface LoggedIn extends SessionResponse {
-  /** Cookie входа: с ними идёт `refresh` — предъявлять их обязан клиент, а не тест по имени. */
-  jar: Record<string, string>;
+/** The cookies the answer set, as the cookie client would send them back. */
+function sessionOf(cookies: { name: string; value: string }[]): CookieSession {
+  const byName = new Map(cookies.map((c) => [c.name, c.value]));
+  return withCookieSession(
+    {
+      sessionToken: byName.get(PORTAL_SESSION_COOKIE) ?? '',
+      csrfToken: byName.get(PORTAL_CSRF_COOKIE) ?? '',
+    },
+    false,
+  );
 }
 
 async function login(email: string, password = PASSWORD): Promise<LoggedIn> {
@@ -232,41 +247,38 @@ async function login(email: string, password = PASSWORD): Promise<LoggedIn> {
   });
   expect(res.statusCode, res.body).toBe(200);
   const body = res.json<SessionResponse>();
-  return { ...body, jar: cookieJar(res.cookies as { name: string; value: string }[]) };
+  return { ...body, session: sessionOf(res.cookies as { name: string; value: string }[]) };
 }
 
-async function me(accessToken: string): Promise<AuthUser> {
+async function me(session: CookieSession): Promise<AuthUser> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: '/api/v1/auth/me',
     remoteAddress: nextAddress(),
-    headers: { authorization: `Bearer ${accessToken}` },
+    ...session.auth(),
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json<AuthUser>();
 }
 
-async function refresh(jar: Record<string, string>): Promise<SessionResponse> {
+async function changePassword(session: CookieSession): Promise<SessionResponse> {
   const res = await ctx.app.inject({
     method: 'POST',
-    url: '/api/v1/auth/refresh',
+    url: '/api/v1/auth/change-password',
     remoteAddress: nextAddress(),
-    cookies: jar,
+    ...session.auth(),
+    payload: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json<SessionResponse>();
 }
 
-async function changePassword(accessToken: string): Promise<SessionResponse> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/change-password',
-    remoteAddress: nextAddress(),
-    headers: { authorization: `Bearer ${accessToken}` },
-    payload: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return res.json<SessionResponse>();
+/**
+ * The one bump of `auth_version` that revokes no session — what restoring an account from the archive
+ * does (ADR 0261, decision 7) — so the session stays alive and the tab has to learn of it by the signal.
+ */
+async function bumpAuthVersion(userId: string): Promise<void> {
+  await ctx.db.execute(sql`UPDATE users SET auth_version = auth_version + 1 WHERE id = ${userId}`);
 }
 
 /**
@@ -326,9 +338,9 @@ describe.skipIf(!DB_URL)('ответы сессии отдают эффекти�
 
   it('/auth/me отдаёт тот же список, что и вход', async () => {
     const { email } = await newUser('shtab');
-    const { accessToken, user } = await login(email);
+    const { session, user } = await login(email);
 
-    const current = await me(accessToken);
+    const current = await me(session);
     expect(current.permissions).toEqual(expected({ role: 'shtab' }));
     // Ровно тот же список, а не «тоже правильный»: два ответа собирает один сборщик, и разойтись
     // они могут только субъектом — то есть тем, что один из путей читает не всё.
@@ -336,26 +348,62 @@ describe.skipIf(!DB_URL)('ответы сессии отдают эффекти�
   });
 
   /**
-   * `refresh`. План называет это место дырой: сервер `user` в ответе отдаёт, а клиент разбирает его
-   * как `{ accessToken }` и выбрасывает. Клиент — не предмет этого файла, но серверная половина
-   * обязана быть на месте: обновление сессии без обновления доступа оставляет меню прежним после
-   * `authVersion + 1`.
+   * The successor of the old `refresh` case (ADR 0261, decisions 7 and 10). After 1b `/auth/refresh`
+   * answers no user at all, so a rights change reaches the tab another way: the response of ANY
+   * request carries `X-Auth-Changed: 1`, and the tab re-reads `/auth/me`, which must hand out the
+   * rights the server now computes — including a set granted in between. Without that the menu would
+   * stay old until a page reload, which is what the old `refresh` case guarded against.
    */
-  it('refresh отдаёт права вместе с новым токеном', async () => {
-    const { email } = await newUser('shtab');
-    const { jar, user } = await login(email);
+  it('after an auth_version bump the signal fires and /auth/me hands out the new rights', async () => {
+    const holder = await newUser('shtab');
+    const { session, user } = await login(holder.email);
+    expect(user.permissions).toEqual(expected({ role: 'shtab' }));
 
-    const rotated = await refresh(jar);
-    expect(rotated.accessToken).toBeTruthy();
-    expect(rotated.user.permissions).toEqual(expected({ role: 'shtab' }));
-    expect(rotated.user.permissions).toEqual(user.permissions);
+    // A grant arrives together with a bump that revokes no session (the restore path).
+    await assign(holder.id, await systemGrantId(OPERATOR));
+    await bumpAuthVersion(holder.id);
+
+    const other = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/v1/objects',
+      remoteAddress: nextAddress(),
+      ...session.auth(),
+    });
+    expect(other.statusCode, other.body).toBe(200);
+    expect(other.headers[AUTH_CHANGED_HEADER.toLowerCase()]).toBe('1');
+
+    const grantPermissions = [...ROLE_ADDON_PERMISSIONS[OPERATOR]];
+    const current = await me(session);
+    expect(current.permissions).toEqual(expected({ role: 'shtab', grantPermissions }));
+    expect(current.permissions).not.toEqual(user.permissions);
+    // The report stopped the signal.
+    const again = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/v1/objects',
+      remoteAddress: nextAddress(),
+      ...session.auth(),
+    });
+    expect(again.headers[AUTH_CHANGED_HEADER.toLowerCase()]).toBeUndefined();
+  });
+
+  it('/auth/refresh no longer hands out a user: 401 whatever the request carries', async () => {
+    const { email } = await newUser('shtab');
+    const { session } = await login(email);
+    const res = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+      remoteAddress: nextAddress(),
+      ...session.auth({ csrf: false }),
+    });
+    expect(res.statusCode).toBe(401);
+    expect(res.body).not.toContain('permissions');
   });
 
   it('смена пароля отдаёт права вместе с новой сессией', async () => {
     const { email } = await newUser('shtab');
-    const { accessToken, user } = await login(email);
+    const { session, user } = await login(email);
 
-    const changed = await changePassword(accessToken);
+    const changed = await changePassword(session);
     expect(changed.user.permissions).toEqual(expected({ role: 'shtab' }));
     expect(changed.user.permissions).toEqual(user.permissions);
     // Ответ смены пароля правит одно поле пользователя — и только его.
@@ -410,7 +458,7 @@ describe.skipIf(!DB_URL)('ответы сессии отдают эффекти�
   /**
    * **Главное утверждение файла.** Набор, собранный администратором, роль и пометки о себе не
    * рассказывают: его код не системный, в `addons` он не попадает (`systemAddonsOf`), и увидеть его
-   * можно только прочитав права наборов. Проверяются все четыре ответа: сборщик один, но субъект в
+   * можно только прочитав права наборов. Проверяются все ответы сессии: сборщик один, но субъект в
    * него собирают три разных читателя (вход, принципал, смена пароля), и обрезанный субъект даёт не
    * ошибку, а просто список короче — то есть скрытый на портале раздел у человека, которому сервер
    * его разрешает.
@@ -418,7 +466,7 @@ describe.skipIf(!DB_URL)('ответы сессии отдают эффекти�
    * До этого шага вход и смена пароля читали только коды наборов, и ровно этот случай они бы
    * провалили, пока `/auth/me` отвечал правильно.
    */
-  it('собранный набор доходит до всех четырёх ответов сессии', async () => {
+  it('собранный набор доходит до всех ответов сессии', async () => {
     const holder = await newUser('shtab');
     const grantId = await newAssembledGrant(['shtab'], [ASSEMBLED_PERMISSION, RETIRED_PERMISSION]);
     await assign(holder.id, grantId);
@@ -428,12 +476,11 @@ describe.skipIf(!DB_URL)('ответы сессии отдают эффекти�
     const list = expected({ role: 'shtab', grantPermissions: [ASSEMBLED_PERMISSION] });
     expect(list).toContain(ASSEMBLED_PERMISSION);
 
-    const { accessToken, jar, user } = await login(holder.email);
+    const { session, user } = await login(holder.email);
     expect(user.permissions, 'вход').toEqual(list);
-    expect((await me(accessToken)).permissions, '/auth/me').toEqual(list);
-    expect((await refresh(jar)).user.permissions, 'refresh').toEqual(list);
-    // Смена пароля последней: она гасит выданные сессии, и после неё прежним токеном не походить.
-    expect((await changePassword(accessToken)).user.permissions, 'смена пароля').toEqual(list);
+    expect((await me(session)).permissions, '/auth/me').toEqual(list);
+    // Смена пароля последней: она гасит выданные сессии, и после неё прежними cookie не походить.
+    expect((await changePassword(session)).user.permissions, 'смена пароля').toEqual(list);
 
     // Пометок у собранного набора нет — иначе «пришло от набора» было бы неотличимо от «пришло от
     // надстройки», и утверждение выше проверяло бы не тот источник.
@@ -442,7 +489,7 @@ describe.skipIf(!DB_URL)('ответы сессии отдают эффекти�
 
   /**
    * Порядок — словарный (`PERMISSIONS`), а не алфавитный и не тот, в котором права вернула база.
-   * Клиенту предстоит сравнивать списки (обновилось ли меню после `refresh`), а нестабильный порядок
+   * Клиенту предстоит сравнивать списки (обновилось ли меню после смены прав), а нестабильный порядок
    * делает такое сравнение ложно-положительным: состав тот же, массивы разные.
    *
    * Проверяется обеими сторонами. Равенство `PERMISSIONS.filter(...)` можно было бы получить и
