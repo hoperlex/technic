@@ -6,6 +6,7 @@ import type { DeviceParseRuleDto, DeviceParseRulePreviewDto } from '@technic/con
 import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * РУЧКИ ПРАВИЛ РАЗБОРА — `/device-mail/rules` (план
@@ -47,9 +48,7 @@ const PREFIX = '/api/v1/device-mail';
 const RULES = `${PREFIX}/rules`;
 const ACCOUNT = `rules-${RUN}@example.invalid`;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 interface TestUser {
   id: string;
   email: string;
@@ -93,7 +92,7 @@ function inject(
   auth: Auth,
   payload?: unknown,
 ) {
-  return ctx.app.inject({ method, url, headers: auth, payload, remoteAddress: nextAddress() });
+  return ctx.app.inject({ method, url, ...auth, payload, remoteAddress: nextAddress() });
 }
 
 const identityRule = (over: Record<string, unknown> = {}) => ({
@@ -209,14 +208,7 @@ describe.skipIf(!DB_URL)('правила разбора писем (живая �
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,

@@ -6,6 +6,7 @@ import { moscowDateKeyOf, shiftDateKey } from '@technic/contracts';
 import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Клиентский гейт cutover (И5 плана `docs/assignment-periods-plan.md`): вызовы **старого** широкого
@@ -37,7 +38,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: Record<string, string>;
+  auth: RequestAuth;
   objectId: string;
   vehicleTypeId: string;
   vehicleCategoryId: string | null;
@@ -90,7 +91,7 @@ async function createRequest(): Promise<{ id: string; version: number }> {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -111,7 +112,7 @@ const patch = (request: { id: string; version: number }, payload: Record<string,
   ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       version: request.version,
@@ -145,13 +146,8 @@ describe.skipIf(!DB_URL)('клиентский гейт cutover: правки с
     const { db, closeDb } = await import('../src/db/client');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
-    const auth = { authorization: `Bearer ${login.json().accessToken}` };
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
+    const auth = session.auth();
 
     const types = await db.execute<{ type_id: string; category_id: string | null }>(sql`
       SELECT vt.id AS type_id,

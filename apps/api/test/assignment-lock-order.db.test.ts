@@ -9,6 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /*
  * ЭСМ2-РАЗРЕЗ. Предмет файла — **порядок захвата блокировок**: заявка берётся первой, дверь встаёт
@@ -99,7 +100,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   objectId: string;
   vehicleId: string;
   driverId: string;
@@ -199,7 +200,7 @@ async function createType(kindId: string): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       kindId,
       code: `${TYPE_PREFIX}${Date.now()}`,
@@ -262,7 +263,7 @@ async function seedRequest(): Promise<{ id: string; version: number }> {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -285,7 +286,7 @@ async function seedRequest(): Promise<{ id: string; version: number }> {
   const approved = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(approved.statusCode, approved.body).toBe(200);
@@ -293,7 +294,7 @@ async function seedRequest(): Promise<{ id: string; version: number }> {
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -320,7 +321,7 @@ function saveShift(): Door {
     ctx.app.inject({
       method: 'PUT',
       url: `/api/v1/vehicle-requests/${ctx.requestId}/shifts/${ctx.today}`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { machineHours: 8, refuel: '', comment: '' },
     });
 }
@@ -330,7 +331,7 @@ function deleteShift(): Door {
     ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/vehicle-requests/${ctx.requestId}/shifts/${ctx.today}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 }
 
@@ -339,9 +340,20 @@ function approveShift(approved: boolean): Door {
     ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${ctx.requestId}/shifts/${ctx.today}/approval`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { approved },
     });
+}
+
+/**
+ * `waybill-issue-helper` takes plain headers only, so the session cookies travel as a Cookie header
+ * (what the cookie client sends anyway); the CSRF header rides along in `auth.headers`.
+ */
+function cookieHeaders(auth: RequestAuth): Record<string, string> {
+  const cookie = Object.entries(auth.cookies)
+    .map(([name, value]) => `${name}=${value}`)
+    .join('; ');
+  return { ...auth.headers, cookie };
 }
 
 /**
@@ -352,7 +364,7 @@ function issueEsm2(): Door {
   return async () => {
     const { res } = await issueRequestEsm2({
       app: ctx.app,
-      headers: ctx.auth,
+      headers: cookieHeaders(ctx.auth),
       requestId: ctx.requestId,
       expectIssued: false,
       payload: {
@@ -485,12 +497,7 @@ describe.skipIf(!DB_URL)('порядок блокировок дверей см�
     const { db, closeDb } = await import('../src/db/client');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     const vehicles = await db.execute<{ id: string; kind_id: string }>(sql`
       SELECT v.id, vt.kind_id
@@ -515,7 +522,7 @@ describe.skipIf(!DB_URL)('порядок блокировок дверей см�
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       objectId: object.id,
       vehicleId: vehicle.id,
       driverId: await seedDriver(),
@@ -696,7 +703,7 @@ describe.skipIf(!DB_URL)('порядок блокировок дверей см�
         const frozenHistoryDoor = await ctx.app.inject({
           method: 'DELETE',
           url: `/api/v1/vehicle-requests/${ctx.requestId}/early-end`,
-          headers: ctx.auth,
+          ...ctx.auth,
         });
         expect(frozenHistoryDoor.statusCode, frozenHistoryDoor.body).toBe(503);
         expect(frozenHistoryDoor.json().code).toBe('assignment_mode_frozen');
@@ -712,7 +719,7 @@ describe.skipIf(!DB_URL)('порядок блокировок дверей см�
         const issueClosed = await ctx.app.inject({
           method: 'POST',
           url: `/api/v1/vehicle-requests/${ctx.requestId}/esm2`,
-          headers: ctx.auth,
+          ...ctx.auth,
           payload: {
             weekOf: ctx.today,
             vehicleId: ctx.vehicleId,

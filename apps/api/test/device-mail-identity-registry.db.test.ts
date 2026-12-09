@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * РЕЕСТР КЛЮЧЕЙ ОПОЗНАНИЯ — маршруты `/device-mail/identities` (план
@@ -54,9 +55,7 @@ const PREFIX = '/api/v1/device-mail';
 const IDENTITIES = `${PREFIX}/identities`;
 const ACCOUNT = `registry-${RUN}@example.invalid`;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -101,7 +100,7 @@ function nextAddress(): string {
 }
 
 function inject(method: 'GET' | 'POST', url: string, auth: Auth, payload?: unknown) {
-  return ctx.app.inject({ method, url, headers: auth, payload, remoteAddress: nextAddress() });
+  return ctx.app.inject({ method, url, ...auth, payload, remoteAddress: nextAddress() });
 }
 
 let uid = 0;
@@ -251,14 +250,7 @@ describe.skipIf(!DB_URL)('реестр ключей опознания (жива
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,

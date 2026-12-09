@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Путь водителя от заявки на регистрацию до привязанной карточки (ADR 0102, план §8 — Р29–Р31) —
@@ -53,9 +54,7 @@ function emailOf(tag: string): string {
   return `${EMAIL_PREFIX}${tag}-${RUN}@example.invalid`;
 }
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -127,7 +126,7 @@ async function cleanup(db: typeof AppDb, olderThan?: string): Promise<void> {
 }
 
 function inject(method: 'GET' | 'POST' | 'PATCH', url: string, auth: Auth, payload?: unknown) {
-  return ctx.app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...auth, ...(payload ? { payload } : {}) });
 }
 
 interface RegistrationSeed {
@@ -275,15 +274,8 @@ async function auditOf(entityId: string, action: string): Promise<Record<string,
   return res.rows.map((row) => row.metadata);
 }
 
-async function login(email: string): Promise<string> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-    remoteAddress: nextAddress(),
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return res.json().accessToken as string;
+async function login(email: string): Promise<RequestAuth> {
+  return (await loginWithCookies(ctx.app, { email, password: PASSWORD })).auth();
 }
 
 describe.skipIf(!DB_URL)('водитель: заявка на регистрацию и её рассмотрение', () => {
@@ -308,9 +300,9 @@ describe.skipIf(!DB_URL)('водитель: заявка на регистрац
       app: await buildApp(),
       db,
       closeDb,
-      admin: { authorization: '' },
+      admin: { cookies: {}, headers: {} },
     };
-    ctx.admin = { authorization: `Bearer ${await login(emailOf('admin'))}` };
+    ctx.admin = await login(emailOf('admin'));
   }, 120_000);
 
   afterAll(async () => {

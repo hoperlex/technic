@@ -12,6 +12,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * ЧТЕНИЕ БЛОКА «ПОКАЗАНИЯ И СОБЫТИЯ» — маршрут `GET /office-equipment/:id/telemetry` (план
@@ -75,9 +76,7 @@ const EQUIPMENT = '/api/v1/office-equipment';
  */
 const TELEMETRY_ROUTE = '/api/v1/office-equipment/:id/telemetry';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -141,7 +140,7 @@ function nextAddress(): string {
 }
 
 function inject(method: 'GET', url: string, auth: Auth) {
-  return ctx.app.inject({ method, url, headers: auth, remoteAddress: nextAddress() });
+  return ctx.app.inject({ method, url, ...auth, remoteAddress: nextAddress() });
 }
 
 /**
@@ -329,14 +328,7 @@ describe.skipIf(!DB_URL)('блок «Показания и события»: ч�
     const app = await buildMountedApp();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,

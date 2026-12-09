@@ -12,6 +12,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Занятый номер документа, замена со снятием прежнего и удаление документа — на живой схеме, через
@@ -72,9 +73,7 @@ function makeSnils(): string {
 const SNILS_OWNER = makeSnils();
 const SNILS_OTHER = makeSnils();
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -126,15 +125,8 @@ async function migrate(databaseUrl: string): Promise<void> {
   }
 }
 
-/** Свой адрес на каждый вход: попытки входа ограничены по IP, а учёток в файле две. */
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 function inject(method: 'GET' | 'POST' | 'DELETE', url: string, auth: Auth, payload?: unknown) {
-  return ctx.app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...auth, ...(payload ? { payload } : {}) });
 }
 
 /** Заведение документа той же ручкой, что зовёт форма: вид по умолчанию — водительское. */
@@ -181,14 +173,7 @@ describe.skipIf(!DB_URL)(
 
       const app = await buildApp();
       async function login(email: string): Promise<Auth> {
-        const res = await app.inject({
-          method: 'POST',
-          url: '/api/v1/auth/login',
-          payload: { email, password: PASSWORD },
-          remoteAddress: nextAddress(),
-        });
-        expect(res.statusCode, res.body).toBe(200);
-        return { authorization: `Bearer ${res.json().accessToken}` };
+        return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
       }
 
       ctx = {

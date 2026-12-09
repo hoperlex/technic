@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Отбор по позициям классификатора (ADR 0028) во всех выдачах сразу: набор `classifications` и
@@ -66,7 +67,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   userId: string;
   typeA: string;
   typeB: string;
@@ -248,7 +249,7 @@ interface SummaryJson {
 }
 
 async function getJson<T>(url: string): Promise<T> {
-  const res = await ctx.app.inject({ method: 'GET', url: `/api/v1${url}`, headers: ctx.auth });
+  const res = await ctx.app.inject({ method: 'GET', url: `/api/v1${url}`, ...ctx.auth });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as T;
 }
@@ -445,19 +446,13 @@ describe.skipIf(!DB_URL)('отбор по позициям классифика�
         isActive: true,
       })
       .returning({ id: schema.users.id });
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      remoteAddress: '10.77.0.1',
-      payload: { email: EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: EMAIL, password: PASSWORD });
 
     ctx = {
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       userId: created!.id,
       typeA: undefined as never,
       typeB: undefined as never,
@@ -582,7 +577,7 @@ describe.skipIf(!DB_URL)('отбор по позициям классифика�
           const res = await ctx.app.inject({
             method: 'GET',
             url: `/api/v1${url}`,
-            headers: ctx.auth,
+            ...ctx.auth,
           });
           expect(res.statusCode, url).toBe(400);
         }
