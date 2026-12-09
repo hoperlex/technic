@@ -20,24 +20,28 @@ import {
   loginWithCookies,
   nextAddress,
   withCookieSession,
+  withRefreshToken,
   type CookieSession,
 } from './cookie-session';
 
 /**
- * The exchange `POST /auth/session` and the fallbacks of `POST /auth/refresh` (ADR 0261, decision 6,
- * rules 2 and 3, and «The 30 s rule, in one place»), on a live schema.
+ * The exchange `POST /auth/session` of stage 1b (ADR 0261, decision 10, and «The 30 s rule, in one
+ * place» of decision 6), on a live schema. After 1b a refresh token is only ever CONSUMED: revoked,
+ * `replaced_by` the new portal session, and the refresh cookie cleared. Nothing issues or rotates
+ * one, so every refresh row here is planted (`createRefreshSession`), the way a browser that did not
+ * visit during 1a still holds one.
  *
- * **The scenarios that carry the decision** are the ones where two parties act on one refresh
- * family:
+ * **The scenarios that carry the decision** are the ones where two parties present one token:
  *
- *   · an old tab and a new tab rotate the same token in parallel — the loser must be told
+ *   · two tabs of one browser exchange the same token in parallel — the loser must be told
  *     `refresh_in_flight`, and NOTHING may be revoked, or a harmless race signs the person out;
- *   · an attacker exchanges a stolen token and the victim presents it later — the exchange rotated
- *     it, so the victim's use is reuse and ends the attacker's session with the family. Were the
- *     token only read, the attacker would hold a session in a family no reuse event reaches.
+ *   · a consumed token comes back later than the window — reuse: the family's refresh rows are
+ *     revoked, and the session the exchange created is NOT reached, because it has no family (the
+ *     accepted price of decision 10: only tokens issued before 1b can still be consumed, they
+ *     expire within 14 days, and 1c removes the exchange).
  *
- * The 30 s window is measured by the database from the successor's `created_at`, so the tests move
- * that column instead of sleeping.
+ * The 30 s window is measured by the database from the consumed row's own `revoked_at`, so the
+ * tests move that column instead of sleeping.
  *
  * Run (the migrations are applied by the test itself):
  *
@@ -144,7 +148,6 @@ function send(method: 'GET' | 'POST', url: string, sent: Sent = {}) {
 }
 
 const exchange = (sent: Sent) => send('POST', '/api/v1/auth/session', sent);
-const refresh = (sent: Sent) => send('POST', '/api/v1/auth/refresh', sent);
 const me = (session: string) => send('GET', '/api/v1/auth/me', { session });
 
 type Reply = Awaited<ReturnType<typeof exchange>>;
@@ -177,28 +180,27 @@ async function authVersionOf(userId: string): Promise<number> {
   return row!.authVersion;
 }
 
-/** Moves the birth of a refresh row into the past: the 30 s rule measures from it. */
-async function ageRefreshRow(sessionId: string, seconds: number): Promise<void> {
+/** Moves the moment a token was consumed into the past: the 30 s rule measures from `revoked_at`. */
+async function ageConsumption(sessionId: string, seconds: number): Promise<void> {
   await ctx.db.execute(
-    sql`UPDATE refresh_sessions SET created_at = now() - ${seconds}::double precision * interval '1 second' WHERE id = ${sessionId}`,
+    sql`UPDATE refresh_sessions SET revoked_at = now() - ${seconds}::double precision * interval '1 second' WHERE id = ${sessionId}`,
   );
 }
 
-/** The row a raw token belongs to; for a successor, its `created_at` is the moment of the rotation. */
-async function rowOfToken(token: string) {
-  const rows = await ctx.db
+async function refreshRowById(id: string) {
+  const [row] = await ctx.db
     .select()
     .from(ctx.schema.refreshSessions)
-    .where(eq(ctx.schema.refreshSessions.tokenHash, ctx.sha256hex(token)));
-  return rows[0]!;
+    .where(eq(ctx.schema.refreshSessions.id, id));
+  return row!;
 }
 
-/** A browser that holds only a refresh cookie: what the first visit after the 1a deploy looks like. */
-async function unexchangedBrowser(userId: string) {
-  return ctx.sessions.createRefreshSession(userId);
+/** A browser that holds only a refresh cookie issued before stage 1b: the one case the exchange serves. */
+async function unexchangedBrowser(userId: string, familyId?: string) {
+  return ctx.sessions.createRefreshSession(userId, { familyId });
 }
 
-describe.skipIf(!DB_URL)('exchange and refresh fallbacks (ADR 0261, decision 6)', () => {
+describe.skipIf(!DB_URL)('the exchange of a refresh cookie (ADR 0261, decisions 6 and 10)', () => {
   beforeAll(async () => {
     prepareEnv(DB_URL!);
     await migrate(DB_URL!);
@@ -229,8 +231,12 @@ describe.skipIf(!DB_URL)('exchange and refresh fallbacks (ADR 0261, decision 6)'
     ctx.config.publicOrigin = original.publicOrigin;
   });
 
+  async function signIn(email: string): Promise<CookieSession> {
+    return loginWithCookies(ctx.app, { email, password: PASSWORD });
+  }
+
   describe('the exchange', () => {
-    it('rotates the token within its family and creates a session bound to it', async () => {
+    it('consumes the token, creates a session without a family and issues no refresh token', async () => {
       const { id } = await newUser();
       const t0 = await unexchangedBrowser(id);
 
@@ -238,25 +244,19 @@ describe.skipIf(!DB_URL)('exchange and refresh fallbacks (ADR 0261, decision 6)'
       expect(res.statusCode, res.body).toBe(204);
       expect(res.body).toBe('');
 
-      // A successor in the SAME family, on the same cookie path the old tabs read from.
-      const next = cookieNamed(res, 'refresh_token');
-      expect(next?.value).toBeTruthy();
-      expect(next!.value).not.toBe(t0.token);
-      expect(next!.path).toBe('/api/v1/auth');
-      expect(next!.httpOnly).toBe(true);
+      // The refresh cookie is told to go away and no successor exists: one row, now used up.
+      expect(refreshCleared(res)).toBe(true);
       const rows = await refreshRowsOf(id);
-      const old = rows.find((r) => r.id === t0.sessionId)!;
-      const successor = rows.find((r) => r.id !== t0.sessionId)!;
-      expect(old.revokedAt).not.toBeNull();
-      expect(old.replacedBy).toBe(successor.id);
-      expect(successor.familyId).toBe(t0.familyId);
-      expect(successor.revokedAt).toBeNull();
-
-      // The session is bound to the family and starts from the rights version read under the lock.
+      expect(rows).toHaveLength(1);
       const [portal] = await portalRowsOf(id);
+      expect(rows[0]).toMatchObject({ id: t0.sessionId, replacedBy: portal!.id });
+      expect(rows[0]!.revokedAt).not.toBeNull();
+
+      // The session has no family (decision 1: «NULL from stage 1b on») and starts from the rights
+      // version read under the lock.
       expect(portal).toMatchObject({
         method: 'password',
-        refreshFamilyId: t0.familyId,
+        refreshFamilyId: null,
         absoluteExpiresAt: null,
         revokedAt: null,
         reportedAuthVersion: await authVersionOf(id),
@@ -267,41 +267,70 @@ describe.skipIf(!DB_URL)('exchange and refresh fallbacks (ADR 0261, decision 6)'
       expect((await me(session!.value)).statusCode).toBe(200);
     });
 
-    it('leaves the old tabs working: they pick the successor from the cookie jar', async () => {
+    it('stamps the consumption with the database clock, which the 30 s rule then reads', async () => {
       const { id } = await newUser();
       const t0 = await unexchangedBrowser(id);
-      const res = await exchange({ refresh: t0.token });
-      const t1 = cookieNamed(res, 'refresh_token')!.value;
-
-      // The old tab's next refresh carries T1 and rotates it as always.
-      const next = await refresh({ refresh: t1 });
-      expect(next.statusCode, next.body).toBe(200);
-      expect(next.json<{ accessToken: string }>().accessToken).toEqual(expect.any(String));
-      expect(cookieNamed(next, 'refresh_token')?.value).not.toBe(t1);
-      // The exchange revoked no earlier session of the family: the new session still lives.
-      const [portal] = await portalRowsOf(id);
-      expect(portal!.revokedAt).toBeNull();
+      await exchange({ refresh: t0.token });
+      // `revoked_at` is `now()` of the database, not a timestamp of the app: an app instance whose
+      // clock is off would otherwise move the edge of the window.
+      const age = await ctx.db.execute<{ seconds: number }>(
+        sql`SELECT extract(epoch FROM now() - revoked_at)::float8 AS seconds FROM refresh_sessions WHERE id = ${t0.sessionId}`,
+      );
+      expect(age.rows[0]!.seconds).toBeGreaterThanOrEqual(0);
+      expect(age.rows[0]!.seconds).toBeLessThan(30);
     });
 
-    it('a live session of the same user is a no-op: 204, no rotation, no new row', async () => {
+    it('a live session of the same user is a no-op that still consumes the token', async () => {
       const { id, email } = await newUser();
-      const signedIn = await loginWithCookies(ctx.app, { email, password: PASSWORD });
-      const refreshBefore = await refreshRowsOf(id);
+      const signedIn = await signIn(email);
+      // A browser that held a refresh cookie from before 1b and a session from this one.
+      const t0 = await unexchangedBrowser(id);
       const portalBefore = await portalRowsOf(id);
+      const live = portalBefore[0]!;
 
-      const res = await exchange({
-        refresh: signedIn.refreshToken!,
-        session: signedIn.sessionToken,
-      });
+      const res = await exchange({ refresh: t0.token, session: signedIn.sessionToken });
       expect(res.statusCode, res.body).toBe(204);
-      expect(res.cookies).toEqual([]);
-      expect(await refreshRowsOf(id)).toEqual(refreshBefore);
+      // Nothing but the refresh cookie is touched: no session cookie, no new row.
+      expect(res.cookies.map((c) => c.name)).toEqual(['refresh_token']);
+      expect(refreshCleared(res)).toBe(true);
       expect(await portalRowsOf(id)).toEqual(portalBefore);
+      // The token is used up: revoked, `replaced_by` the live session it made unnecessary, and it is
+      // no longer theft surface.
+      const row = await refreshRowById(t0.sessionId);
+      expect(row.revokedAt).not.toBeNull();
+      expect(row.replacedBy).toBe(live.id);
+      // The session itself is never revoked by the exchange.
+      expect((await me(signedIn.sessionToken)).statusCode).toBe(200);
+    });
+
+    it('the no-op leaves an already revoked or expired token as it is, and still clears the cookie', async () => {
+      const { id, email } = await newUser();
+      const signedIn = await signIn(email);
+
+      const revoked = await unexchangedBrowser(id);
+      await ctx.db
+        .update(ctx.schema.refreshSessions)
+        .set({ revokedAt: new Date(Date.now() - 3_600_000) })
+        .where(eq(ctx.schema.refreshSessions.id, revoked.sessionId));
+      const expired = await unexchangedBrowser(id);
+      await ctx.db.execute(
+        sql`UPDATE refresh_sessions SET expires_at = now() - interval '1 hour' WHERE id = ${expired.sessionId}`,
+      );
+      const before = await refreshRowsOf(id);
+
+      for (const token of [revoked.token, expired.token]) {
+        const res = await exchange({ refresh: token, session: signedIn.sessionToken });
+        expect(res.statusCode, res.body).toBe(204);
+        expect(refreshCleared(res)).toBe(true);
+      }
+      // No reuse verdict is passed where the browser holds a live session of the same account.
+      expect(await refreshRowsOf(id)).toEqual(before);
+      expect((await me(signedIn.sessionToken)).statusCode).toBe(200);
     });
 
     it('a dead or unknown session cookie counts as absent', async () => {
       const { id, email } = await newUser();
-      const dead = await loginWithCookies(ctx.app, { email, password: PASSWORD });
+      const dead = await signIn(email);
       await ctx.db
         .update(ctx.schema.portalSessions)
         .set({ revokedAt: new Date() })
@@ -312,17 +341,17 @@ describe.skipIf(!DB_URL)('exchange and refresh fallbacks (ADR 0261, decision 6)'
         const res = await exchange({ refresh: t0.token, session });
         expect(res.statusCode, res.body).toBe(204);
         expect(cookieNamed(res, SESSION_COOKIE)?.value).toBeTruthy();
+        expect(refreshCleared(res)).toBe(true);
       }
     });
 
     it('a live session of ANOTHER user does not block it, and the exchange replaces it', async () => {
       const mine = await newUser();
       const stranger = await newUser();
-      const strangers = await loginWithCookies(ctx.app, {
-        email: stranger.email,
-        password: PASSWORD,
-      });
+      const strangers = await signIn(stranger.email);
       const t0 = await unexchangedBrowser(mine.id);
+      // The stranger's own refresh token, held by someone else: untouched by this exchange.
+      const strangersRefresh = await unexchangedBrowser(stranger.id);
 
       const res = await exchange({ refresh: t0.token, session: strangers.sessionToken });
       expect(res.statusCode, res.body).toBe(204);
@@ -333,23 +362,12 @@ describe.skipIf(!DB_URL)('exchange and refresh fallbacks (ADR 0261, decision 6)'
       // The cookies the browser held are overwritten, so the row they named is revoked instead of
       // living on as an orphan — after the exchange's commit and not awaited by it, because it is
       // another account's row (see `revokeReplacedPortalSession`), so the answer can come first. The
-      // other account's refresh sessions and anything it holds elsewhere are not touched.
+      // other account's refresh sessions are not touched.
       await vi.waitFor(async () => {
         expect((await portalRowsOf(stranger.id)).every((r) => r.revokedAt !== null)).toBe(true);
       });
       expect((await me(strangers.sessionToken)).statusCode).toBe(401);
-      expect((await refreshRowsOf(stranger.id)).every((r) => r.revokedAt === null)).toBe(true);
-    });
-
-    it('a live session of the same user is never revoked by the exchange: it is a no-op', async () => {
-      const { id, email } = await newUser();
-      const signedIn = await loginWithCookies(ctx.app, { email, password: PASSWORD });
-      const res = await exchange({
-        refresh: signedIn.refreshToken!,
-        session: signedIn.sessionToken,
-      });
-      expect(res.statusCode).toBe(204);
-      expect((await portalRowsOf(id)).every((r) => r.revokedAt === null)).toBe(true);
+      expect((await refreshRowById(strangersRefresh.sessionId)).revokedAt).toBeNull();
     });
 
     it('answers no_session without a usable refresh cookie, and clears a dead one', async () => {
@@ -376,7 +394,7 @@ describe.skipIf(!DB_URL)('exchange and refresh fallbacks (ADR 0261, decision 6)'
       expect(await portalRowsOf(id)).toEqual([]);
     });
 
-    it('does not rotate for an account that refresh would refuse', async () => {
+    it('consumes nothing for an account that is refused', async () => {
       const { id } = await newUser();
       const t0 = await unexchangedBrowser(id);
       await ctx.db
@@ -387,7 +405,7 @@ describe.skipIf(!DB_URL)('exchange and refresh fallbacks (ADR 0261, decision 6)'
       const res = await exchange({ refresh: t0.token });
       expect(res.statusCode).toBe(401);
       expect(refreshCleared(res)).toBe(true);
-      // Nothing happened to the token: no successor, no session.
+      // Nothing happened to the token: not consumed, no session.
       const rows = await refreshRowsOf(id);
       expect(rows).toHaveLength(1);
       expect(rows[0]!.revokedAt).toBeNull();
@@ -404,6 +422,7 @@ describe.skipIf(!DB_URL)('exchange and refresh fallbacks (ADR 0261, decision 6)'
       });
       expect(cross.statusCode).toBe(403);
       expect(codeOf(cross)).toBe(PORTAL_SESSION_ERROR_CODES.crossSiteRefused);
+      expect((await refreshRowById(t0.sessionId)).revokedAt).toBeNull();
       const same = await exchange({
         refresh: t0.token,
         headers: { 'sec-fetch-site': 'same-origin' },
@@ -419,117 +438,106 @@ describe.skipIf(!DB_URL)('exchange and refresh fallbacks (ADR 0261, decision 6)'
         expect(codeOf(res)).toBe(PORTAL_SESSION_ERROR_CODES.originMismatch);
       }
       // Refused before anything was read: the token is as it was.
-      expect((await refreshRowsOf(id)).find((r) => r.id === t1.sessionId)!.revokedAt).toBeNull();
+      expect((await refreshRowById(t1.sessionId)).revokedAt).toBeNull();
     });
   });
 
-  describe('the 30 s rule, in one place', () => {
-    it('a token replaced a moment ago answers refresh_in_flight from the exchange and revokes nothing', async () => {
+  describe('the 30 s rule, measured from the consumption', () => {
+    it('a token consumed a moment ago answers refresh_in_flight and revokes nothing', async () => {
       const { id } = await newUser();
-      const t0 = await unexchangedBrowser(id);
-      // The old tab rotates T0 first.
-      const rotated = await refresh({ refresh: t0.token });
-      expect(rotated.statusCode).toBe(200);
-      const t1 = cookieNamed(rotated, 'refresh_token')!.value;
+      const family = randomUUID();
+      const t0 = await unexchangedBrowser(id, family);
+      // A live sibling of the family: reuse would revoke it, in flight must not.
+      const sibling = await unexchangedBrowser(id, family);
+      const first = await exchange({ refresh: t0.token });
+      expect(first.statusCode).toBe(204);
+      const winner = cookieNamed(first, SESSION_COOKIE)!.value;
+      const consumedAt = (await refreshRowById(t0.sessionId)).revokedAt;
 
+      // The second tab of the same browser sent the same cookie before it saw the winner's answer.
       const res = await exchange({ refresh: t0.token });
       expect(res.statusCode).toBe(401);
       expect(codeOf(res)).toBe(PORTAL_SESSION_ERROR_CODES.refreshInFlight);
-      // The cookie stays: the successor is on its way from the tab that rotated.
       expect(refreshTouched(res)).toBe(false);
-      expect(await portalRowsOf(id)).toEqual([]);
-      // The family is alive: T1 still rotates.
-      expect((await refresh({ refresh: t1 })).statusCode).toBe(200);
-      expect((await refreshRowsOf(id)).some((r) => r.revokedAt === null)).toBe(true);
-    });
+      expect(res.cookies.map((c) => c.name)).toEqual([]);
 
-    it('/auth/refresh answers 503 refresh_in_flight for the same token, keeping the cookie', async () => {
-      const { id } = await newUser();
-      const t0 = await unexchangedBrowser(id);
-      const exchanged = await exchange({ refresh: t0.token });
-      const t1 = cookieNamed(exchanged, 'refresh_token')!.value;
-
-      // An old tab that still holds T0 refreshes just after the new tab exchanged it.
-      const res = await refresh({ refresh: t0.token });
-      expect(res.statusCode).toBe(503);
-      expect(codeOf(res)).toBe(PORTAL_SESSION_ERROR_CODES.refreshInFlight);
-      expect(refreshTouched(res)).toBe(false);
-      // Nothing was revoked: the exchanged session and T1 live, and T1 rotates.
-      expect((await portalRowsOf(id)).every((r) => r.revokedAt === null)).toBe(true);
-      expect((await refresh({ refresh: t1 })).statusCode).toBe(200);
-    });
-
-    it('a parallel exchange and old-tab rotation of one token: one wins, the other is told in flight, the family lives', async () => {
-      for (let round = 0; round < 3; round += 1) {
-        const { id } = await newUser();
-        const t0 = await unexchangedBrowser(id);
-
-        const [viaExchange, viaRefresh] = await Promise.all([
-          exchange({ refresh: t0.token }),
-          refresh({ refresh: t0.token }),
-        ]);
-
-        const exchangeWon = viaExchange.statusCode === 204;
-        const refreshWon = viaRefresh.statusCode === 200;
-        expect(
-          exchangeWon !== refreshWon,
-          `${viaExchange.statusCode} / ${viaRefresh.statusCode}`,
-        ).toBe(true);
-        if (exchangeWon) {
-          expect(viaRefresh.statusCode).toBe(503);
-          expect(codeOf(viaRefresh)).toBe(PORTAL_SESSION_ERROR_CODES.refreshInFlight);
-          expect(refreshTouched(viaRefresh)).toBe(false);
-        } else {
-          expect(viaExchange.statusCode).toBe(401);
-          expect(codeOf(viaExchange)).toBe(PORTAL_SESSION_ERROR_CODES.refreshInFlight);
-          expect(refreshTouched(viaExchange)).toBe(false);
-        }
-        // The point of the window: the loser did not read the winner's rotation as theft.
-        const rows = await refreshRowsOf(id);
-        expect(rows.filter((r) => r.revokedAt === null)).toHaveLength(1);
-        expect(rows.filter((r) => r.revokedAt !== null)).toHaveLength(1);
-        expect((await portalRowsOf(id)).every((r) => r.revokedAt === null)).toBe(true);
-      }
-    });
-
-    it('two exchanges of one token in parallel: one session, the other in flight', async () => {
-      const { id } = await newUser();
-      const t0 = await unexchangedBrowser(id);
-      const results = await Promise.all([
-        exchange({ refresh: t0.token }),
-        exchange({ refresh: t0.token }),
-      ]);
-      expect(results.map((r) => r.statusCode).sort()).toEqual([204, 401]);
-      const loser = results.find((r) => r.statusCode === 401)!;
-      expect(codeOf(loser)).toBe(PORTAL_SESSION_ERROR_CODES.refreshInFlight);
+      // Nothing was revoked or issued by it.
+      expect((await refreshRowById(sibling.sessionId)).revokedAt).toBeNull();
+      expect((await refreshRowById(t0.sessionId)).revokedAt).toEqual(consumedAt);
       expect(await portalRowsOf(id)).toHaveLength(1);
+      expect((await me(winner)).statusCode).toBe(200);
     });
 
-    it('a token replaced longer ago is reuse: the family and its sessions are revoked', async () => {
+    it('the window is 30 s: just inside is in flight, just outside is reuse', async () => {
       const { id } = await newUser();
-      const t0 = await unexchangedBrowser(id);
-      const rotated = await refresh({ refresh: t0.token });
-      const t1 = cookieNamed(rotated, 'refresh_token')!.value;
-      // A session of the family, exchanged from its live token.
-      const bound = await exchange({ refresh: t1 });
-      expect(bound.statusCode).toBe(204);
-      const boundSession = cookieNamed(bound, SESSION_COOKIE)!.value;
-      // T0's successor is T1: make the moment of THAT rotation old.
-      await ageRefreshRow((await rowOfToken(t1)).id, 120);
+      const family = randomUUID();
+      const t0 = await unexchangedBrowser(id, family);
+      const sibling = await unexchangedBrowser(id, family);
+      expect((await exchange({ refresh: t0.token })).statusCode).toBe(204);
+
+      await ageConsumption(t0.sessionId, 25);
+      const inside = await exchange({ refresh: t0.token });
+      expect(inside.statusCode).toBe(401);
+      expect(codeOf(inside)).toBe(PORTAL_SESSION_ERROR_CODES.refreshInFlight);
+      expect((await refreshRowById(sibling.sessionId)).revokedAt).toBeNull();
+
+      await ageConsumption(t0.sessionId, 35);
+      const outside = await exchange({ refresh: t0.token });
+      expect(outside.statusCode).toBe(401);
+      expect(codeOf(outside)).toBe('unauthorized');
+      expect(refreshCleared(outside)).toBe(true);
+      // The family's refresh rows are revoked by reuse.
+      expect((await refreshRowById(sibling.sessionId)).revokedAt).not.toBeNull();
+    });
+
+    it('reuse revokes the family rows and no portal session the exchange created', async () => {
+      const { id } = await newUser();
+      const family = randomUUID();
+      const t0 = await unexchangedBrowser(id, family);
+      const sibling = await unexchangedBrowser(id, family);
+      const bystander = await unexchangedBrowser(id);
+      const first = await exchange({ refresh: t0.token });
+      const session = cookieNamed(first, SESSION_COOKIE)!.value;
+      await ageConsumption(t0.sessionId, 120);
 
       const res = await exchange({ refresh: t0.token });
       expect(res.statusCode).toBe(401);
       expect(codeOf(res)).toBe('unauthorized');
       expect(refreshCleared(res)).toBe(true);
-      expect((await refreshRowsOf(id)).every((r) => r.revokedAt !== null)).toBe(true);
-      expect((await portalRowsOf(id)).every((r) => r.revokedAt !== null)).toBe(true);
-      expect((await me(boundSession)).statusCode).toBe(401);
+      expect((await refreshRowById(sibling.sessionId)).revokedAt).not.toBeNull();
+      // Another browser of the same person is another family: untouched.
+      expect((await refreshRowById(bystander.sessionId)).revokedAt).toBeNull();
+      // The session born from the consumed token has no family, so nothing reaches it: the accepted
+      // price of decision 10.
+      expect((await portalRowsOf(id)).every((r) => r.revokedAt === null)).toBe(true);
+      expect((await me(session)).statusCode).toBe(200);
+    });
+
+    it('reuse still reaches a session born WITH the family (a stage 1a session)', async () => {
+      const { id, email } = await newUser();
+      const family = randomUUID();
+      const t0 = await unexchangedBrowser(id, family);
+      // What 1a login recorded: the session is bound to the family of the refresh token.
+      const bound = await signIn(email);
+      await ctx.db
+        .update(ctx.schema.portalSessions)
+        .set({ refreshFamilyId: family })
+        .where(eq(ctx.schema.portalSessions.tokenHash, ctx.sha256hex(bound.sessionToken)));
+      const other = await signIn(email);
+      // Consume T0 from a session-less browser and let the window pass.
+      expect((await exchange({ refresh: t0.token })).statusCode).toBe(204);
+      await ageConsumption(t0.sessionId, 120);
+
+      const res = await exchange({ refresh: t0.token });
+      expect(res.statusCode).toBe(401);
+      expect((await me(bound.sessionToken)).statusCode).toBe(401);
+      expect((await me(other.sessionToken)).statusCode).toBe(200);
     });
 
     it('a token revoked WITHOUT a successor is reuse, never in flight', async () => {
       const { id } = await newUser();
       const t0 = await unexchangedBrowser(id);
-      // What a logout or a scope change leaves: revoked, replaced by nobody.
+      // What a logout or a scope change leaves: revoked a moment ago, replaced by nobody.
       await ctx.db
         .update(ctx.schema.refreshSessions)
         .set({ revokedAt: new Date() })
@@ -541,223 +549,137 @@ describe.skipIf(!DB_URL)('exchange and refresh fallbacks (ADR 0261, decision 6)'
       expect(await portalRowsOf(id)).toEqual([]);
     });
 
-    it('the stolen token: the attacker exchanges it, the victim presents it later, and both die', async () => {
+    it('a token rotated by a 1a client is measured from its own revoked_at too', async () => {
+      const { id } = await newUser();
+      const t0 = await unexchangedBrowser(id);
+      // What the 1a rotation left: revoked, with a refresh row as its successor.
+      const successor = await unexchangedBrowser(id, t0.familyId);
+      await ctx.db
+        .update(ctx.schema.refreshSessions)
+        .set({ revokedAt: new Date(), replacedBy: successor.sessionId })
+        .where(eq(ctx.schema.refreshSessions.id, t0.sessionId));
+
+      const inside = await exchange({ refresh: t0.token });
+      expect(inside.statusCode).toBe(401);
+      expect(codeOf(inside)).toBe(PORTAL_SESSION_ERROR_CODES.refreshInFlight);
+      expect((await refreshRowById(successor.sessionId)).revokedAt).toBeNull();
+
+      await ageConsumption(t0.sessionId, 120);
+      const outside = await exchange({ refresh: t0.token });
+      expect(outside.statusCode).toBe(401);
+      expect(codeOf(outside)).toBe('unauthorized');
+      expect((await refreshRowById(successor.sessionId)).revokedAt).not.toBeNull();
+    });
+
+    it('two exchanges of one token in parallel: one session, the other in flight', async () => {
+      for (let round = 0; round < 3; round += 1) {
+        const { id } = await newUser();
+        const t0 = await unexchangedBrowser(id);
+        const results = await Promise.all([
+          exchange({ refresh: t0.token }),
+          exchange({ refresh: t0.token }),
+        ]);
+        expect(results.map((r) => r.statusCode).sort()).toEqual([204, 401]);
+        const loser = results.find((r) => r.statusCode === 401)!;
+        expect(codeOf(loser)).toBe(PORTAL_SESSION_ERROR_CODES.refreshInFlight);
+        expect(await portalRowsOf(id)).toHaveLength(1);
+        expect((await portalRowsOf(id)).every((r) => r.revokedAt === null)).toBe(true);
+      }
+    });
+
+    it('the stolen token: the thief consumes it first, the owner is told in flight, then it is reuse', async () => {
       const { id } = await newUser();
       const stolen = await unexchangedBrowser(id);
+      const sibling = await unexchangedBrowser(id, stolen.familyId);
 
-      // The attacker exchanges the stolen token first and holds a session and the successor T1.
-      const attacker = await exchange({ refresh: stolen.token });
-      expect(attacker.statusCode).toBe(204);
-      const attackerSession = cookieNamed(attacker, SESSION_COOKIE)!.value;
-      const attackerT1 = cookieNamed(attacker, 'refresh_token')!.value;
-      expect((await me(attackerSession)).statusCode).toBe(200);
+      const thief = await exchange({ refresh: stolen.token });
+      expect(thief.statusCode).toBe(204);
+      const thiefSession = cookieNamed(thief, SESSION_COOKIE)!.value;
 
-      // The victim comes back later than the 30 s window with the token the attacker already spent.
-      await ageRefreshRow((await rowOfToken(attackerT1)).id, 120);
-      const victim = await refresh({ refresh: stolen.token });
-      expect(victim.statusCode).toBe(401);
+      // The owner's browser comes back with the same cookie within the window: in flight, no harm.
+      const early = await exchange({ refresh: stolen.token });
+      expect(codeOf(early)).toBe(PORTAL_SESSION_ERROR_CODES.refreshInFlight);
+      expect((await refreshRowById(sibling.sessionId)).revokedAt).toBeNull();
 
-      // Reuse revoked the family and the portal session the exchange had bound to it.
-      expect((await me(attackerSession)).statusCode).toBe(401);
-      expect((await refresh({ refresh: attackerT1 })).statusCode).toBe(401);
-      expect((await refreshRowsOf(id)).every((r) => r.revokedAt !== null)).toBe(true);
-      expect((await portalRowsOf(id)).every((r) => r.revokedAt !== null)).toBe(true);
+      // Later it is reuse: the family's refresh rows die, the refresh path is closed for good. The
+      // thief's session is not reached — it has no family. That is the price decision 10 accepts.
+      await ageConsumption(stolen.sessionId, 120);
+      const late = await exchange({ refresh: stolen.token });
+      expect(late.statusCode).toBe(401);
+      expect((await refreshRowById(sibling.sessionId)).revokedAt).not.toBeNull();
+      expect((await me(thiefSession)).statusCode).toBe(200);
     });
   });
 
-  describe('/auth/refresh mints from a session cookie', () => {
-    /** A session born with a family, and the refresh token of that family still live. */
-    async function signedIn() {
-      const user = await newUser();
-      const session = await loginWithCookies(ctx.app, { email: user.email, password: PASSWORD });
-      return { ...user, session };
-    }
-
-    it('with no refresh cookie at all, from a live password session: no refresh cookie, no rotation', async () => {
-      const { id, session } = await signedIn();
-      const refreshBefore = await refreshRowsOf(id);
-
-      const res = await refresh({ session: session.sessionToken });
-      expect(res.statusCode, res.body).toBe(200);
-      const body = res.json<{ accessToken: string; user: { id: string } }>();
-      expect(body.user.id).toBe(id);
-      expect(refreshTouched(res)).toBe(false);
-      expect(await refreshRowsOf(id)).toEqual(refreshBefore);
-      // The minted token is an ordinary access token.
-      const bearer = await ctx.app.inject({
-        method: 'GET',
-        url: '/api/v1/auth/me',
-        remoteAddress: nextAddress(),
-        headers: { authorization: `Bearer ${body.accessToken}` },
-      });
-      expect(bearer.statusCode).toBe(200);
-    });
-
-    it('with an unknown or an expired refresh cookie, from a live session', async () => {
-      const { id, session } = await signedIn();
-      const unknown = await refresh({
-        refresh: 'no-such-refresh-token',
-        session: session.sessionToken,
-      });
-      expect(unknown.statusCode, unknown.body).toBe(200);
-      // The dead cookie is dropped all the same, as today.
-      expect(refreshCleared(unknown)).toBe(true);
-
+  describe('the consume at the module level', () => {
+    it('the exchange names its outcomes: exchanged, in_flight, reused, unknown, expired', async () => {
+      const { id } = await newUser();
       const t0 = await unexchangedBrowser(id);
+
+      const exchanged = await ctx.sessions.exchangeRefreshForPortalSession(t0.token);
+      expect(exchanged.kind).toBe('exchanged');
+      expect(await ctx.sessions.exchangeRefreshForPortalSession(t0.token)).toEqual({
+        kind: 'in_flight',
+      });
+      await ageConsumption(t0.sessionId, 120);
+      expect(await ctx.sessions.exchangeRefreshForPortalSession(t0.token)).toEqual({
+        kind: 'reused',
+      });
+      expect(await ctx.sessions.exchangeRefreshForPortalSession('no-such-token')).toEqual({
+        kind: 'unknown',
+      });
+
+      const old = await unexchangedBrowser(id);
       await ctx.db.execute(
-        sql`UPDATE refresh_sessions SET expires_at = now() - interval '1 hour' WHERE id = ${t0.sessionId}`,
+        sql`UPDATE refresh_sessions SET expires_at = now() - interval '1 hour' WHERE id = ${old.sessionId}`,
       );
-      const expired = await refresh({ refresh: t0.token, session: session.sessionToken });
-      expect(expired.statusCode, expired.body).toBe(200);
-    });
-
-    it('with both cookies it uses the refresh cookie first: today’s rotation', async () => {
-      const { session } = await signedIn();
-      const res = await refresh({ refresh: session.refreshToken!, session: session.sessionToken });
-      expect(res.statusCode).toBe(200);
-      expect(cookieNamed(res, 'refresh_token')?.value).toBeTruthy();
-      expect(cookieNamed(res, 'refresh_token')!.value).not.toBe(session.refreshToken);
-    });
-
-    it('refuses without a live password session: none, revoked, expired, sso', async () => {
-      const { id, session } = await signedIn();
-      expect((await refresh({})).statusCode).toBe(401);
-      expect((await refresh({ session: 'no-such-session-token' })).statusCode).toBe(401);
-
-      const hash = ctx.sha256hex(session.sessionToken);
-      await ctx.db
-        .update(ctx.schema.portalSessions)
-        .set({ idleExpiresAt: new Date(Date.now() - 1000) })
-        .where(eq(ctx.schema.portalSessions.tokenHash, hash));
-      expect((await refresh({ session: session.sessionToken })).statusCode).toBe(401);
-
-      await ctx.db
-        .update(ctx.schema.portalSessions)
-        .set({ idleExpiresAt: new Date(Date.now() + 3_600_000), revokedAt: new Date() })
-        .where(eq(ctx.schema.portalSessions.tokenHash, hash));
-      expect((await refresh({ session: session.sessionToken })).statusCode).toBe(401);
-
-      // Never from an su10 session: the Bearer guard does not read the session row, so a token
-      // minted here would dodge everything stage 3 puts on that row.
-      const ssoToken = `sso-${RUN}-${seq}`;
-      await ctx.db.insert(ctx.schema.portalSessions).values({
-        userId: id,
-        tokenHash: ctx.sha256hex(ssoToken),
-        method: 'sso',
-        idleExpiresAt: new Date(Date.now() + 3_600_000),
-        reportedAuthVersion: await authVersionOf(id),
+      expect(await ctx.sessions.exchangeRefreshForPortalSession(old.token)).toEqual({
+        kind: 'expired',
       });
-      expect((await refresh({ session: ssoToken })).statusCode).toBe(401);
     });
 
-    it('never after reuse detection, even with a live session of the same user', async () => {
-      const { id, session } = await signedIn();
-      const t0 = await unexchangedBrowser(id);
-      const rotated = await refresh({ refresh: t0.token });
-      await ageRefreshRow((await rowOfToken(cookieNamed(rotated, 'refresh_token')!.value)).id, 120);
-
-      // `session` belongs to ANOTHER family of the same user and is live: reuse still gets a 401.
-      const res = await refresh({ refresh: t0.token, session: session.sessionToken });
-      expect(res.statusCode).toBe(401);
-      expect(refreshCleared(res)).toBe(true);
-    });
-
-    it('in flight, mints only from a live session of the SAME family', async () => {
+    it('consumeRefreshToken consumes a live token only', async () => {
       const { id, email } = await newUser();
+      const live = await signIn(email);
+      const portalId = (await portalRowsOf(id))[0]!.id;
       const t0 = await unexchangedBrowser(id);
-      const exchanged = await exchange({ refresh: t0.token });
-      const bound = cookieNamed(exchanged, SESSION_COOKIE)!.value;
-      // A session of the same user born with ANOTHER family (a second sign-in).
-      const other = await loginWithCookies(ctx.app, { email, password: PASSWORD });
 
-      // T0 was just replaced by the exchange. The session of its family mints; the session of
-      // another family of the same user does not, and the answer is the 503.
-      const minted = await refresh({ refresh: t0.token, session: bound });
-      expect(minted.statusCode, minted.body).toBe(200);
-      // The refresh cookie is KEPT: its successor is on its way from the tab that rotated.
-      expect(refreshTouched(minted)).toBe(false);
+      await ctx.sessions.consumeRefreshToken(t0.token, portalId);
+      const consumed = await refreshRowById(t0.sessionId);
+      expect(consumed.replacedBy).toBe(portalId);
+      expect(consumed.revokedAt).not.toBeNull();
 
-      const foreign = await refresh({ refresh: t0.token, session: other.sessionToken });
-      expect(foreign.statusCode).toBe(503);
-      expect(codeOf(foreign)).toBe(PORTAL_SESSION_ERROR_CODES.refreshInFlight);
-      expect(refreshTouched(foreign)).toBe(false);
-    });
-
-    it('is a cookie request: refused cross-site, and in production refused for a foreign Origin', async () => {
-      const { session } = await signedIn();
-      const cross = await refresh({
-        session: session.sessionToken,
-        headers: { 'sec-fetch-site': 'cross-site' },
+      // A second call leaves the first moment of consumption as it was.
+      await ageConsumption(t0.sessionId, 90);
+      const aged = (await refreshRowById(t0.sessionId)).revokedAt;
+      await ctx.sessions.consumeRefreshToken(t0.token, randomUUID());
+      expect(await refreshRowById(t0.sessionId)).toMatchObject({
+        revokedAt: aged,
+        replacedBy: portalId,
       });
-      expect(cross.statusCode).toBe(403);
-      expect(codeOf(cross)).toBe(PORTAL_SESSION_ERROR_CODES.crossSiteRefused);
-
-      ctx.config.isProd = true;
-      ctx.config.publicOrigin = 'https://portal.test';
-      const foreign = await send('POST', '/api/v1/auth/refresh', {
-        headers: { origin: 'https://evil.example' },
-        session: session.sessionToken,
-      });
-      // In production the session cookie has another name, so this one is not even read; the
-      // refusal comes from the Origin check at the top, before any cookie.
-      expect(foreign.statusCode).toBe(403);
-      expect(codeOf(foreign)).toBe(PORTAL_SESSION_ERROR_CODES.originMismatch);
-    });
-
-    it('slides the session like any cookie request', async () => {
-      const { session } = await signedIn();
-      const hash = ctx.sha256hex(session.sessionToken);
-      await ctx.db
-        .update(ctx.schema.portalSessions)
-        .set({ lastActivityAt: new Date(Date.now() - 120_000) })
-        .where(eq(ctx.schema.portalSessions.tokenHash, hash));
-      const res = await refresh({ session: session.sessionToken });
-      expect(res.statusCode).toBe(200);
-      expect(cookieNamed(res, SESSION_COOKIE)).toBeDefined();
-      expect(cookieNamed(res, CSRF_COOKIE)).toBeDefined();
-    });
-  });
-
-  describe('the shared rotation', () => {
-    it('rotateRefreshSession itself answers in flight for a token replaced a moment ago', async () => {
-      const { id } = await newUser();
-      const t0 = await unexchangedBrowser(id);
-      await ctx.sessions.rotateRefreshSession(t0.token);
-      await expect(ctx.sessions.rotateRefreshSession(t0.token)).rejects.toMatchObject({
-        statusCode: 503,
-        code: PORTAL_SESSION_ERROR_CODES.refreshInFlight,
-        familyId: t0.familyId,
-      });
-      expect((await refreshRowsOf(id)).filter((r) => r.revokedAt === null)).toHaveLength(1);
-    });
-
-    it('the window is 30 s: just inside is in flight, just outside is reuse', async () => {
-      const { id } = await newUser();
-      const t0 = await unexchangedBrowser(id);
-      const rotated = await ctx.sessions.rotateRefreshSession(t0.token);
-
-      await ageRefreshRow(rotated.sessionId, 25);
-      await expect(ctx.sessions.rotateRefreshSession(t0.token)).rejects.toMatchObject({
-        statusCode: 503,
-      });
-      await ageRefreshRow(rotated.sessionId, 35);
-      await expect(ctx.sessions.rotateRefreshSession(t0.token)).rejects.toMatchObject({
-        statusCode: 401,
-      });
-      expect((await refreshRowsOf(id)).every((r) => r.revokedAt !== null)).toBe(true);
+      // An unknown token is no error.
+      await ctx.sessions.consumeRefreshToken('no-such-token', portalId);
+      expect((await me(live.sessionToken)).statusCode).toBe(200);
     });
   });
 
   describe('the helper agrees with the server', () => {
     it('withCookieSession builds the production names the server sets', () => {
       const session: CookieSession = withCookieSession(
-        { sessionToken: 'a', csrfToken: 'b', refreshToken: null, accessToken: '' },
+        { sessionToken: 'a', csrfToken: 'b', refreshToken: null },
         true,
       );
       expect(Object.keys(session.auth().cookies)).toEqual([
         '__Host-technic_session',
         '__Host-technic_csrf',
       ]);
+    });
+
+    it('withRefreshToken adds the refresh cookie an old browser holds, on request only', () => {
+      const base = withCookieSession({ sessionToken: 'a', csrfToken: 'b' }, false);
+      const held = withRefreshToken(base, 'r');
+      expect(Object.keys(held.auth().cookies)).toEqual(['technic_session', 'technic_csrf']);
+      expect(held.auth({ refresh: true }).cookies.refresh_token).toBe('r');
     });
   });
 });

@@ -24,18 +24,23 @@ import {
   loginWithCookies,
   nextAddress,
   withCookieSession,
+  withRefreshToken,
   type CookieSession,
 } from './cookie-session';
 
 /**
- * The portal cookie session on a live schema (ADR 0261, stage 1a): the guard's order of checks,
- * the sign-in and sign-out routes, and the revocations that must reach the new table.
+ * The portal cookie session on a live schema (ADR 0261, stage 1b): the guard's order of checks,
+ * the sign-in and sign-out routes, the refusal of `Authorization: Bearer`, the retired
+ * `/auth/refresh`, and the revocations that must reach the new table.
  *
  * **What is asserted and what is not.** The guard is exercised through real routes with real rows,
  * because its promises are about ORDER (a refused request writes nothing, a CSRF refusal comes
  * before the handler) and an order cannot be checked against a mock. The exchange of a refresh
- * cookie and the refresh fallback are stage 1a's second half and have their own file; the lock-order
- * pairs are in `portal-session-locking.db.test.ts`.
+ * cookie has its own file (`portal-session-exchange.db.test.ts`); the lock-order pairs are in
+ * `portal-session-locking.db.test.ts`.
+ *
+ * Refresh rows are planted (`createRefreshSession`): since 1b nothing issues one, and a browser that
+ * did not visit during 1a is the only holder of such a token.
  *
  * **How a refused request is told from an accepted one without side effects.** The probe is
  * `POST /auth/change-password` with a WRONG current password: a request that passes the guard
@@ -159,11 +164,23 @@ async function refreshRowsOf(userId: string) {
     .where(eq(ctx.schema.refreshSessions.userId, userId));
 }
 
-/** Moves the birth of a refresh row into the past: the 30 s rule measures from it. */
-async function ageRefreshRow(sessionId: string, seconds: number): Promise<void> {
-  await ctx.db.execute(
-    sql`UPDATE refresh_sessions SET created_at = now() - ${seconds}::double precision * interval '1 second' WHERE id = ${sessionId}`,
-  );
+/** A refresh row of a browser that did not visit during 1a: the only kind that exists after 1b. */
+async function plantRefresh(userId: string, familyId?: string) {
+  return ctx.sessions.createRefreshSession(userId, { familyId });
+}
+
+/** What a stage 1a login recorded: the session is bound to the family of its refresh token. */
+async function bindToFamily(session: CookieSession, familyId: string): Promise<void> {
+  await ctx.db
+    .update(ctx.schema.portalSessions)
+    .set({ refreshFamilyId: familyId })
+    .where(eq(ctx.schema.portalSessions.tokenHash, ctx.sha256hex(session.sessionToken)));
+}
+
+/** A real, still-valid access token of the kind stage 1a issued: the guard must refuse it all the same. */
+async function accessTokenOf(userId: string): Promise<string> {
+  const { signAccessToken } = await import('../src/auth/tokens');
+  return signAccessToken({ sub: userId, role: 'admin', av: await authVersionOf(userId) });
 }
 
 async function authVersionOf(userId: string): Promise<number> {
@@ -227,7 +244,7 @@ function setCookiesOf(res: { cookies: { name: string }[] }): string[] {
   return res.cookies.map((c) => c.name);
 }
 
-describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
+describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1b)', () => {
   beforeAll(async () => {
     prepareEnv(DB_URL!);
     await migrate(DB_URL!);
@@ -263,7 +280,7 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
   });
 
   describe('sign-in', () => {
-    it('login sets both cookies next to the refresh token, and a cookie-only GET works', async () => {
+    it('login sets the session and CSRF cookies and nothing else, and a cookie-only GET works', async () => {
       const { id, email } = await newUser();
       const res = await ctx.app.inject({
         method: 'POST',
@@ -272,10 +289,17 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
         payload: { email, password: PASSWORD },
       });
       expect(res.statusCode, res.body).toBe(200);
-      // Old tabs: the answer is what it was.
-      expect(res.json<{ accessToken: string }>().accessToken).toEqual(expect.any(String));
+      // The answer is the user and nothing else: no access token, no lifetime of one.
+      const body = res.json<Record<string, unknown>>();
+      expect(Object.keys(body)).toEqual(['user']);
+      expect(body).not.toHaveProperty('accessToken');
+      expect(body).not.toHaveProperty('expiresIn');
+      // Exactly the two cookies of the cookie session: no refresh cookie, not even one that clears.
+      expect(res.cookies.map((c) => c.name).sort()).toEqual(
+        [PORTAL_CSRF_COOKIE, PORTAL_SESSION_COOKIE].sort(),
+      );
+      expect(String(res.headers['set-cookie'])).not.toContain('refresh_token');
       const byName = new Map(res.cookies.map((c) => [c.name, c]));
-      expect(byName.get('refresh_token')?.httpOnly).toBe(true);
 
       const session = byName.get(PORTAL_SESSION_COOKIE);
       const csrf = byName.get(PORTAL_CSRF_COOKIE);
@@ -304,19 +328,14 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
       expect(Math.floor(csrf!.expires!.getTime() / 1000)).toBe(
         Math.floor(row!.idleExpiresAt.getTime() / 1000),
       );
-      // The session records the family of the refresh session login created in the same transaction,
-      // and the version of the rights it was told about.
-      const [refreshRow] = await refreshRowsOf(id);
-      expect(row!.refreshFamilyId).toBe(refreshRow!.familyId);
+      // No refresh row was issued, so the session has no family; it starts from the version of the
+      // rights it was told about.
+      expect(await refreshRowsOf(id)).toEqual([]);
+      expect(row!.refreshFamilyId).toBeNull();
       expect(row!.reportedAuthVersion).toBe(await authVersionOf(id));
 
       const signedIn = withCookieSession(
-        {
-          sessionToken: session!.value,
-          csrfToken: csrf!.value,
-          refreshToken: null,
-          accessToken: '',
-        },
+        { sessionToken: session!.value, csrfToken: csrf!.value },
         false,
       );
       const got = await me(signedIn);
@@ -443,18 +462,6 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
       // No header at all: the accepted gap of the ADR (a browser before Safari 16.4).
       expect((await objects(session)).statusCode).toBe(200);
     });
-
-    it('does not concern a Bearer request, which is not ambient', async () => {
-      const { email } = await newUser();
-      const session = await signIn(email);
-      const res = await send('GET', '/api/v1/objects', null, {
-        headers: {
-          authorization: `Bearer ${session.accessToken}`,
-          'sec-fetch-site': 'cross-site',
-        },
-      });
-      expect(res.statusCode).toBe(200);
-    });
   });
 
   describe('X-Expected-User: the tab names its account', () => {
@@ -523,16 +530,11 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
       expect(dead.statusCode).toBe(401);
     });
 
-    it('is not asked of a request without the header, and not of a Bearer request', async () => {
-      const mine = await newUser();
-      const other = await newUser();
-      const session = await signIn(mine.email);
+    it('is not asked of a request without the header', async () => {
+      const { email } = await newUser();
+      const session = await signIn(email);
       expect((await me(session)).statusCode).toBe(200);
       expect((await objects(session)).statusCode).toBe(200);
-      const bearer = await send('GET', '/api/v1/objects', null, {
-        headers: { authorization: `Bearer ${session.accessToken}`, [EXPECTED]: other.id },
-      });
-      expect(bearer.statusCode).toBe(200);
     });
   });
 
@@ -595,12 +597,16 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
     it('a scope change ends the next request, without a refresh dance', async () => {
       const { id, email } = await newUser();
       const session = await signIn(email);
+      await plantRefresh(id);
       expect((await me(session)).statusCode).toBe(200);
       await changeScope(id);
       expect((await me(session)).statusCode).toBe(401);
-      // Both tables, in the same transaction as the counter.
+      // Both tables, in the same transaction as the counter: a refresh row left from before 1b must
+      // not be exchangeable for a new session after the scope change.
       expect((await portalRowsOf(id)).every((row) => row.revokedAt)).toBe(true);
-      expect((await refreshRowsOf(id)).every((row) => row.revokedAt)).toBe(true);
+      const refreshRows = await refreshRowsOf(id);
+      expect(refreshRows).toHaveLength(1);
+      expect(refreshRows.every((row) => row.revokedAt)).toBe(true);
     });
 
     it('revokeAllForUser reaches the portal sessions of the account and no other', async () => {
@@ -620,127 +626,307 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
       const session = await signIn(email);
       ctx.config.auth.epochSince = Math.floor(Date.now() / 1000) + 3600;
       try {
-        // The access token of the same login is dead by the epoch, the cookie session is not.
-        const bearer = await send('GET', '/api/v1/auth/me', null, {
-          headers: { authorization: `Bearer ${session.accessToken}` },
-        });
-        expect(bearer.statusCode).toBe(401);
+        // No token to kill: the session is read on every request, and the refresh token that
+        // survives a window by design is not used by this path.
         expect((await me(session)).statusCode).toBe(200);
+        expect((await probe(session)).statusCode).toBe(400);
       } finally {
         ctx.config.auth.epochSince = 0;
       }
     });
   });
 
-  describe('coexistence with old tabs (Bearer)', () => {
-    it('a Bearer request that also carries a session cookie passes on POST without CSRF', async () => {
-      const { email } = await newUser();
-      const session = await signIn(email);
-      const res = await send('POST', '/api/v1/auth/change-password', session, {
-        csrf: false,
-        headers: { authorization: `Bearer ${session.accessToken}` },
-        payload: { currentPassword: 'not-the-password-0', newPassword: NEW_PASSWORD },
-      });
-      // Reached the handler: a Bearer header is not ambient, so CSRF does not apply.
-      expect(res.statusCode, res.body).toBe(400);
+  describe('Authorization: Bearer is refused (stage 1b)', () => {
+    it('a valid access token alone is a 401, on a read and on a write', async () => {
+      const { id } = await newUser();
+      const token = await accessTokenOf(id);
+      for (const [method, url] of [
+        ['GET', '/api/v1/auth/me'],
+        ['GET', '/api/v1/objects'],
+        ['POST', '/api/v1/auth/change-password'],
+      ] as const) {
+        const res = await send(method, url, null, {
+          headers: { authorization: `Bearer ${token}` },
+          payload:
+            method === 'POST'
+              ? { currentPassword: 'not-the-password-0', newPassword: NEW_PASSWORD }
+              : undefined,
+        });
+        expect(res.statusCode, `${method} ${url}`).toBe(401);
+        expect(codeOf(res)).toBe('unauthorized');
+      }
     });
 
-    it('the Bearer token decides alone: the cookie of another account is ignored', async () => {
+    it('never falls back to a live session cookie, whoever the cookie belongs to', async () => {
       const mine = await newUser();
       const other = await newUser();
-      const bearerOf = await signIn(mine.email);
-      const cookieOf = await signIn(other.email);
-      const res = await send('GET', '/api/v1/auth/me', cookieOf, {
-        headers: { authorization: `Bearer ${bearerOf.accessToken}` },
-      });
-      expect(res.statusCode).toBe(200);
-      expect(res.json<{ email: string }>().email).toBe(mine.email);
-      // A Bearer `/me` neither reports a version nor re-sets cookies: it has no session.
-      expect(setCookiesOf(res)).toEqual([]);
+      const session = await signIn(mine.email);
+      const bearerOfOther = await accessTokenOf(other.id);
+      for (const authorization of [
+        `Bearer ${await accessTokenOf(mine.id)}`,
+        `Bearer ${bearerOfOther}`,
+        'Bearer not-a-token',
+        'Bearer ',
+      ]) {
+        const read = await send('GET', '/api/v1/auth/me', session, { headers: { authorization } });
+        expect(read.statusCode, authorization).toBe(401);
+        // A write is refused by the guard, not by the CSRF check, and nothing is slid or set.
+        const write = await probe(session, { headers: { authorization } });
+        expect(write.statusCode, authorization).toBe(401);
+        expect(setCookiesOf(write)).toEqual([]);
+      }
+      // The cookie session itself is untouched by the refusals.
+      expect((await me(session)).statusCode).toBe(200);
     });
 
-    it('a bad Bearer token is a 401 even with a valid cookie: there is no fallback', async () => {
+    it('only the Bearer scheme is refused: another Authorization header is ignored', async () => {
       const { email } = await newUser();
       const session = await signIn(email);
       const res = await send('GET', '/api/v1/auth/me', session, {
-        headers: { authorization: 'Bearer not-a-token' },
+        headers: { authorization: 'Basic dXNlcjpwYXNz' },
       });
-      expect(res.statusCode).toBe(401);
+      expect(res.statusCode, res.body).toBe(200);
+    });
+  });
+
+  describe('/auth/refresh is retired (stage 1b)', () => {
+    const refreshWith = (
+      options: { refresh?: string; session?: CookieSession; headers?: Record<string, string> } = {},
+    ) => {
+      const auth = options.session
+        ? options.session.auth({ csrf: false, headers: options.headers })
+        : { cookies: {}, headers: options.headers ?? {} };
+      return ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        remoteAddress: nextAddress(),
+        cookies: {
+          ...auth.cookies,
+          ...(options.refresh ? { refresh_token: options.refresh } : {}),
+        },
+        headers: auth.headers,
+      });
+    };
+
+    it('answers 401 for a valid refresh cookie, rotates nothing and mints nothing', async () => {
+      const { id } = await newUser();
+      const t0 = await plantRefresh(id);
+      const before = await refreshRowsOf(id);
+
+      const res = await refreshWith({ refresh: t0.token });
+      expect(res.statusCode, res.body).toBe(401);
+      expect(codeOf(res)).toBe('unauthorized');
+      expect(res.body).not.toContain('accessToken');
+      // The cookie is dropped: after 1b it is only theft surface.
+      expect(res.cookies.find((c) => c.name === 'refresh_token')?.value).toBe('');
+      // No rotation, no successor, nothing revoked: the row is as it was planted.
+      expect(await refreshRowsOf(id)).toEqual(before);
+      expect(before).toHaveLength(1);
+      expect(before[0]!.revokedAt).toBeNull();
+      expect(before[0]!.replacedBy).toBeNull();
+    });
+
+    it('answers 401 for a live session cookie, and for both together', async () => {
+      const { id, email } = await newUser();
+      const session = await signIn(email);
+      const t0 = await plantRefresh(id);
+
+      for (const options of [{ session }, { session, refresh: t0.token }]) {
+        const res = await refreshWith(options);
+        expect(res.statusCode, res.body).toBe(401);
+        expect(res.body).not.toContain('accessToken');
+        // No mint from the session, so no slide and no session cookies either.
+        expect(setCookiesOf(res).filter((name) => name !== 'refresh_token')).toEqual([]);
+      }
+      expect((await refreshRowsOf(id))[0]!.revokedAt).toBeNull();
+      expect((await me(session)).statusCode).toBe(200);
+    });
+
+    it('answers 401 for no credentials at all', async () => {
+      expect((await refreshWith()).statusCode).toBe(401);
+    });
+
+    it('keeps the exact Origin check first: a foreign or missing Origin is 403 in production', async () => {
+      const { id } = await newUser();
+      const t0 = await plantRefresh(id);
+      ctx.config.isProd = true;
+      ctx.config.publicOrigin = 'https://portal.test';
+
+      for (const headers of [{ origin: 'https://evil.example' }, {}]) {
+        const res = await refreshWith({ refresh: t0.token, headers });
+        expect(res.statusCode).toBe(403);
+        expect(codeOf(res)).toBe(PORTAL_SESSION_ERROR_CODES.originMismatch);
+        // Refused before anything was read or cleared.
+        expect(res.cookies).toEqual([]);
+      }
+      // The right Origin (the deploy smoke's probe) reaches the 401, with no credentials too.
+      const ok = await refreshWith({ headers: { origin: 'https://portal.test' } });
+      expect(ok.statusCode).toBe(401);
+      expect(codeOf(ok)).toBe('unauthorized');
+      expect((await refreshRowsOf(id))[0]!.revokedAt).toBeNull();
     });
   });
 
   describe('logout', () => {
-    it('an old tab logs out with the refresh cookie and no CSRF: both families die', async () => {
+    const logout = (
+      session: CookieSession | null,
+      options: Parameters<CookieSession['auth']>[0] = {},
+    ) => send('POST', '/api/v1/auth/logout', session, options);
+
+    const THREE_COOKIES = ['refresh_token', PORTAL_CSRF_COOKIE, PORTAL_SESSION_COOKIE].sort();
+
+    it('with a live session needs the CSRF header: missing or wrong is a 403 and nothing is revoked', async () => {
       const { id, email } = await newUser();
       const session = await signIn(email);
-      const res = await send('POST', '/api/v1/auth/logout', session, {
-        csrf: false,
-        refresh: true,
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      expect(res.json()).toEqual({ ok: true });
-      // All three cookies are cleared.
-      expect(setCookiesOf(res).sort()).toEqual(
-        ['refresh_token', PORTAL_CSRF_COOKIE, PORTAL_SESSION_COOKIE].sort(),
-      );
-      expect((await portalRowsOf(id)).every((row) => row.revokedAt)).toBe(true);
-      expect((await refreshRowsOf(id)).every((row) => row.revokedAt)).toBe(true);
-      expect((await me(session)).statusCode).toBe(401);
-      const refresh = await send('POST', '/api/v1/auth/refresh', session, {
-        csrf: false,
-        refresh: true,
-      });
-      expect(refresh.statusCode).toBe(401);
+
+      for (const options of [
+        { csrf: false },
+        { csrf: 'wrong' },
+        { csrf: `${session.csrfToken}0` },
+      ]) {
+        const res = await logout(session, options);
+        expect(res.statusCode).toBe(403);
+        expect(codeOf(res)).toBe(PORTAL_SESSION_ERROR_CODES.csrfFailed);
+        // A refused request clears no cookie either: the session is still the browser's.
+        expect(setCookiesOf(res)).toEqual([]);
+      }
+      expect((await portalRowsOf(id)).every((row) => row.revokedAt === null)).toBe(true);
+      expect((await me(session)).statusCode).toBe(200);
     });
 
-    it('the refresh cookie alone ends the portal sessions born with its family', async () => {
-      const { email } = await newUser();
-      const session = await signIn(email);
-      const sameBrowserOtherTab = session;
-      // An old tab: only the refresh cookie travels with the request.
-      const res = await ctx.app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/logout',
-        remoteAddress: nextAddress(),
-        cookies: { refresh_token: session.refreshToken! },
-      });
-      expect(res.statusCode).toBe(200);
-      expect((await me(sameBrowserOtherTab)).statusCode).toBe(401);
-    });
-
-    it('the session cookie alone ends that session and leaves the others of the account', async () => {
-      const { email } = await newUser();
+    it("with the CSRF header revokes that session, leaves the account's others and clears all three cookies", async () => {
+      const { id, email } = await newUser();
       const first = await signIn(email);
       const second = await signIn(email);
-      const res = await send('POST', '/api/v1/auth/logout', first, { csrf: false });
-      expect(res.statusCode).toBe(200);
+
+      const res = await logout(first);
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json()).toEqual({ ok: true });
+      expect(setCookiesOf(res).sort()).toEqual(THREE_COOKIES);
+      // Cleared, not renewed: an empty value that is already expired.
+      for (const cookie of res.cookies) expect(cookie.value).toBe('');
+
+      expect((await rowOf(first)).revokedAt).not.toBeNull();
+      expect((await rowOf(second)).revokedAt).toBeNull();
       expect((await me(first)).statusCode).toBe(401);
       expect((await me(second)).statusCode).toBe(200);
+      expect((await portalRowsOf(id)).filter((row) => row.revokedAt === null)).toHaveLength(1);
     });
 
-    it('logout without any cookie is still a clean answer', async () => {
-      const res = await send('POST', '/api/v1/auth/logout', null);
-      expect(res.statusCode).toBe(200);
+    it('ends the refresh family a stage 1a session was born with, and the sessions of that family', async () => {
+      const { id, email } = await newUser();
+      const family = randomUUID();
+      const t0 = await plantRefresh(id, family);
+      const t1 = await plantRefresh(id, family);
+      const born = await signIn(email);
+      const sibling = await signIn(email);
+      const elsewhere = await signIn(email);
+      await bindToFamily(born, family);
+      await bindToFamily(sibling, family);
+      const bystanderRefresh = await plantRefresh(id);
+
+      const res = await logout(born);
+      expect(res.statusCode, res.body).toBe(200);
+
+      const refreshRows = new Map((await refreshRowsOf(id)).map((r) => [r.id, r]));
+      expect(refreshRows.get(t0.sessionId)!.revokedAt).not.toBeNull();
+      expect(refreshRows.get(t1.sessionId)!.revokedAt).not.toBeNull();
+      // Another browser of the same person is another family: untouched.
+      expect(refreshRows.get(bystanderRefresh.sessionId)!.revokedAt).toBeNull();
+      expect((await me(born)).statusCode).toBe(401);
+      expect((await me(sibling)).statusCode).toBe(401);
+      expect((await me(elsewhere)).statusCode).toBe(200);
     });
 
-    it('keeps the exact Origin check in production and needs no CSRF header', async () => {
+    it('a session born after 1b has no family: only itself ends, and a foreign refresh cookie is not read', async () => {
+      const { id, email } = await newUser();
+      const session = await signIn(email);
+      const unrelated = await plantRefresh(id);
+
+      // The refresh cookie travels with the request and is not the logout's business.
+      const res = await logout(withRefreshToken(session, unrelated.token), { refresh: true });
+      expect(res.statusCode, res.body).toBe(200);
+      expect(setCookiesOf(res).sort()).toEqual(THREE_COOKIES);
+      expect((await me(session)).statusCode).toBe(401);
+      expect((await refreshRowsOf(id))[0]!.revokedAt).toBeNull();
+    });
+
+    it('without a live session it clears the cookies, revokes nothing and succeeds', async () => {
+      const { id, email } = await newUser();
+      const live = await signIn(email);
+      const dead = await signIn(email);
+      await ctx.db
+        .update(ctx.schema.portalSessions)
+        .set({ revokedAt: new Date(Date.now() - 1000) })
+        .where(eq(ctx.schema.portalSessions.tokenHash, ctx.sha256hex(dead.sessionToken)));
+      const t0 = await plantRefresh(id);
+      const refreshBefore = await refreshRowsOf(id);
+      const portalBefore = await portalRowsOf(id);
+
+      const unknown = withCookieSession({ sessionToken: 'no-such-token', csrfToken: 'x' }, false);
+      const attempts: [string, CookieSession | null, Parameters<CookieSession['auth']>[0]][] = [
+        ['no cookie at all', null, {}],
+        // A dead cookie needs no CSRF header: there is no session to protect.
+        ['a revoked session cookie', dead, { csrf: false }],
+        ['an unknown session cookie', unknown, { csrf: false }],
+        [
+          'only a refresh cookie',
+          withRefreshToken(unknown, t0.token),
+          { csrf: false, refresh: true },
+        ],
+      ];
+      for (const [label, session, options] of attempts) {
+        const res = await logout(session, options);
+        expect(res.statusCode, `${label}: ${res.body}`).toBe(200);
+        expect(res.json()).toEqual({ ok: true });
+        expect(setCookiesOf(res).sort(), label).toEqual(THREE_COOKIES);
+      }
+      // Nothing was revoked: not the refresh row, not the live session of the account.
+      expect(await refreshRowsOf(id)).toEqual(refreshBefore);
+      expect(await portalRowsOf(id)).toEqual(portalBefore);
+      expect((await me(live)).statusCode).toBe(200);
+    });
+
+    it('refuses a cross-site request that carries a live session, and revokes nothing', async () => {
+      const { email } = await newUser();
+      const session = await signIn(email);
+      const res = await logout(session, { headers: { 'sec-fetch-site': 'cross-site' } });
+      expect(res.statusCode).toBe(403);
+      expect(codeOf(res)).toBe(PORTAL_SESSION_ERROR_CODES.crossSiteRefused);
+      expect((await me(session)).statusCode).toBe(200);
+    });
+
+    it('keeps the exact Origin check in production, with or without a session', async () => {
       const { email } = await newUser();
       const session = await signIn(email);
       ctx.config.isProd = true;
       ctx.config.publicOrigin = 'https://portal.test';
-      const refused = await send('POST', '/api/v1/auth/logout', session, {
-        secure: true,
-        csrf: false,
-        headers: { origin: 'https://evil.example' },
-      });
-      expect(refused.statusCode).toBe(403);
-      expect(codeOf(refused)).toBe(PORTAL_SESSION_ERROR_CODES.originMismatch);
-      const ok = await send('POST', '/api/v1/auth/logout', session, {
+
+      for (const withSession of [session, null]) {
+        const refused = await logout(withSession, {
+          secure: true,
+          headers: { origin: 'https://evil.example' },
+        });
+        expect(refused.statusCode).toBe(403);
+        expect(codeOf(refused)).toBe(PORTAL_SESSION_ERROR_CODES.originMismatch);
+      }
+      // The right Origin still needs the CSRF header when the session is live.
+      const noCsrf = await logout(session, {
         secure: true,
         csrf: false,
         headers: { origin: 'https://portal.test' },
       });
-      expect(ok.statusCode).toBe(200);
+      expect(noCsrf.statusCode).toBe(403);
+      expect(codeOf(noCsrf)).toBe(PORTAL_SESSION_ERROR_CODES.csrfFailed);
+      const ok = await logout(session, {
+        secure: true,
+        headers: { origin: 'https://portal.test' },
+      });
+      expect(ok.statusCode, ok.body).toBe(200);
+      // And with no session at all the right Origin is enough.
+      expect((await logout(null, { headers: { origin: 'https://portal.test' } })).statusCode).toBe(
+        200,
+      );
     });
   });
 
@@ -859,19 +1045,24 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
   });
 
   describe('change-password', () => {
-    it('ends the other sessions, issues a new one for this tab and keeps the old-tab answer', async () => {
+    it('ends the other sessions and issues one new session: no token, no refresh row, no refresh cookie', async () => {
       const { id, email } = await newUser();
       const current = await signIn(email);
       const elsewhere = await signIn(email);
+      // A refresh token left from before 1b: the password change must kill it too.
+      const leftover = await plantRefresh(id);
 
       const res = await send('POST', '/api/v1/auth/change-password', current, {
         payload: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
       });
       expect(res.statusCode, res.body).toBe(200);
-      // Old tabs: the access token and the refresh cookie still come with the answer.
-      expect(res.json<{ accessToken: string }>().accessToken).toEqual(expect.any(String));
+      const body = res.json<Record<string, unknown>>();
+      expect(Object.keys(body)).toEqual(['user']);
+      // Exactly the two cookies of the session: no refresh cookie, not even one that clears.
+      expect(res.cookies.map((c) => c.name).sort()).toEqual(
+        [PORTAL_CSRF_COOKIE, PORTAL_SESSION_COOKIE].sort(),
+      );
       const byName = new Map(res.cookies.map((c) => [c.name, c]));
-      expect(byName.has('refresh_token')).toBe(true);
       const newSession = byName.get(PORTAL_SESSION_COOKIE);
       const newCsrf = byName.get(PORTAL_CSRF_COOKIE);
       expect(newSession?.value).toBeTruthy();
@@ -881,52 +1072,21 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
       expect((await me(current)).statusCode).toBe(401);
       expect((await me(elsewhere)).statusCode).toBe(401);
       const renewed = withCookieSession(
-        {
-          sessionToken: newSession!.value,
-          csrfToken: newCsrf!.value,
-          refreshToken: byName.get('refresh_token')!.value,
-          accessToken: '',
-        },
+        { sessionToken: newSession!.value, csrfToken: newCsrf!.value },
         false,
       );
       expect((await me(renewed)).statusCode).toBe(200);
 
-      // The new session is bound to the NEW refresh family and starts from the bumped version.
+      // Born without a family and from the bumped version; the only refresh row is the leftover,
+      // now revoked, and nothing new was issued.
       const row = await rowOf(renewed);
-      const familyOfNewRefresh = (await refreshRowsOf(id)).find((r) => !r.revokedAt)!.familyId;
-      expect(row.refreshFamilyId).toBe(familyOfNewRefresh);
+      expect(row.refreshFamilyId).toBeNull();
       expect(row.reportedAuthVersion).toBe(await authVersionOf(id));
-    });
-  });
-
-  describe('revoking a refresh family reaches the cookie sessions born with it', () => {
-    it('reuse detection ends the family and its portal sessions, and only those', async () => {
-      const { id } = await newUser();
-      const stolen = await ctx.sessions.issueSignInSessions(id);
-      const bystander = await ctx.sessions.issueSignInSessions(id);
-
-      // The legitimate holder rotates; the thief presents the old token, later than the 30 s window
-      // of ADR 0261 (inside it the answer is `refresh_in_flight` and nothing is revoked).
-      const rotated = await ctx.sessions.rotateRefreshSession(stolen.refresh.token);
-      await ageRefreshRow(rotated.sessionId, 120);
-      await expect(ctx.sessions.rotateRefreshSession(stolen.refresh.token)).rejects.toMatchObject({
-        statusCode: 401,
-      });
-
-      const rows = await portalRowsOf(id);
-      const byId = new Map(rows.map((r) => [r.id, r]));
-      expect(byId.get(stolen.portal.id)!.revokedAt).not.toBeNull();
-      // Another browser of the same person is another family: untouched.
-      expect(byId.get(bystander.portal.id)!.revokedAt).toBeNull();
       const refreshRows = await refreshRowsOf(id);
-      expect(
-        refreshRows.filter((r) => r.familyId === stolen.refresh.familyId).every((r) => r.revokedAt),
-      ).toBe(true);
-      expect(
-        refreshRows
-          .filter((r) => r.familyId === bystander.refresh.familyId)
-          .some((r) => !r.revokedAt),
-      ).toBe(true);
+      expect(refreshRows).toHaveLength(1);
+      expect(refreshRows[0]).toMatchObject({ id: leftover.sessionId });
+      expect(refreshRows[0]!.revokedAt).not.toBeNull();
+      expect((await portalRowsOf(id)).filter((r) => r.revokedAt === null)).toHaveLength(1);
     });
   });
 
@@ -948,6 +1108,7 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
     it("revokes the browser's previous session of the same account, in the same answer", async () => {
       const { id, email } = await newUser();
       const previous = await signIn(email);
+      await plantRefresh(id);
 
       const res = await loginWithCookiesOf(email, previous);
       expect(res.statusCode, res.body).toBe(200);
@@ -955,12 +1116,14 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1a)', () => {
       expect(fresh).not.toBe(previous.sessionToken);
 
       // The row the cookie named is revoked, not left to idle out for 14 days, and nothing else of
-      // the account was touched: the previous family's refresh session lives.
+      // the account was touched: a refresh row left from before 1b lives, and login issued none.
       expect((await rowOf(previous)).revokedAt).not.toBeNull();
       expect((await me(previous)).statusCode).toBe(401);
       const live = (await portalRowsOf(id)).filter((r) => r.revokedAt === null);
       expect(live).toHaveLength(1);
-      expect((await refreshRowsOf(id)).filter((r) => r.revokedAt === null)).toHaveLength(2);
+      const refreshRows = await refreshRowsOf(id);
+      expect(refreshRows).toHaveLength(1);
+      expect(refreshRows[0]!.revokedAt).toBeNull();
     });
 
     it('revokes the previous session of ANOTHER account that signs in over it', async () => {
