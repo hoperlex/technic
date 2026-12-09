@@ -7,6 +7,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Смена адреса учётной записи администратором (ADR 0092) — через настоящие HTTP-пути, на живой
@@ -44,7 +45,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   hashPassword: (password: string) => Promise<string>;
   adminId: string;
 }
@@ -125,7 +126,7 @@ function changeEmail(id: string, payload: Record<string, unknown>, auth = ctx.au
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/users/${id}/email`,
-    headers: auth,
+    ...auth,
     payload,
   });
 }
@@ -218,19 +219,13 @@ describe.skipIf(!DB_URL)('смена адреса учётной записи (�
     const app = await buildApp();
     await app.ready();
 
-    const auth = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      remoteAddress: nextAddress(),
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    expect(auth.statusCode, auth.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
 
     ctx = {
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${auth.json<{ accessToken: string }>().accessToken}` },
+      auth: session.auth(),
       hashPassword,
       adminId: adminId!,
     };
@@ -418,11 +413,11 @@ describe.skipIf(!DB_URL)('смена адреса учётной записи (�
       // Свой администратор с известным паролем: правило «чужого админа не трогают» проверяется
       // именно на своей учётке — она из-под запрета выведена.
       const me = await makeUser({ role: 'admin', email: selfEmail });
-      const session = await login(selfEmail);
-      expect(session.statusCode, session.body).toBe(200);
-      const auth = {
-        authorization: `Bearer ${session.json<{ accessToken: string }>().accessToken}`,
-      };
+      const session = await loginWithCookies(ctx.app, {
+        email: selfEmail,
+        password: USER_PASSWORD,
+      });
+      const auth = session.auth();
 
       const without = await changeEmail(me.id, { newEmail: next }, auth);
       expect(without.statusCode).toBe(400);

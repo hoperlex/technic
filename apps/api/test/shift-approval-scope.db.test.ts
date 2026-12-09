@@ -19,6 +19,7 @@ import type { db as AppDb } from '../src/db/client';
 import type * as AssignmentCommand from '../src/services/assignment-command';
 import type * as AssignmentCorrection from '../src/services/assignment-correction';
 import type * as AssignmentWrite from '../src/services/assignment-write';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Object sign-offs under an assignment correction — the rule of ADR 0210, end to end.
@@ -102,7 +103,7 @@ interface Ctx {
   closeDb: () => Promise<void>;
   command: typeof AssignmentCommand;
   correction: typeof AssignmentCorrection;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   objectId: string;
   /** Own special equipment: A is assigned, B drives the day route, C is what "really worked". */
@@ -133,12 +134,7 @@ describe.skipIf(!DB_URL)('подписи объекта при коррекци�
         RETURNING id`)
     ).rows;
     const app = await build();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     const fleet = async (ownership: 'own' | 'rental', limit: number) =>
       (
@@ -168,7 +164,7 @@ describe.skipIf(!DB_URL)('подписи объекта при коррекци�
       closeDb,
       command: await import('../src/services/assignment-command'),
       correction: await import('../src/services/assignment-correction'),
-      auth: { authorization: `Bearer ${login.json<{ accessToken: string }>().accessToken}` },
+      auth: session.auth(),
       adminId: admin!.id,
       objectId: object.id,
       vehicleA: own[0]!.id,
@@ -372,7 +368,7 @@ describe.skipIf(!DB_URL)('подписи объекта при коррекци�
         const inFlight = ctx.app.inject({
           method: 'PATCH',
           url: `/api/v1/vehicle-requests/${request.id}/assignment`,
-          headers: ctx.auth,
+          ...ctx.auth,
           payload: {
             vehicleId: ctx.vehicleC,
             // Named so that the command, once let through, would really run to the end: the
@@ -429,7 +425,7 @@ describe.skipIf(!DB_URL)('подписи объекта при коррекци�
         const res = await ctx.app.inject({
           method: 'PATCH',
           url: `/api/v1/vehicle-requests/${request.id}/assignment`,
-          headers: ctx.auth,
+          ...ctx.auth,
           payload: {
             vehicleId: ctx.rentalVehicle,
             version: request.version,
@@ -604,7 +600,7 @@ async function createType(kindId: string, isLinear: boolean): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       kindId,
       code: `${TYPE_PREFIX}${RUN}_${typeNo}`,
@@ -628,7 +624,7 @@ async function confirmed(
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -647,7 +643,7 @@ async function confirmed(
   const approved = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(approved.statusCode, approved.body).toBe(200);
@@ -655,7 +651,7 @@ async function confirmed(
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -679,7 +675,7 @@ async function requestDto(requestId: string): Promise<VehicleRequestDto> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/${requestId}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json<VehicleRequestDto>();
@@ -694,7 +690,7 @@ function previewPlain(
     .inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${request.id}/assignment/preview`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { vehicleId, version: request.version, ...rates },
     })
     .then((res) => {
@@ -716,7 +712,7 @@ function reassignPlain(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/assignment`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       vehicleId,
       version: request.version,
@@ -799,7 +795,7 @@ async function correctAndCompare(
   const preview = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${request.id}/assignment/preview`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: body,
   });
   expect(preview.statusCode, preview.body).toBe(200);
@@ -812,7 +808,7 @@ async function correctAndCompare(
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/assignment`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { ...body, previewFingerprint: dto.fingerprint },
   });
   expect(res.statusCode, res.body).toBe(200);

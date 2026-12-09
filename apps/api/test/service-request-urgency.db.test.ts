@@ -9,6 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * СРОЧНОСТЬ ПРИ ЗАВЕДЕНИИ — ПРАВО, А НЕ УКРАШЕНИЕ ФОРМЫ (план
@@ -54,9 +55,7 @@ const EQUIPMENT = '/api/v1/office-equipment';
 /** Отказ дословно: у заведения отказов несколько, и без сверки текста тест зеленел бы на чужом. */
 const DENIED = 'Срочность заявке назначает служба';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -112,7 +111,7 @@ function inject(method: 'GET' | 'POST' | 'PATCH', url: string, auth: Auth, paylo
   return ctx.app.inject({
     method,
     url,
-    headers: { ...auth },
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload === undefined ? {} : { payload }),
   });
@@ -250,14 +249,7 @@ describe.skipIf(!DB_URL)('срочность при заведении заяв�
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,

@@ -16,6 +16,7 @@ import type { InjectOptions, LightMyRequestResponse } from 'fastify';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * The IT service cancels a request with a right of its own, `serviceRequests.cancel` (workflow-fixes
@@ -63,7 +64,7 @@ const REQUESTS = '/api/v1/service-requests';
 const BULK = `${REQUESTS}/bulk`;
 const REASON = 'Заявка потеряла смысл: аппарат списан';
 
-type Auth = { authorization: string };
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -155,7 +156,8 @@ function inject(
   const options: InjectOptions = {
     method,
     url,
-    headers: { ...auth, ...extraHeaders },
+    cookies: auth.cookies,
+    headers: { ...auth.headers, ...extraHeaders },
     remoteAddress: nextAddress(),
   };
   if (payload !== undefined) options.payload = payload as InjectOptions['payload'];
@@ -400,14 +402,7 @@ describe.skipIf(!DB_URL)(
 
       const app = await buildApp();
       async function login(email: string): Promise<Auth> {
-        const res = await app.inject({
-          method: 'POST',
-          url: '/api/v1/auth/login',
-          payload: { email, password: PASSWORD },
-          remoteAddress: nextAddress(),
-        });
-        expect(res.statusCode, res.body).toBe(200);
-        return { authorization: `Bearer ${res.json().accessToken}` };
+        return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
       }
       const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
         ...u,

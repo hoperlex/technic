@@ -7,6 +7,7 @@ import { runSeed, snilsOf } from './db-identity';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Перевод заказа спецтехники в работу с перегоном — на живой схеме, через настоящий HTTP-путь.
@@ -63,7 +64,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   vehicle: { id: string; typeId: string; categoryId: string | null };
   objectId: string;
   personId: string;
@@ -181,7 +182,7 @@ async function approvedRequest(): Promise<{ id: string; version: number }> {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -199,7 +200,7 @@ async function approvedRequest(): Promise<{ id: string; version: number }> {
   const approved = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(approved.statusCode, approved.body).toBe(200);
@@ -248,12 +249,7 @@ describe.skipIf(!DB_URL)('перевод заказа спецтехники в 
     const { db, closeDb } = await import('../src/db/client');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
 
     // Своя спецтехника с заведённой категорией: заявку на тип с категориями сервер без неё
     // не примет, а перегон заводится только на собственную машину.
@@ -283,7 +279,7 @@ describe.skipIf(!DB_URL)('перевод заказа спецтехники в 
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       vehicle: { id: vehicle.id, typeId: vehicle.type_id, categoryId: vehicle.category_id },
       objectId: object.id,
       personId,
@@ -345,7 +341,7 @@ describe.skipIf(!DB_URL)('перевод заказа спецтехники в 
     const res = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}/status`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: confirmPayload(request.version, true),
     });
 
@@ -359,7 +355,7 @@ describe.skipIf(!DB_URL)('перевод заказа спецтехники в 
     const relocations = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/vehicle-requests/${request.id}/relocations`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(relocations.statusCode, relocations.body).toBe(200);
     const routes = relocations.json();
@@ -389,7 +385,7 @@ describe.skipIf(!DB_URL)('перевод заказа спецтехники в 
     const res = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}/status`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: confirmPayload(request.version, false),
     });
 
@@ -397,7 +393,7 @@ describe.skipIf(!DB_URL)('перевод заказа спецтехники в 
     const relocations = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/vehicle-requests/${request.id}/relocations`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(relocations.json()).toEqual([]);
   });
@@ -407,7 +403,7 @@ describe.skipIf(!DB_URL)('перевод заказа спецтехники в 
     const first = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}/status`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: confirmPayload(request.version, true),
     });
     expect(first.statusCode, first.body).toBe(200);
@@ -417,7 +413,7 @@ describe.skipIf(!DB_URL)('перевод заказа спецтехники в 
     const again = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${request.id}/relocations`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         purpose: 'delivery',
         routeDate: ctx.dateFrom,

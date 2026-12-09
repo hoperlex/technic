@@ -18,6 +18,7 @@ import type { InjectOptions, LightMyRequestResponse } from 'fastify';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * The gates retired by ADR 0257, section 2: estimates, closing documents, the contractor's uploads,
@@ -59,7 +60,7 @@ const INTERNAL_TOKEN = `gates-${RUN}`;
 const REASON = 'Работу сделали своими силами, заявку закрываем';
 const SERVICE_MAILBOX = `repair-gts-${RUN}@example.invalid`;
 
-type Auth = { authorization: string };
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -151,7 +152,7 @@ function inject(
   const options: InjectOptions = {
     method,
     url,
-    headers: { ...auth },
+    ...auth,
     remoteAddress: nextAddress(),
   };
   if (payload !== undefined) options.payload = payload as InjectOptions['payload'];
@@ -408,14 +409,7 @@ describe.skipIf(!DB_URL)('ворота смет и документов снят
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,
@@ -1105,7 +1099,8 @@ describe.skipIf(!DB_URL)('ворота смет и документов снят
     const res = await ctx.app.inject({
       method: 'POST',
       url: `${REQUESTS}/bulk`,
-      headers: { ...ctx.operator.auth, 'idempotency-key': randomUUID() },
+      cookies: ctx.operator.auth.cookies,
+      headers: { ...ctx.operator.auth.headers, 'idempotency-key': randomUUID() },
       remoteAddress: nextAddress(),
       payload: { operation, rows, ...extra },
     });

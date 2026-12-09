@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * ДВЕРЬ ЗАКРЫТИЯ ЗАКАЗА ФАКТИЧЕСКОЙ ДАТОЙ — этап Э9 плана
@@ -74,14 +75,14 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   /** Штаб с выданным набором «ход заказа»: у него есть `vehicleRequests.status` и нет листов. */
-  siteAuth: { authorization: string };
+  siteAuth: RequestAuth;
   siteUserId: string;
   /** Набор с одним `waybills.read`: им и включается условное право в третьем случае. */
   paperGrantId: string;
   /** Арендодатель своей машины: его коридор — единственный без фактической даты (Р16). */
-  lessorAuth: { authorization: string };
+  lessorAuth: RequestAuth;
   objectId: string;
   kindId: string;
   vehicleId: string;
@@ -119,14 +120,8 @@ interface RequestDto {
   status: string;
 }
 
-async function login(email: string): Promise<{ authorization: string }> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json().accessToken}` };
+async function login(email: string): Promise<RequestAuth> {
+  return (await loginWithCookies(ctx.app, { email, password: PASSWORD })).auth();
 }
 
 /** Свой тип ТС на каждый случай: переключение линейности морозит все работающие заказы своего типа. */
@@ -134,7 +129,7 @@ async function createType(isLinear: boolean, tag: string): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       kindId: ctx.kindId,
       code: `e9_${tag}_${RUN}`,
@@ -173,7 +168,7 @@ async function createRequest(
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -198,7 +193,7 @@ async function approve(request: RequestDto): Promise<RequestDto> {
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -219,7 +214,7 @@ async function inWork(
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${approved.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       version: approved.version,
       status: 'confirmed',
@@ -244,7 +239,7 @@ async function reload(id: string, auth = ctx.auth): Promise<RequestDto> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/${id}`,
-    headers: auth,
+    ...auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as RequestDto;
@@ -260,7 +255,7 @@ function preview(
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${id}/completion/preview`,
-    headers: auth,
+    ...auth,
     payload,
   });
 }
@@ -273,7 +268,7 @@ function complete(
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${id}/completion`,
-    headers: auth,
+    ...auth,
     payload,
   });
 }
@@ -400,13 +395,13 @@ async function switchLinear(typeId: string, isLinear: boolean): Promise<void> {
   const shown = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-types/${typeId}/linear-switch-preview?isLinear=${isLinear}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(shown.statusCode, shown.body).toBe(200);
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-types/${typeId}/linear`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { isLinear, fingerprint: shown.json().fingerprint },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -417,7 +412,7 @@ async function planDay(requestId: string, date: string): Promise<void> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/days/${date}/route`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { newRoute: { vehicleId: ctx.vehicleId, driverPersonId: ctx.driverId } },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -428,7 +423,7 @@ async function fillShift(requestId: string, date: string, approved = false): Pro
   const filled = await ctx.app.inject({
     method: 'PUT',
     url: `/api/v1/vehicle-requests/${requestId}/shifts/${date}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { startedAt: '08:00', endedAt: '17:00', machineHours: 8, refuel: '', comment: '' },
   });
   expect(filled.statusCode, filled.body).toBe(200);
@@ -436,7 +431,7 @@ async function fillShift(requestId: string, date: string, approved = false): Pro
   const signed = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/shifts/${date}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true },
   });
   expect(signed.statusCode, signed.body).toBe(200);
@@ -447,7 +442,7 @@ async function askEarlyEnd(request: RequestDto, newDateTo: string): Promise<Requ
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${request.id}/early-end`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { newDateTo, reason: 'ТЕСТ Э9: работы кончились раньше', version: request.version },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -632,11 +627,11 @@ describe.skipIf(!DB_URL)('дверь закрытия заказа фактич�
       app,
       db,
       closeDb,
-      auth: { authorization: '' },
-      siteAuth: { authorization: '' },
+      auth: { cookies: {}, headers: {} },
+      siteAuth: { cookies: {}, headers: {} },
       siteUserId: siteUser!.id,
       paperGrantId: paperGrant!.id,
-      lessorAuth: { authorization: '' },
+      lessorAuth: { cookies: {}, headers: {} },
       objectId: object.id,
       kindId: vehicle.kind_id,
       vehicleId: vehicle.id,
@@ -1440,14 +1435,14 @@ describe.skipIf(!DB_URL)('дверь закрытия заказа фактич�
     const advice = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${done.id}/status/preview`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: rollback,
     });
     expect(advice.statusCode, advice.body).toBe(200);
     const back = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${done.id}/status`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         ...rollback,
         previewFingerprint: (advice.json() as { fingerprint: string }).fingerprint,
@@ -1462,14 +1457,14 @@ describe.skipIf(!DB_URL)('дверь закрытия заказа фактич�
     const term = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${revived.id}/period/preview`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { version: revived.version, dateTo: planned },
     });
     expect(term.statusCode, term.body).toBe(200);
     const extended = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${revived.id}/period`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         version: revived.version,
         dateTo: planned,
@@ -1593,14 +1588,14 @@ describe.skipIf(!DB_URL)('дверь закрытия заказа фактич�
     const advice = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${done.id}/status/preview`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: rollback,
     });
     expect(advice.statusCode, advice.body).toBe(200);
     const back = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${done.id}/status`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         ...rollback,
         previewFingerprint: (advice.json() as { fingerprint: string }).fingerprint,
@@ -1615,14 +1610,14 @@ describe.skipIf(!DB_URL)('дверь закрытия заказа фактич�
     const term = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${revived.id}/period/preview`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { version: revived.version, dateTo: planned },
     });
     expect(term.statusCode, term.body).toBe(200);
     const extended = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${revived.id}/period`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         version: revived.version,
         dateTo: planned,
