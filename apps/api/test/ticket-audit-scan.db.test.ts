@@ -7,6 +7,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as DbSchema from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Сканы талонов держателю права аудита распознавания (ADR 0137, решение 8; план аудита §4.2).
@@ -40,7 +41,7 @@ const VIEW_ACTION = 'waste_request.ticket_audit_view';
 
 interface Person {
   id: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 interface Ctx {
@@ -88,13 +89,6 @@ async function migrate(databaseUrl: string): Promise<void> {
   }
 }
 
-/** Свой адрес на запрос: вход ограничен десятью попытками в минуту с адреса. */
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 /**
  * Учётка с настоящим паролем и областью. Вставкой, а не маршрутом учёток: форма проверяет
  * совместимость набора с ролью по каталогу, а сюда нужен собранный набор, которого в каталоге нет.
@@ -121,14 +115,8 @@ async function newPerson(tag: string, role: Role, objectIds: string[]): Promise<
       .insert(ctx.schema.userConstructionObjects)
       .values(objectIds.map((constructionObjectId) => ({ userId: id, constructionObjectId })));
   }
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    remoteAddress: nextAddress(),
-    payload: { email, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  return { id, auth: { authorization: `Bearer ${login.json().accessToken as string}` } };
+  const session = await loginWithCookies(ctx.app, { email, password: PASSWORD });
+  return { id, auth: session.auth() };
 }
 
 /** Набор с единственным правом аудита — ровно такой администратор и выдаёт поимённо (§4.1). */
@@ -220,7 +208,7 @@ function download(person: Person, fileId: string) {
   return ctx.app.inject({
     method: 'GET',
     url: `/api/v1/files/${fileId}/download`,
-    headers: person.auth,
+    ...person.auth,
   });
 }
 

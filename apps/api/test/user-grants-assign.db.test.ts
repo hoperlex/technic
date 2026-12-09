@@ -18,6 +18,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Выдача и отзыв полномочия учётке плюс предпросмотр последствий — через HTTP, на живой схеме
@@ -74,7 +75,7 @@ const WRONG_HASH = 'f'.repeat(64);
 interface Account {
   id: string;
   email: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 interface Ctx {
@@ -183,14 +184,8 @@ async function newPerson(suffix: string): Promise<string> {
 /** Учётка с настоящим входом: ручки ходят под правом, а не под подменённым принципалом. */
 async function newAccount(role: Role, suffix: string): Promise<Account> {
   const user = await newUser(role, suffix);
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email: user.email, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  const { accessToken } = login.json<{ accessToken: string }>();
-  return { ...user, auth: { authorization: `Bearer ${accessToken}` } };
+  const session = await loginWithCookies(ctx.app, { email: user.email, password: PASSWORD });
+  return { ...user, auth: session.auth() };
 }
 
 /**
@@ -226,7 +221,7 @@ function previewAssignment(
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/users/${userId}/grants/preview`,
-    headers: account.auth,
+    ...account.auth,
     payload: body,
   });
 }
@@ -239,7 +234,7 @@ function postAssignment(
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/users/${userId}/grants`,
-    headers: account.auth,
+    ...account.auth,
     payload: body,
   });
 }
@@ -253,7 +248,7 @@ function deleteAssignment(
   return ctx.app.inject({
     method: 'DELETE',
     url: `/api/v1/users/${userId}/grants/${grantId}?expectedImpactHash=${hash}`,
-    headers: account.auth,
+    ...account.auth,
   });
 }
 
@@ -303,7 +298,7 @@ async function createGrant(over: Record<string, unknown> = {}): Promise<GrantCar
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/grants',
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: {
       code,
       name: `Набор выдачи ${code}`,
@@ -442,9 +437,9 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
       db,
       schema,
       closeDb,
-      admin: { id: '', email: '', auth: { authorization: '' } },
-      otherAdmin: { id: '', email: '', auth: { authorization: '' } },
-      outsider: { id: '', email: '', auth: { authorization: '' } },
+      admin: { id: '', email: '', auth: { cookies: {}, headers: {} } },
+      otherAdmin: { id: '', email: '', auth: { cookies: {}, headers: {} } },
+      outsider: { id: '', email: '', auth: { cookies: {}, headers: {} } },
     };
     ctx.admin = await newAccount('admin', 'admin');
     ctx.otherAdmin = await newAccount('admin', 'admin2');
@@ -980,7 +975,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
     const patched = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/users/${holder.id}`,
-      headers: ctx.admin.auth,
+      ...ctx.admin.auth,
       payload: { role: 'dispatcher', notifyUser: false },
     });
     expect(patched.statusCode, patched.body).toBe(200);
@@ -1073,7 +1068,7 @@ describe.skipIf(!DB_URL)('выдача и отзыв полномочия: ма�
     const list = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/grants?kind=system&pageSize=500',
-      headers: ctx.admin.auth,
+      ...ctx.admin.auth,
     });
     const approver = list
       .json<{ items: GrantCardDto[] }>()

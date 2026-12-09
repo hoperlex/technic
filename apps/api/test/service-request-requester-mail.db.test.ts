@@ -6,6 +6,7 @@ import type { ServiceRequestBulkResultDto, ServiceRequestDto } from '@technic/co
 import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Letters to the request author (ADR 0227) on the live schema and through the real routes — the
@@ -47,9 +48,7 @@ const SERVICE_INN = String(7_000_000_000 + Math.floor(Math.random() * 999_999_99
 const COMMENT = 'service_request_requester_comment';
 const STATUS = 'service_request_requester_status';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Person {
   id: string;
@@ -130,7 +129,8 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: { ...auth, ...headers },
+    cookies: auth.cookies,
+    headers: { ...auth.headers, ...headers },
     remoteAddress: nextAddress(),
     ...(payload === undefined ? {} : { payload }),
   });
@@ -304,14 +304,7 @@ describe.skipIf(!DB_URL)('письма заявителю (живая схема
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
 
     async function makeUser(tag: string, role: string, grants: string[] = []): Promise<Person> {

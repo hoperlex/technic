@@ -19,6 +19,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Полномочия в окне учётки (план `docs/account-form-grants-plan.md`, §4–§5) — через HTTP, на живой
@@ -38,7 +39,7 @@ import type * as SchemaNs from '../src/db/schema';
  *   состава и сломало бы откат перевода ролей, который ищет **свои** идентификаторы (ADR 0113).
  * - Смысл ответа сервера: 400 с путём поля `grants`, 400 **без** пути у молчания и 409 у гонки.
  *   Функция отдаёт код нарушения, а какой ответ ему положен — решает маршрут.
- * - `authVersion` и refresh-сессии: у планировщика их нет вовсе, а выданный набор, не погасивший
+ * - `authVersion` и сессии: у планировщика их нет вовсе, а выданный набор, не погасивший
  *   токены, начинает действовать не тогда, когда его выдали.
  * - Строгий журнал (§5.1): событие пишется той же транзакцией, и его сбой откатывает операцию.
  *   На подменах это утверждение неотличимо от «функция вызвана».
@@ -95,7 +96,7 @@ function innOf(base9: string): string {
 interface Account {
   id: string;
   email: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 interface Ctx {
@@ -213,14 +214,8 @@ async function newAccount(role: Role): Promise<Account> {
   return { ...user, auth: await loginAs(user.email, HOLDER_PASSWORD) };
 }
 
-async function loginAs(email: string, password: string): Promise<{ authorization: string }> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json<{ accessToken: string }>().accessToken}` };
+async function loginAs(email: string, password: string): Promise<RequestAuth> {
+  return (await loginWithCookies(ctx.app, { email, password })).auth();
 }
 
 async function newAdmin(suffix: string): Promise<Account> {
@@ -372,7 +367,7 @@ function patchUser(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/users/${id}`,
-    headers: account.auth,
+    ...account.auth,
     payload,
   });
 }
@@ -381,7 +376,7 @@ function postUser(payload: Record<string, unknown>): ReturnType<typeof ctx.app.i
   return ctx.app.inject({
     method: 'POST',
     url: '/api/v1/users',
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload,
   });
 }
@@ -390,7 +385,7 @@ async function cardOf(id: string): Promise<UserAccountDto> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/users/${id}`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json<{ user: UserAccountDto }>().user;
@@ -404,14 +399,14 @@ async function assignFromRegistry(
   const preview = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/users/${userId}/grants/preview`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: { operation: 'assign', grantId },
   });
   expect(preview.statusCode, preview.body).toBe(200);
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/users/${userId}/grants`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: {
       grantId,
       expectedImpactHash: preview.json<{ expectedImpactHash: string }>().expectedImpactHash,
@@ -431,14 +426,14 @@ async function editGrantComposition(
   const preview = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/grants/${grant.id}/preview`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: body,
   });
   expect(preview.statusCode, preview.body).toBe(200);
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/grants/${grant.id}`,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     payload: {
       ...body,
       expectedVersion: await versionOf(grant.id),
@@ -502,10 +497,15 @@ async function userRow(userId: string): Promise<{
   return row!;
 }
 
-/** Живые refresh-сессии: гашение доступа видно по ним, а не по одному лишь `authVersion`. */
+/**
+ * Live cookie sessions of the account: revoked access shows in them, not in `authVersion` alone.
+ * The count reads `portal_sessions`, not `refresh_sessions`: from stage 1b a sign-in leaves no
+ * refresh session behind, while every rights change still revokes the portal sessions (ADR 0261,
+ * decision 7).
+ */
 async function liveSessions(userId: string): Promise<number> {
   const res = await ctx.db.execute<{ n: number }>(sql`
-    SELECT count(*)::int AS n FROM refresh_sessions
+    SELECT count(*)::int AS n FROM portal_sessions
      WHERE user_id = ${userId} AND revoked_at IS NULL`);
   return Number(res.rows[0]!.n);
 }
@@ -637,7 +637,7 @@ describe.skipIf(!DB_URL)('полномочия в окне учётки: опе�
       db,
       schema,
       closeDb,
-      admin: { id: '', email: '', auth: { authorization: '' } },
+      admin: { id: '', email: '', auth: { cookies: {}, headers: {} } },
       objectId: objects.rows[0]!.id,
       serviceCounterpartyId: '',
       vehicleOrderingId: ordering.rows[0]!.id,
@@ -1229,7 +1229,7 @@ describe.skipIf(!DB_URL)('полномочия в окне учётки: опе�
 
   /**
    * Выданный набор обязан начать действовать тогда, когда его выдали, а не когда истечёт последний
-   * выданный токен. `authVersion` сверяется с access-токеном на каждом запросе, refresh-сессии
+   * выданный токен. `authVersion` сверяется с access-токеном на каждом запросе, сессии портала
    * гасятся после коммита — они живут своей таблицей, и откатывать их вместе с правкой нечем.
    */
   it('изменившееся множество назначений поднимает версию прав и гасит сессии', async () => {

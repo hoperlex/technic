@@ -18,6 +18,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Витрина учёток отдаёт эффективные права и коды выданных наборов (ADR 0106; план реструктуризации
@@ -96,7 +97,7 @@ interface Ctx {
   schema: typeof SchemaNs;
   closeDb: () => Promise<void>;
   /** Администратор с настоящим входом: маршруты учёток закрыты правом `users.manage`. */
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   /** Площадка: у объектной роли область обязательна (ADR 0039). */
   objectId: string;
@@ -227,7 +228,7 @@ async function card(id: string): Promise<UserAccountDto> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/users/${id}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json<{ user: UserAccountDto }>().user;
@@ -238,7 +239,7 @@ async function listRows(search: string): Promise<UserAccountDto[]> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/users?search=${encodeURIComponent(search)}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json<{ items: UserAccountDto[] }>().items;
@@ -325,7 +326,7 @@ describe.skipIf(!DB_URL)('витрина учёток отдаёт эффект�
       pool,
       schema,
       closeDb,
-      auth: { authorization: '' },
+      auth: { cookies: {}, headers: {} },
       adminId: '',
       objectId: objects.rows[0]!.id,
       wasteOperatorId: operators.rows[0]!.id,
@@ -349,13 +350,8 @@ describe.skipIf(!DB_URL)('витрина учёток отдаёт эффект�
       })
       .returning({ id: schema.users.id });
     ctx.adminId = admin!.id;
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email, password: ADMIN_PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
-    ctx.auth = { authorization: `Bearer ${login.json<{ accessToken: string }>().accessToken}` };
+    const session = await loginWithCookies(app, { email, password: ADMIN_PASSWORD });
+    ctx.auth = session.auth();
 
     // Системный набор завела миграция 0145. Если его нет — сломан не тест, а накат: пусть это будет
     // видно здесь, а не в чужом ожидании.

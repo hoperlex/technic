@@ -18,6 +18,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * ГАРАНТИИ В ПЕРЕХОДАХ ЗАЯВКИ — ЭТАП Э1 плана
@@ -80,9 +81,7 @@ const EQUIPMENT = '/api/v1/office-equipment';
 /** День закрытия работ — сегодня по Москве: от него сервер отсчитывает гарантии строк (§4.1). */
 const TODAY = warrantyToday();
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -175,7 +174,7 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: auth,
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload === undefined ? {} : { payload }),
   });
@@ -469,14 +468,7 @@ describe.skipIf(!DB_URL)('гарантии в переходах заявки н
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,
@@ -981,14 +973,11 @@ describe.skipIf(!DB_URL)('гарантии в переходах заявки н
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(moment);
       try {
-        const login = await ctx.app.inject({
-          method: 'POST',
-          url: '/api/v1/auth/login',
-          payload: { email: ctx.operator.email, password: PASSWORD },
-          remoteAddress: nextAddress(),
+        const session = await loginWithCookies(ctx.app, {
+          email: ctx.operator.email,
+          password: PASSWORD,
         });
-        expect(login.statusCode, login.body).toBe(200);
-        const auth = { authorization: `Bearer ${login.json().accessToken}` };
+        const auth = session.auth();
         const read = async <T>(url: string): Promise<T> => {
           const res = await inject('GET', url, auth);
           expect(res.statusCode, res.body).toBe(200);

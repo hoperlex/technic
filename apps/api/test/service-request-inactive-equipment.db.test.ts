@@ -9,6 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * ЗАЯВКУ НА ВЫВЕДЕННУЮ ИЗ ЭКСПЛУАТАЦИИ КАРТОЧКУ ЗАВЕСТИ НЕЛЬЗЯ (Н1 и фикс Ф2 плана
@@ -65,9 +66,7 @@ const EQUIPMENT = '/api/v1/office-equipment';
 const RETIRED_DENIED =
   'Аппарат выведен из эксплуатации: включите карточку в справочнике или выберите другой';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -122,7 +121,7 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: auth,
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload === undefined ? {} : { payload }),
   });
@@ -277,14 +276,7 @@ describe.skipIf(!DB_URL)('заявка на неактивную карточк�
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,

@@ -9,6 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Порядок захвата блокировок у полномочий в окне учётки (план `docs/account-form-grants-plan.md`,
@@ -78,7 +79,7 @@ interface Ctx {
   schema: typeof SchemaNs;
   closeDb: () => Promise<void>;
   adminId: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 let ctx: Ctx;
@@ -194,7 +195,7 @@ function patchUser(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/users/${id}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload,
   });
 }
@@ -207,7 +208,7 @@ async function assignFromRegistry(
   const preview = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/users/${userId}/grants/preview`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { operation: 'assign', grantId },
   });
   expect(preview.statusCode, preview.body).toBe(200);
@@ -215,7 +216,7 @@ async function assignFromRegistry(
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/users/${userId}/grants`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { grantId, expectedImpactHash },
   });
 }
@@ -229,7 +230,7 @@ async function patchGrant(
   const preview = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/grants/${grant.id}/preview`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: body,
   });
   expect(preview.statusCode, preview.body).toBe(200);
@@ -237,7 +238,7 @@ async function patchGrant(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/grants/${grant.id}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { ...body, expectedVersion: grant.version, expectedImpactHash },
   });
 }
@@ -379,12 +380,7 @@ describe.skipIf(!DB_URL)('полномочия в окне учётки: пор�
         emailVerifiedAt: new Date(),
       })
       .returning({ id: schema.users.id });
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email, password: ADMIN_PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email, password: ADMIN_PASSWORD });
 
     ctx = {
       app,
@@ -392,7 +388,7 @@ describe.skipIf(!DB_URL)('полномочия в окне учётки: пор�
       schema,
       closeDb,
       adminId: admin!.id,
-      auth: { authorization: `Bearer ${login.json<{ accessToken: string }>().accessToken}` },
+      auth: session.auth(),
     };
   }, 180_000);
 
