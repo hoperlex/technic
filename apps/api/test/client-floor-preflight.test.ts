@@ -10,6 +10,7 @@ import {
   CLIENT_FLOOR_REFUSED_MARKER,
   REQUIRED_CLIENT_FLOOR,
   clientFloorPreflight,
+  clientFloorStartupError,
   judgeClientFloor,
   parseServedContract,
 } from '../src/lib/client-floor';
@@ -132,6 +133,24 @@ describe('client floor: what the refusal tells the operator', () => {
     expect(text).toMatch(/Ничего не изменено/);
     expect(text).toMatch(/^ {4}deploy-auto --client-floor=7$/m);
     expect(text).toMatch(/^ {4}deploy-auto$/m);
+  });
+
+  /**
+   * The refusal is what the operator of ANY deploy reads once stage 1b is in main, and the command
+   * it prints (`--client-floor=9`) says nothing about the second precondition of this release: its
+   * rollback is code-only only while no migration came with it (ADR 0261, decision 11). So the reason
+   * names it, in both places the reason is printed.
+   */
+  it('names the 1b precondition next to the floor command and in the startup error', () => {
+    const refusal = clientFloorPreflight(judgeClientFloor('8'), 9).lines.join('\n');
+    const startup = clientFloorStartupError(8);
+    for (const text of [refusal, startup]) {
+      expect(text).toMatch(/этап 1b ADR 0261/);
+      expect(text).toMatch(/нет новых миграций/);
+      expect(text).toMatch(/apps\/api\/drizzle/);
+      expect(text).toMatch(/PITR/);
+    }
+    expect(refusal).toMatch(/^ {4}deploy-auto --client-floor=9$/m);
   });
 
   /**

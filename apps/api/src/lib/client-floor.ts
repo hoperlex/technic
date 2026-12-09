@@ -44,9 +44,15 @@ export const REQUIRED_CLIENT_FLOOR = 9;
  * What a tab below the floor would hit. Printed by both refusals and rewritten together with
  * `REQUIRED_CLIENT_FLOOR`: the person who reads it decides whether the floor operation is safe, and
  * a reason left over from the previous raise would describe the wrong release.
+ *
+ * It also carries the second precondition of this release, because the refusal is what the operator
+ * of ANY deploy reads once 1b is in main, not only the one who planned 1b: the printed command is
+ * `deploy-auto --client-floor=9`, and nothing else on that screen says that 1b is deployable only
+ * while its rollback is a code-only `--previous`.
  */
 export const REQUIRED_CLIENT_FLOOR_REASON =
-  'старые вкладки работают на токене доступа, который сервер больше не принимает: вместо перезагрузки в клиент с cookie-сессией они получат 401 на каждый запрос (ADR 0261, решение 10)';
+  'старые вкладки работают на токене доступа, который сервер больше не принимает: вместо перезагрузки в клиент с cookie-сессией они получат 401 на каждый запрос (ADR 0261, решение 10). ' +
+  'Этот выпуск — этап 1b ADR 0261: выкатывать его можно, только если в apps/api/drizzle нет новых миграций с развёрнутого коммита (runbook, «Stage 1b»), иначе откат возможен только через PITR';
 
 /**
  * `MIN_CLIENT_CONTRACT` exactly as the API parses it; `src/config.ts` uses this schema, so the

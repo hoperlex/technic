@@ -74,29 +74,36 @@ export const CLIENT_UPGRADE_MESSAGE =
 const API_PREFIX = '/api/v1';
 
 /**
- * Ручки, выведенные из-под гейта НАСОВСЕМ. Освобождение постоянное, а не на время перехода, и
- * выдано оно по одной причине: старый клиент читает неуспешный ответ этих ручек не как отказ, а
- * как другое событие, и последствие выходит хуже самого отказа.
+ * The routes exempt from the gate FOR GOOD. The exemption is permanent, not a transition aid, and it
+ * is given for one reason: an old client reads an unsuccessful answer of these routes not as a refusal
+ * but as another event, and the consequence is worse than the refusal.
  *
- * - **`/auth/refresh`** — `apps/web/src/shared/api/session.ts` читает ВСЯКИЙ неуспешный ответ
- *   обновления как «сессия кончилась» и объявляет её законченной. Попади обновление старой вкладки
- *   в фазу B — человека выкинуло бы из портала посреди работы, и починить это в уже загруженной
- *   вкладке нельзя. Дыры нет: обновление сессии доменных DTO не отдаёт, а тот же клиент упрётся в
- *   426 на первой же доменной ручке.
- * - **`/auth/logout`** — выход обязан доходить до сервера. Вкладку портал чистит в любом случае
- *   (`AuthContext.logout` глотает отказ и всё равно зовёт `clearSession`), поэтому запертый гейтом
- *   выход выглядел бы для человека удавшимся, а серверная сессия оставалась бы неотозванной — и
- *   ровно это опасно: гейт не должен уметь оставить живую сессию у того, кто из неё вышел. Домена в
- *   ответе нет вовсе — ответ пустой.
+ * - **`/auth/refresh`** — `apps/web/src/shared/api/session.ts` reads EVERY unsuccessful answer of the
+ *   refresh as «the session ended» and declares it over. Had an old tab's refresh landed in phase B,
+ *   the person would have been thrown out of the portal in the middle of work, and a tab that is
+ *   already loaded cannot be repaired. There is no hole: the session refresh returns no domain DTO,
+ *   and the same client meets a 426 on its first domain route. Since stage 1b of ADR 0261 the route
+ *   answers every request with 401 (after the `Origin` check), which that client reads the same way.
+ * - **`/auth/logout`** — a logout must reach the server. The portal clears the tab in any case
+ *   (`AuthContext.logout` swallows a refusal and still calls `clearSession`), so a logout locked out
+ *   by the gate would look successful to the person while the server session stayed unrevoked, and
+ *   that is the danger: the gate must not be able to leave a live session with someone who logged out.
+ *   The answer carries no domain data at all — it is empty.
  *
- * **Вход (`/auth/login`) в перечень НЕ входит.** Там та же причина не работает: отказ читается
- * ровно как отказ, портал показывает сообщение из тела, и оно самодостаточно. Больше того, гейт на
- * входе даёт более чистый исход — одно понятное сообщение на форме вместо горсти тостов на первом
- * же экране портала после успешного входа.
+ * **Login (`/auth/login`) is NOT on the list.** The same reason does not work there: a refusal is read
+ * as a refusal, the portal shows the message from the body, and the message is self-contained. What is
+ * more, the gate at login gives a cleaner outcome — one clear message on the form instead of a handful
+ * of toasts on the first screen after a successful sign-in.
  *
- * **Плата за освобождение — обязательство**: ответы этих двух ручек обязаны оставаться обратно
- * совместимыми, потому что гейт их больше не прикрывает. Записано здесь, а не в голове того, кто
- * будет их менять.
+ * **The price of the exemption is an obligation**: the answers of these two routes must stay backward
+ * compatible with old builds, because the gate no longer covers them. **Stage 1b of ADR 0261 breaks
+ * that obligation for logout, on purpose, and the gap is accepted.** A logout of a live session now
+ * needs the CSRF header, which a build older than contract 9 does not send, so an old tab whose FIRST
+ * request after the floor was raised is a logout gets 403, clears itself, and leaves the cookie session
+ * of that browser alive; the next reload of that browser loads the cookie client, which finds the
+ * session and signs the person in again without a password. It is a short window on a tab that is
+ * already stale, and it matters on a shared computer. Closing it would mean accepting a logout without CSRF
+ * from a client that sends no CSRF header at all, which is the hole the header exists to close.
  */
 const EXEMPT_PATHS: ReadonlySet<string> = new Set([
   `${API_PREFIX}/auth/refresh`,
