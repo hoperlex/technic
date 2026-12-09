@@ -3,6 +3,9 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { ROLE_PERMISSIONS, type Permission, type Role } from '@technic/contracts';
+import type * as PortalSessions from '../src/auth/portal-sessions';
+import type { CookieSession } from './cookie-session';
+import { stubCookieSession } from './session-stub';
 import {
   ACCESS_MANIFEST,
   allPermissionsOf,
@@ -83,11 +86,12 @@ vi.mock('../src/db/client', () => {
   return { db, pingDb: fail, pool: { end: async () => {} } };
 });
 
-// Токен и загрузка пользователя подменяются: проверяются права, а не механика входа.
-vi.mock('../src/auth/tokens', () => ({
-  verifyAccessToken: async () => ({ sub: 'user-1', role: currentSubject.role, av: 1 }),
-  signAccessToken: async () => 'test-token',
-}));
+// The session row and the user load are stubbed: the sweep checks rights, not the mechanics of
+// signing in. The guard itself (CSRF, Sec-Fetch-Site, session expiry) stays real; see `session-stub.ts`.
+vi.mock('../src/auth/portal-sessions', async (importOriginal) => {
+  const { stubPortalSessions } = await import('./session-stub');
+  return stubPortalSessions(await importOriginal<typeof PortalSessions>());
+});
 
 vi.mock('../src/auth/principal', () => ({
   loadPrincipal: async () => ({
@@ -303,9 +307,10 @@ const FIXTURES: Partial<Record<ManifestRouteKey, RouteFixture>> = {
   },
 
   'POST /api/v1/auth/refresh': {
-    // Публичный маршрут, который сам отвечает 401: пары токенов в запросе нет. Отказ не стража —
-    // тот бы ответил «Требуется авторизация», а вход здесь как раз и не требуется.
-    selfRefusal: 'Отсутствует refresh-токен',
+    // A public route that answers 401 by itself: since stage 1b (ADR 0261, decision 10) it refuses
+    // whatever the request carries. The refusal is the route's, not the guard's — the guard would
+    // say «Требуется авторизация», and a route that needs no login is not asking it.
+    selfRefusal: 'Обновление токена больше не поддерживается',
   },
   // The exchange of a refresh cookie (ADR 0261) is public the same way: with no cookie it answers
   // 401 `no_session` itself, and the guard of a route that needs no login is not the one asking.
@@ -1581,6 +1586,8 @@ interface Subject {
 
 let currentSubject: Subject = { role: 'driver', grants: [] };
 let app: FastifyInstance;
+/** The cookie session of the stubbed row; a request sends it only when it runs under a subject. */
+let session: CookieSession;
 
 /**
  * Роль субъекта перебора: она обязана не давать ни одного права из условия маршрута, иначе
@@ -1648,7 +1655,7 @@ async function inject(request: Request, subject?: Subject) {
     method: request.method as 'GET',
     url: request.url,
     remoteAddress: nextAddress(),
-    ...(subject ? { headers: { authorization: 'Bearer test-token' } } : {}),
+    ...(subject ? session.auth() : {}),
     ...(request.payload === undefined ? {} : { payload: request.payload as object }),
   });
 }
@@ -1865,6 +1872,7 @@ beforeAll(async () => {
   const { buildApp } = await import('../src/app');
   app = await buildApp();
   await app.ready();
+  session = await stubCookieSession();
   // Своя граница времени: на холодном кеше vite трансформация приложения занимает больше десяти
   // секунд, и умолчание vitest роняло бы прогон на сборке, а не на проверке.
 }, 60_000);
@@ -1978,7 +1986,7 @@ describe(`маршруты с условием прав — ${SWEEPS.length} м�
 
 describe('маршруты без права', () => {
   for (const [key] of BY_KIND('public')) {
-    it(`${key} — отвечает без токена`, async () => {
+    it(`${key} — отвечает без сессии`, async () => {
       const res = await inject(requestOf(key));
       // Отказ маршрута по его собственной причине (нет refresh-cookie) — не отказ стража: страж
       // ответил бы «Требуется авторизация», а входа здесь как раз не требуется.
@@ -1988,9 +1996,9 @@ describe('маршруты без права', () => {
   }
 
   for (const [key] of BY_KIND('authenticated')) {
-    it(`${key} — без токена 401, с любой ролью проходит`, async () => {
+    it(`${key} — без сессии 401, с любой ролью проходит`, async () => {
       const anon = await inject(requestOf(key));
-      expect(anon.statusCode, `${key} без токена`).toBe(401);
+      expect(anon.statusCode, `${key} без сессии`).toBe(401);
       for (const role of BASELINE_ROLES) {
         const res = await inject(requestOf(key), { role, grants: [] });
         expect(describeResponse(res), `${key} под ${role}`).not.toMatch(/^(401|403)/);

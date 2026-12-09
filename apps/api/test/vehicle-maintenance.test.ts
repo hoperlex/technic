@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import type * as PortalSessions from '../src/auth/portal-sessions';
+import type { CookieSession } from './cookie-session';
+import { stubCookieSession } from './session-stub';
 import {
   moscowDateKeyOf,
   type Role,
@@ -108,11 +111,12 @@ vi.mock('../src/db/client', () => {
   return { db, pingDb: async () => {}, pool: { end: async () => {} } };
 });
 
-// Вход подменён: проверяется право на маршруте, а не механика токенов.
-vi.mock('../src/auth/tokens', () => ({
-  verifyAccessToken: async () => ({ sub: 'user-1', role: state.role, av: 1 }),
-  signAccessToken: async () => 'test-token',
-}));
+// The session row is stubbed and the guard itself stays real (`session-stub.ts`): what is checked
+// here is the permission on the route, not the mechanics of signing in.
+vi.mock('../src/auth/portal-sessions', async (importOriginal) => {
+  const { stubPortalSessions } = await import('./session-stub');
+  return stubPortalSessions(await importOriginal<typeof PortalSessions>());
+});
 
 vi.mock('../src/auth/principal', () => ({
   loadPrincipal: async () => ({
@@ -224,6 +228,8 @@ vi.mock('../src/services/vehicle-maintenance', async (importOriginal) => {
 });
 
 let app: FastifyInstance;
+/** The cookie session of the stubbed row, sent by every request of the file. */
+let session: CookieSession;
 
 /** Каждый запрос — со своего адреса: защита от подбора считает по IP, а тест проверяет не её. */
 let requestNo = 0;
@@ -243,7 +249,7 @@ async function call(
     url: `/api/v1/vehicle-maintenance${url}`,
     payload: options.payload as never,
     remoteAddress: nextAddress(),
-    headers: { authorization: 'Bearer test-token' },
+    ...session.auth(),
   });
 }
 
@@ -266,6 +272,7 @@ beforeAll(async () => {
   const { buildApp } = await import('../src/app');
   app = await buildApp();
   await app.ready();
+  session = await stubCookieSession();
   /*
    * Свой таймаут хука — по той же причине, что и у теста карточки показаний: поднимается всё
    * приложение, а подмена сервиса тянет через `importOriginal` настоящий модуль со всей роднёй.

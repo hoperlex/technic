@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import type * as PortalSessions from '../src/auth/portal-sessions';
+import type { CookieSession } from './cookie-session';
+import { stubCookieSession } from './session-stub';
 import {
   REPORT_ACCEPT_BATCH_LIMIT,
   REPORT_ACCEPT_BLOCKED_CODE,
@@ -99,11 +102,12 @@ vi.mock('../src/db/client', () => {
   return { db, pingDb: async () => {}, pool: { end: async () => {} } };
 });
 
-// Вход подменён: проверяется право на маршруте, а не механика токенов.
-vi.mock('../src/auth/tokens', () => ({
-  verifyAccessToken: async () => ({ sub: USER_ID, role: state.role, av: 1 }),
-  signAccessToken: async () => 'test-token',
-}));
+// The session row is stubbed and the guard itself stays real (`session-stub.ts`): what is checked
+// here is the permission on the route, not the mechanics of signing in.
+vi.mock('../src/auth/portal-sessions', async (importOriginal) => {
+  const { stubPortalSessions } = await import('./session-stub');
+  return stubPortalSessions(await importOriginal<typeof PortalSessions>(), USER_ID);
+});
 
 vi.mock('../src/auth/principal', () => ({
   loadPrincipal: async () => ({
@@ -167,6 +171,8 @@ vi.mock('../src/services/readings', async (importOriginal) => {
 });
 
 let app: FastifyInstance;
+/** The cookie session of the stubbed row, sent by every request of the file. */
+let session: CookieSession;
 
 /** Каждый запрос — со своего адреса: защита от подбора считает по IP, а тест проверяет не её. */
 let requestNo = 0;
@@ -181,7 +187,7 @@ async function post(reports: { id: string; version: number }[], role: Role | nul
     method: 'POST',
     url: '/api/v1/vehicle-readings/reports/accept-batch',
     remoteAddress: nextAddress(),
-    headers: { authorization: 'Bearer test-token' },
+    ...session.auth(),
     payload: { reports },
   });
 }
@@ -208,6 +214,7 @@ beforeAll(async () => {
   const { buildApp } = await import('../src/app');
   app = await buildApp();
   await app.ready();
+  session = await stubCookieSession();
   /*
    * Свой таймаут хука: приложение поднимается целиком, а подмена сервиса тянет через
    * `importOriginal` настоящий модуль показаний со всей его роднёй. Трансформация этого дерева

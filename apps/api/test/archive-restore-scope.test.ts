@@ -2,6 +2,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 // Только тип: сам модуль импортируется уже после того, как выставлено окружение, — конфиг
 // проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
+import type * as PortalSessions from '../src/auth/portal-sessions';
+import type { CookieSession } from './cookie-session';
+import { stubCookieSession } from './session-stub';
 import {
   ADMIN_GRANTS,
   ROLES,
@@ -149,11 +152,12 @@ vi.mock('../src/db/client', async () => {
   return { db, pingDb: async () => {}, pool: { end: async () => {} } };
 });
 
-// Вход подменён: проверяется область, а не механика токенов.
-vi.mock('../src/auth/tokens', () => ({
-  verifyAccessToken: async () => ({ sub: 'user-1', role: state.subject.role, av: 1 }),
-  signAccessToken: async () => 'test-token',
-}));
+// The session row is stubbed and the guard itself stays real (`session-stub.ts`): what is checked
+// here is the restore scope, not the mechanics of signing in.
+vi.mock('../src/auth/portal-sessions', async (importOriginal) => {
+  const { stubPortalSessions } = await import('./session-stub');
+  return stubPortalSessions(await importOriginal<typeof PortalSessions>());
+});
 
 vi.mock('../src/auth/principal', () => ({
   loadPrincipal: async () => ({
@@ -187,6 +191,8 @@ vi.mock('../src/auth/principal', () => ({
 }));
 
 let app: Awaited<ReturnType<typeof buildApp>>;
+/** The cookie session of the stubbed row, sent by every request of the file. */
+let session: CookieSession;
 
 /** Каждый запрос со своего адреса: защита от подбора считает по IP, а тест проверяет не её. */
 let requestNo = 0;
@@ -226,7 +232,7 @@ async function restore(module: string, subject: Subject) {
     method: 'POST',
     url: `/api/v1/${module}/${RECORD_ID}/restore`,
     remoteAddress: nextAddress(),
-    headers: { authorization: 'Bearer test-token' },
+    ...session.auth(),
     payload: {},
   });
 }
@@ -265,6 +271,7 @@ beforeAll(async () => {
   const { buildApp } = await import('../src/app');
   app = await buildApp();
   await app.ready();
+  session = await stubCookieSession();
   // Своя граница времени: на холодном кеше трансформация приложения занимает больше десяти секунд.
 }, 60_000);
 

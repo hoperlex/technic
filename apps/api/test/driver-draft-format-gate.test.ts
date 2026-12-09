@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import type * as PortalSessions from '../src/auth/portal-sessions';
+import type { CookieSession } from './cookie-session';
+import { stubCookieSession } from './session-stub';
 import {
   DRIVER_CLIENT_OUTDATED_CODE,
   DRIVER_DRAFT_FORMAT,
@@ -73,11 +76,12 @@ vi.mock('../src/db/client', () => {
   return { db, pingDb: async () => {}, pool: { end: async () => {} } };
 });
 
-// Вход подменён: проверяется заголовок формата, а не механика токенов.
-vi.mock('../src/auth/tokens', () => ({
-  verifyAccessToken: async () => ({ sub: USER_ID, role: 'driver', av: 1 }),
-  signAccessToken: async () => 'test-token',
-}));
+// The session row is stubbed and the guard itself stays real (`session-stub.ts`): what is checked
+// here is the draft-format header, not the mechanics of signing in.
+vi.mock('../src/auth/portal-sessions', async (importOriginal) => {
+  const { stubPortalSessions } = await import('./session-stub');
+  return stubPortalSessions(await importOriginal<typeof PortalSessions>(), USER_ID);
+});
 
 /** Принципал водителя: права кабинета у роли есть по матрице, человек — четвёртая ось области. */
 vi.mock('../src/auth/principal', () => ({
@@ -159,6 +163,8 @@ vi.mock('../src/services/driver-assignment', async (importOriginal) => ({
 }));
 
 let app: FastifyInstance;
+/** The cookie session of the stubbed row, sent by every request of the file. */
+let session: CookieSession;
 
 /** Каждый запрос — со своего адреса: защита от подбора считает по IP, а тест проверяет не её. */
 let requestNo = 0;
@@ -167,9 +173,9 @@ function nextAddress(): string {
   return `10.2.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
 }
 
-function headersWith(format?: string, name = DRIVER_DRAFT_FORMAT_HEADER) {
-  const auth = { authorization: 'Bearer test-token' };
-  return format === undefined ? auth : { ...auth, [name]: format };
+/** The cookie session, plus the draft format the cabinet declares in a header when a test gives one. */
+function authWith(format?: string, name = DRIVER_DRAFT_FORMAT_HEADER) {
+  return session.auth(format === undefined ? {} : { headers: { [name]: format } });
 }
 
 async function open(format?: string, name?: string) {
@@ -178,7 +184,7 @@ async function open(format?: string, name?: string) {
     method: 'POST',
     url: `/api/v1/driver/reports/${TODAY}/open`,
     remoteAddress: nextAddress(),
-    headers: headersWith(format, name),
+    ...authWith(format, name),
   });
 }
 
@@ -199,6 +205,7 @@ beforeAll(async () => {
   const { buildApp } = await import('../src/app');
   app = await buildApp();
   await app.ready();
+  session = await stubCookieSession();
   /*
    * Свой таймаут хука: приложение поднимается целиком, а подмены тянут через `importOriginal`
    * настоящие модули показаний и задания со всей их роднёй. Трансформация этого дерева занимает
@@ -286,7 +293,7 @@ describe('остальные ручки кабинета запретом не �
       method: 'GET',
       url: `/api/v1/driver/assignment?date=${TODAY}`,
       remoteAddress: nextAddress(),
-      headers: headersWith(),
+      ...authWith(),
     });
     expect(res.statusCode).toBe(200);
     expect(state.calls).toEqual(['assignment']);
@@ -298,7 +305,7 @@ describe('остальные ручки кабинета запретом не �
       method: 'GET',
       url: `/api/v1/driver/reports/${TODAY}`,
       remoteAddress: nextAddress(),
-      headers: headersWith(),
+      ...authWith(),
     });
     expect(res.statusCode).toBe(200);
     expect(state.calls).toEqual(['load']);
@@ -314,7 +321,7 @@ describe('остальные ручки кабинета запретом не �
       method: 'POST',
       url: `/api/v1/driver/reports/${TODAY}/submit`,
       remoteAddress: nextAddress(),
-      headers: headersWith(),
+      ...authWith(),
       payload: {
         version: 0,
         items: [{ itemId: ITEM_ID, reading: { kind: 'values', odometerKm: 128_400 } }],
@@ -336,7 +343,7 @@ describe('остальные ручки кабинета запретом не �
         method: 'POST',
         url: `/api/v1/driver/reports/${TODAY}/submit`,
         remoteAddress: nextAddress(),
-        headers: headersWith(format),
+        ...authWith(format),
         payload: {
           version: 0,
           items: [{ itemId: ITEM_ID, reading: { kind: 'values', odometerKm: 128_400 } }],

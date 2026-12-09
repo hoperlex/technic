@@ -74,15 +74,15 @@ vi.mock('../src/db/client', async () => {
 });
 
 /**
- * Конфиг проверяет окружение при импорте, поэтому оно выставляется до первого `await import`.
- * Ключи подписи настоящие (пара генерируется на прогон), хотя токенов файл не выдаёт вовсе: их
- * читает `auth/tokens` в момент импорта, и без них до маршрута дело просто не дойдёт. Адрес базы —
- * заведомо нерабочий: если подмена драйвера когда-нибудь перестанет действовать, файл упадёт
- * отказом соединения, а не молча уедет в чью-то настоящую базу.
+ * The config validates the environment on import, so it is set before the first `await import`.
+ * The public key is a real one (a pair generated per run) only because the config still demands a
+ * verification key (until stage 1c of ADR 0261 removes the access token); nothing signs or verifies
+ * a token here, and since stage 1b nothing in `src` imports `auth/tokens` at all. The database
+ * address is deliberately unusable: if the driver substitution ever stops working, the file fails
+ * with a refused connection and does not quietly go to somebody's real database.
  */
 function подготовитьОкружение(): void {
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  process.env.JWT_PRIVATE_KEY_PEM ??= String(privateKey.export({ type: 'pkcs8', format: 'pem' }));
+  const { publicKey } = generateKeyPairSync('ed25519');
   process.env.JWT_PUBLIC_KEY_PEM ??= String(publicKey.export({ type: 'spki', format: 'pem' }));
   process.env.DATABASE_URL ??= 'postgres://sql-shape:sql-shape@127.0.0.1:1/none';
   process.env.PUBLIC_ORIGIN ??= 'http://localhost:5173';

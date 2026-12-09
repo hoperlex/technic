@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { ACCESS_PROFILES, ROLE_ADDON_PERMISSIONS, type AccessSubject } from '@technic/contracts';
+import type * as PortalSessions from '../src/auth/portal-sessions';
+import type { CookieSession } from './cookie-session';
+import { stubCookieSession } from './session-stub';
 
 /**
  * Сквозная проверка прав: настоящие запросы к собранному приложению под каждым субъектом
@@ -52,11 +55,12 @@ vi.mock('../src/db/client', () => {
   return { db, pingDb: fail, pool: { end: async () => {} } };
 });
 
-// Токен и загрузка пользователя подменяются: проверяем права, а не механику входа.
-vi.mock('../src/auth/tokens', () => ({
-  verifyAccessToken: async () => ({ sub: 'user-1', role: currentSubject.role, av: 1 }),
-  signAccessToken: async () => 'test-token',
-}));
+// The session row and the user load are stubbed: the sweep checks rights, not the mechanics of
+// signing in. The guard itself (CSRF, Sec-Fetch-Site, session expiry) stays real; see `session-stub.ts`.
+vi.mock('../src/auth/portal-sessions', async (importOriginal) => {
+  const { stubPortalSessions } = await import('./session-stub');
+  return stubPortalSessions(await importOriginal<typeof PortalSessions>());
+});
 
 vi.mock('../src/auth/principal', () => ({
   loadPrincipal: async () => {
@@ -123,6 +127,8 @@ const FUTURE_ROUTE_DATE = FUTURE_DELIVERY_AT.slice(0, 10);
 /** Субъект текущего запроса: подменённый `loadPrincipal` возвращает его принципалу. */
 let currentSubject: AccessSubject = { role: null };
 let app: FastifyInstance;
+/** The cookie session of the stubbed row: every request of the matrix sends it. */
+let session: CookieSession;
 
 /**
  * Ключ субъекта в перечнях кейсов: у исполнителя — «роль/тип контрагента», у учётки с надстройкой
@@ -1888,7 +1894,7 @@ async function request(subject: AccessSubject, c: Case) {
     method: c.method,
     url: c.url,
     remoteAddress: nextAddress(),
-    headers: { authorization: 'Bearer test-token' },
+    ...session.auth(),
     ...(c.payload === undefined ? {} : { payload: c.payload as object }),
   });
 }
@@ -1910,6 +1916,7 @@ beforeAll(async () => {
   const { buildApp } = await import('../src/app');
   app = await buildApp();
   await app.ready();
+  session = await stubCookieSession();
   /*
    * Тридцать секунд вместо умолчания в десять — мерка выросшего приложения: сборка со всеми
    * маршрутами занимает около восьми секунд транспиляции, и умолчание пробивается стабильно, а под

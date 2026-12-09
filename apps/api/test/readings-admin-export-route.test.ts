@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import type * as PortalSessions from '../src/auth/portal-sessions';
+import type { CookieSession } from './cookie-session';
+import { stubCookieSession } from './session-stub';
 import type { Permission, Role } from '@technic/contracts';
 
 /**
@@ -36,10 +39,12 @@ vi.mock('../src/db/client', () => {
   return { db, pingDb: fail, pool: { end: async () => {} } };
 });
 
-vi.mock('../src/auth/tokens', () => ({
-  verifyAccessToken: async () => ({ sub: 'user-1', role: state.role, av: 1 }),
-  signAccessToken: async () => 'test-token',
-}));
+// The session row is stubbed and the guard itself stays real (`session-stub.ts`): what is checked
+// here is the permission on the route, not the mechanics of signing in.
+vi.mock('../src/auth/portal-sessions', async (importOriginal) => {
+  const { stubPortalSessions } = await import('./session-stub');
+  return stubPortalSessions(await importOriginal<typeof PortalSessions>());
+});
 
 vi.mock('../src/auth/principal', () => ({
   loadPrincipal: async () => ({
@@ -81,6 +86,8 @@ const FULL: Permission[] = [
 const URL = '/api/v1/vehicle-readings/admin-export?from=2026-10-01&to=2026-10-01';
 
 let app: FastifyInstance;
+/** The cookie session of the stubbed row, sent by every request of the file. */
+let session: CookieSession;
 let requestNo = 0;
 
 async function download(role: Role, grants: Permission[]) {
@@ -91,7 +98,7 @@ async function download(role: Role, grants: Permission[]) {
     method: 'GET',
     url: URL,
     remoteAddress: `10.2.0.${requestNo}`,
-    headers: { authorization: 'Bearer test-token' },
+    ...session.auth(),
   });
 }
 
@@ -112,6 +119,7 @@ beforeAll(async () => {
   const { buildApp } = await import('../src/app');
   app = await buildApp();
   await app.ready();
+  session = await stubCookieSession();
 }, 60_000);
 
 afterAll(async () => {

@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import type * as PortalSessions from '../src/auth/portal-sessions';
+import type { CookieSession } from './cookie-session';
+import { stubCookieSession } from './session-stub';
 import type { ReadingMonthRow, Role, VehicleReadingStatsRow } from '@technic/contracts';
 import { readWorkbook } from '../src/lib/xlsx';
 // Только типы модулей: сами они подменяются ниже, а `import()` в аннотации проект запрещает.
@@ -95,11 +98,12 @@ vi.mock('../src/db/client', () => {
   return { db, pingDb: async () => {}, pool: { end: async () => {} } };
 });
 
-// Вход подменён: проверяется право на маршруте, а не механика токенов.
-vi.mock('../src/auth/tokens', () => ({
-  verifyAccessToken: async () => ({ sub: 'user-1', role: state.role, av: 1 }),
-  signAccessToken: async () => 'test-token',
-}));
+// The session row is stubbed and the guard itself stays real (`session-stub.ts`): what is checked
+// here is the permission on the route, not the mechanics of signing in.
+vi.mock('../src/auth/portal-sessions', async (importOriginal) => {
+  const { stubPortalSessions } = await import('./session-stub');
+  return stubPortalSessions(await importOriginal<typeof PortalSessions>());
+});
 
 vi.mock('../src/auth/principal', () => ({
   loadPrincipal: async () => ({
@@ -163,6 +167,8 @@ vi.mock('../src/services/vehicle-maintenance', async (importOriginal) => ({
 }));
 
 let app: FastifyInstance;
+/** The cookie session of the stubbed row, sent by every request of the file. */
+let session: CookieSession;
 let buildReadingsExport: typeof ExportNs.buildReadingsExport;
 let rowLimit: number;
 
@@ -179,7 +185,7 @@ async function get(url: string, role: Role | null = 'admin') {
     method: 'GET',
     url,
     remoteAddress: nextAddress(),
-    headers: { authorization: 'Bearer test-token' },
+    ...session.auth(),
   });
 }
 
@@ -311,6 +317,7 @@ beforeAll(async () => {
   const { buildApp } = await import('../src/app');
   app = await buildApp();
   await app.ready();
+  session = await stubCookieSession();
 
   const exports = await import('../src/services/readings-export');
   buildReadingsExport = exports.buildReadingsExport;
