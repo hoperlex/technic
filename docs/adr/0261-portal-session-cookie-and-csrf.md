@@ -280,7 +280,9 @@ first.
       revokes the refresh family, every portal session of that family and the session of the
       cookie it carries, and clears all three cookies: the session, the CSRF and the refresh one.
 
-   **The 30 s rule, in one place.** It lives in `rotateInTx` in
+   **The 30 s rule, in one place.** (Stage 1a text; from 1b the rule lives in
+   `exchangeRefreshForPortalSession` alone and measures from the consumed token's `revoked_at`,
+   decision 10.) It lived in `rotateInTx` in
    [sessions.ts](../../apps/api/src/auth/sessions.ts), the rotation inside a transaction, which both
    `rotateRefreshSession` (for `/auth/refresh`) and `exchangeRefreshForPortalSession` (the exchange)
    run, and not in the two routes, so that they cannot disagree. A revoked token is reuse: the
