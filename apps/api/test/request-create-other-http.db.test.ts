@@ -5,6 +5,7 @@ import { moscowDateKeyOf, shiftDateKey } from '@technic/contracts';
 import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { closeDb as CloseDb } from '../src/db/client';
+import { loginWithCookies, type CookieSession, type RequestAuth } from './cookie-session';
 
 const SERVER_URL = process.env.TEST_DATABASE_URL;
 const DB_NAME = 'technic_other_receipt_' + randomUUID().replaceAll('-', '').slice(0, 12);
@@ -25,7 +26,7 @@ const PASSWORD = 'db-test-password-123';
 
 let app: Awaited<ReturnType<typeof buildApp>> | null = null;
 let closeDb: typeof CloseDb | null = null;
-let authorization = '';
+let session: CookieSession | null = null;
 let objectId = '';
 let mechModelId = '';
 
@@ -63,8 +64,9 @@ function body(kind: Kind, label: string): Record<string, unknown> {
   };
 }
 
-function headers(key?: string): Record<string, string> {
-  return { authorization, ...(key ? { 'idempotency-key': key } : {}) };
+/** The cookie session's cookies and headers, plus the idempotency key when a call replays one. */
+function requestAuth(key?: string): RequestAuth {
+  return session!.auth({ headers: key ? { 'idempotency-key': key } : {} });
 }
 
 async function countRows(sql: string, params: unknown[]): Promise<number> {
@@ -129,7 +131,7 @@ const reconcileKey = (
   app!.inject({
     method: 'POST',
     url: `${ROOT[kind]}/_create-attempts/reconcile`,
-    headers: headers(key),
+    ...requestAuth(key),
     payload: { originalBody, ...extra },
   });
 
@@ -207,13 +209,7 @@ beforeAll(async () => {
   });
   const { buildApp } = await import('../src/app');
   app = await buildApp();
-  const login = await app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email: EMAIL, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  authorization = `Bearer ${login.json().accessToken}`;
+  session = await loginWithCookies(app, { email: EMAIL, password: PASSWORD });
 }, 120_000);
 
 afterAll(async () => {
@@ -239,14 +235,14 @@ describe.skipIf(!SERVER_URL)('ordinary request receipt HTTP protocol outside Veh
       const first = await app!.inject({
         method: 'POST',
         url,
-        headers: headers(key),
+        ...requestAuth(key),
         payload: submitted,
       });
       expect(first.statusCode, first.body).toBe(201);
       const repeated = await app!.inject({
         method: 'POST',
         url,
-        headers: headers(key),
+        ...requestAuth(key),
         payload: submitted,
       });
       expect(repeated.statusCode, repeated.body).toBe(200);
@@ -254,7 +250,7 @@ describe.skipIf(!SERVER_URL)('ordinary request receipt HTTP protocol outside Veh
       const check = await app!.inject({
         method: 'POST',
         url: `${ROOT[kind]}/_create-attempts/reconcile`,
-        headers: headers(key),
+        ...requestAuth(key),
         payload: { originalBody: submitted },
       });
       expect(check.statusCode, check.body).toBe(200);
@@ -269,14 +265,14 @@ describe.skipIf(!SERVER_URL)('ordinary request receipt HTTP protocol outside Veh
       const missing = await app!.inject({
         method: 'POST',
         url: `${ROOT[kind]}/_create-with-receipt`,
-        headers: headers(),
+        ...requestAuth(),
         payload: submitted,
       });
       expect(missing.statusCode, missing.body).toBe(422);
       const old = await app!.inject({
         method: 'POST',
         url: ROOT[kind],
-        headers: headers(),
+        ...requestAuth(),
         payload: submitted,
       });
       expect(old.statusCode, old.body).toBe(201);
@@ -289,7 +285,7 @@ describe.skipIf(!SERVER_URL)('ordinary request receipt HTTP protocol outside Veh
     const check = await app!.inject({
       method: 'POST',
       url: `${ROOT[kind]}/_create-attempts/reconcile`,
-      headers: headers(key),
+      ...requestAuth(key),
       payload: { originalBody: submitted },
     });
     expect(check.statusCode, check.body).toBe(200);
@@ -298,14 +294,14 @@ describe.skipIf(!SERVER_URL)('ordinary request receipt HTTP protocol outside Veh
     const blocked = await app!.inject({
       method: 'POST',
       url: `${ROOT[kind]}/_create-with-receipt`,
-      headers: headers(key),
+      ...requestAuth(key),
       payload: submitted,
     });
     expect(blocked.statusCode, blocked.body).toBe(409);
     const created = await app!.inject({
       method: 'POST',
       url: `${ROOT[kind]}/_create-with-receipt`,
-      headers: headers(replacement),
+      ...requestAuth(replacement),
       payload: body(kind, `corrected-${key}`),
     });
     expect(created.statusCode, created.body).toBe(201);
@@ -328,7 +324,7 @@ describe.skipIf(!SERVER_URL)('ordinary request receipt HTTP protocol outside Veh
     const keyed = await app!.inject({
       method: 'POST',
       url: `${ROOT.service}/_create-with-receipt`,
-      headers: headers(key),
+      ...requestAuth(key),
       payload: candidate,
     });
     expect(keyed.statusCode, keyed.body).toBe(422);
@@ -336,7 +332,7 @@ describe.skipIf(!SERVER_URL)('ordinary request receipt HTTP protocol outside Veh
     const check = await app!.inject({
       method: 'POST',
       url: `${ROOT.service}/_create-attempts/reconcile`,
-      headers: headers(key),
+      ...requestAuth(key),
       payload: { originalBody: candidate },
     });
     expect(check.statusCode, check.body).toBe(422);
@@ -355,7 +351,7 @@ describe.skipIf(!SERVER_URL)('ordinary request reconciliation by key outside Veh
       const refused = await app!.inject({
         method: 'POST',
         url,
-        headers: headers(key),
+        ...requestAuth(key),
         payload: frozen,
       });
       expect(refused.statusCode, refused.body).toBe(400);
@@ -373,7 +369,7 @@ describe.skipIf(!SERVER_URL)('ordinary request reconciliation by key outside Veh
       const lateOld = await app!.inject({
         method: 'POST',
         url,
-        headers: headers(key),
+        ...requestAuth(key),
         payload: body(kind, label),
       });
       expect(lateOld.statusCode, lateOld.body).toBe(409);
@@ -382,7 +378,7 @@ describe.skipIf(!SERVER_URL)('ordinary request reconciliation by key outside Veh
       const corrected = await app!.inject({
         method: 'POST',
         url,
-        headers: headers(nextKey),
+        ...requestAuth(nextKey),
         payload: body(kind, label),
       });
       expect(corrected.statusCode, corrected.body).toBe(201);
@@ -414,7 +410,7 @@ describe.skipIf(!SERVER_URL)('ordinary request reconciliation by key outside Veh
       const created = await app!.inject({
         method: 'POST',
         url: `${ROOT[kind]}/_create-with-receipt`,
-        headers: headers(key),
+        ...requestAuth(key),
         payload: sent,
       });
       expect(created.statusCode, created.body).toBe(201);
@@ -504,7 +500,7 @@ describe.skipIf(!SERVER_URL)('Mechanization duplicate receipt HTTP protocol', ()
     const response = await app!.inject({
       method: 'POST',
       url: ROOT.mech,
-      headers: headers(),
+      ...requestAuth(),
       payload: body('mech', label),
     });
     expect(response.statusCode, response.body).toBe(201);
@@ -514,14 +510,14 @@ describe.skipIf(!SERVER_URL)('Mechanization duplicate receipt HTTP protocol', ()
     app!.inject({
       method: 'POST',
       url: `${ROOT.mech}/${sourceId}/_duplicate-with-receipt`,
-      headers: headers(key),
+      ...requestAuth(key),
       payload: {},
     });
   const reconcile = (sourceId: string, key: string) =>
     app!.inject({
       method: 'POST',
       url: `${ROOT.mech}/${sourceId}/_duplicate-attempts/reconcile`,
-      headers: headers(key),
+      ...requestAuth(key),
       payload: { originalBody: {} },
     });
 
@@ -532,7 +528,7 @@ describe.skipIf(!SERVER_URL)('Mechanization duplicate receipt HTTP protocol', ()
     const old = await app!.inject({
       method: 'POST',
       url: `${ROOT.mech}/${source.id}/duplicate`,
-      headers: headers(),
+      ...requestAuth(),
       payload: {},
     });
     expect(old.statusCode, old.body).toBe(201);
@@ -554,14 +550,14 @@ describe.skipIf(!SERVER_URL)('Mechanization duplicate receipt HTTP protocol', ()
     const edit = await app!.inject({
       method: 'PATCH',
       url: `${ROOT.mech}/${source.id}`,
-      headers: headers(),
+      ...requestAuth(),
       payload: { version: source.version, comment: `source changed ${randomUUID()}` },
     });
     expect(edit.statusCode, edit.body).toBe(200);
     const removed = await app!.inject({
       method: 'DELETE',
       url: `${ROOT.mech}/${source.id}?version=${edit.json().version}`,
-      headers: headers(),
+      ...requestAuth(),
     });
     expect(removed.statusCode, removed.body).toBe(200);
     const replay = await duplicate(source.id, key);

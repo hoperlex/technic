@@ -7,6 +7,7 @@ import { issueRequestEsm2 } from './waybill-issue-helper';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Три двери к прошлому со стороны заявки (ADR 0101 п. 4, §1 плана — дыры 1 и 3).
@@ -66,9 +67,9 @@ interface Ctx {
   db: typeof AppDb;
   closeDb: () => Promise<void>;
   /** Три субъекта: администратор готовит, диспетчер правит прошлое, менеджеру оно закрыто. */
-  admin: { authorization: string };
-  dispatcher: { authorization: string };
-  manager: { authorization: string };
+  admin: RequestAuth;
+  dispatcher: RequestAuth;
+  manager: RequestAuth;
   dispatcherId: string;
   objectId: string;
   vehicleId: string;
@@ -164,7 +165,7 @@ async function createType(kindId: string, isLinear: boolean): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       kindId,
       code: `${TYPE_PREFIX}_${isLinear ? 'lin' : 'plain'}`,
@@ -235,7 +236,7 @@ async function requestInProgress(
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -256,7 +257,7 @@ async function requestInProgress(
   const approved = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: { approved: true, version: request.version },
   });
   expect(approved.statusCode, approved.body).toBe(200);
@@ -264,7 +265,7 @@ async function requestInProgress(
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -301,13 +302,14 @@ interface Esm2Body {
  * (право, глубина, ключ операции), и помощник нужен ей лишь затем, чтобы снять рукопожатие.
  */
 async function issueEsm2(
-  auth: { authorization: string },
+  auth: RequestAuth,
   requestId: string,
   body: Esm2Body,
 ): Promise<Awaited<ReturnType<typeof ctx.app.inject>>> {
   const { res } = await issueRequestEsm2({
     app: ctx.app,
-    headers: auth,
+    headers: auth.headers,
+    cookies: auth.cookies,
     requestId,
     expectIssued: false,
     payload: {
@@ -364,14 +366,14 @@ async function correctionsOfRequest(requestId: string) {
 }
 
 function relocation(
-  auth: { authorization: string },
+  auth: RequestAuth,
   requestId: string,
   body: { routeDate: string; reason?: string },
 ): ReturnType<typeof ctx.app.inject> {
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/relocations`,
-    headers: auth,
+    ...auth,
     payload: {
       purpose: 'pickup',
       routeDate: body.routeDate,
@@ -383,7 +385,7 @@ function relocation(
 }
 
 function planDay(
-  auth: { authorization: string },
+  auth: RequestAuth,
   requestId: string,
   date: string,
   body: { reason?: string } = {},
@@ -391,7 +393,7 @@ function planDay(
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/days/${date}/route`,
-    headers: auth,
+    ...auth,
     payload: {
       newRoute: { vehicleId: ctx.vehicleId, driverPersonId: ctx.driverId },
       ...(body.reason ? { reason: body.reason } : {}),
@@ -423,13 +425,7 @@ describe.skipIf(!DB_URL)('двери заднего числа со сторон
     const app = await buildApp();
 
     const login = async (email: string) => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     };
 
     // Своя машина из справочника: её наполняют миграции, и зафиксированный здесь идентификатор
@@ -621,7 +617,7 @@ describe.skipIf(!DB_URL)('двери заднего числа со сторон
           const list = await ctx.app.inject({
             method: 'GET',
             url: `/api/v1/waybills?correction=${correction}&vehicleId=${ctx.vehicleId}&dateFrom=${ctx.pastFrom}&dateTo=${ctx.pastFrom}&pageSize=100`,
-            headers: ctx.admin,
+            ...ctx.admin,
           });
           expect(list.statusCode, list.body).toBe(200);
           return (list.json().items as { id: string; isCorrection: boolean }[]).map((w) => w.id);
@@ -643,7 +639,8 @@ describe.skipIf(!DB_URL)('двери заднего числа со сторон
         // повторять надо ровно то тело, которое сервер принял, — помощник его для этого и отдаёт.
         const { res: first, payload: accepted } = await issueRequestEsm2({
           app: ctx.app,
-          headers: ctx.dispatcher,
+          headers: ctx.dispatcher.headers,
+          cookies: ctx.dispatcher.cookies,
           requestId: request.id,
           expectIssued: false,
           payload: {
@@ -665,7 +662,7 @@ describe.skipIf(!DB_URL)('двери заднего числа со сторон
         const repeat = await ctx.app.inject({
           method: 'POST',
           url: `/api/v1/vehicle-requests/${request.id}/esm2`,
-          headers: ctx.dispatcher,
+          ...ctx.dispatcher,
           payload: accepted,
         });
         expect(repeat.statusCode, repeat.body).toBe(200);
@@ -831,7 +828,7 @@ describe.skipIf(!DB_URL)('двери заднего числа со сторон
         const created = await ctx.app.inject({
           method: 'POST',
           url: '/api/v1/vehicle-requests',
-          headers: ctx.admin,
+          ...ctx.admin,
           payload: {
             requestType: 'special_equipment',
             objectId: ctx.objectId,
@@ -848,7 +845,7 @@ describe.skipIf(!DB_URL)('двери заднего числа со сторон
         const approved = await ctx.app.inject({
           method: 'PATCH',
           url: `/api/v1/vehicle-requests/${request.id}/approval`,
-          headers: ctx.admin,
+          ...ctx.admin,
           payload: { approved: true, version: request.version },
         });
         expect(approved.statusCode, approved.body).toBe(200);
@@ -856,14 +853,14 @@ describe.skipIf(!DB_URL)('двери заднего числа со сторон
       }
 
       function confirmWithDelivery(
-        auth: { authorization: string },
+        auth: RequestAuth,
         request: { id: string; version: number },
         delivery: { routeDate: string; reason?: string },
       ): ReturnType<typeof ctx.app.inject> {
         return ctx.app.inject({
           method: 'PATCH',
           url: `/api/v1/vehicle-requests/${request.id}/status`,
-          headers: auth,
+          ...auth,
           payload: {
             status: 'confirmed',
             comment: '',

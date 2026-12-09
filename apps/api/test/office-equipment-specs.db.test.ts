@@ -12,6 +12,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Характеристики моделей оргтехники: цветность печати второй строкой в колонке «Тип»
@@ -56,9 +57,7 @@ const MFP_MODEL = `Ricoh IM 350 SPEC ${RUN}`;
 const MFP_MODEL_2 = `Kyocera M2040 SPEC ${RUN}`;
 const MONITOR_MODEL = `Dell P2422H SPEC ${RUN}`;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -118,7 +117,7 @@ function inject(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payloa
   return ctx.app.inject({
     method,
     url,
-    headers: ctx.admin.auth,
+    ...ctx.admin.auth,
     remoteAddress: nextAddress(),
     ...(payload ? { payload } : {}),
   });
@@ -214,13 +213,7 @@ describeDb('характеристики моделей оргтехники (db
       RETURNING id`);
 
     const app = await buildApp();
-    const loginRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email, password: PASSWORD },
-      remoteAddress: nextAddress(),
-    });
-    expect(loginRes.statusCode, loginRes.body).toBe(200);
+    const session = await loginWithCookies(app, { email, password: PASSWORD });
 
     const types = await db.execute<{ id: string; code: string }>(
       sql`SELECT id, code FROM office_equipment_types WHERE code IN ('mfp', 'monitor')`,
@@ -252,7 +245,7 @@ describeDb('характеристики моделей оргтехники (db
       admin: {
         id: userRes.rows[0]!.id,
         email,
-        auth: { authorization: `Bearer ${loginRes.json().accessToken}` },
+        auth: session.auth(),
       },
       objectId: objectRes.rows[0]!.id,
       mfpTypeId,

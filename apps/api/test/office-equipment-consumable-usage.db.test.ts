@@ -18,6 +18,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Отчёт по расходу расходников за период и след списания в истории заявки (наброски
@@ -63,9 +64,7 @@ const PASSWORD = 'db-test-password-123';
 /** День закрытия работ — сегодня по Москве: сервер не принимает дату из будущего. */
 const TODAY = moscowDateKeyOf(new Date());
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -135,7 +134,7 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: auth,
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload ? { payload } : {}),
   });
@@ -364,14 +363,7 @@ describe.skipIf(!DB_URL)('расход расходников: отчёт и с�
 
     const app = await buildApp();
     async function login(mail: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email: mail, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email: mail, password: PASSWORD })).auth();
     }
 
     ctx = {

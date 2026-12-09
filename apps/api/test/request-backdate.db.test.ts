@@ -11,6 +11,7 @@ import {
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Даты заявок задним числом (ADR 0101, Р6 и Р15, этап 3 плана).
@@ -59,16 +60,16 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   /** Три субъекта: у администратора глубина без предела, у диспетчера 30 дней, у менеджера прав нет. */
-  admin: { authorization: string };
-  dispatcher: { authorization: string };
-  manager: { authorization: string };
+  admin: RequestAuth;
+  dispatcher: RequestAuth;
+  manager: RequestAuth;
   dispatcherId: string;
   /**
    * Четвёртый субъект — диспетчер, у которого право отбирают прямо посреди случая (Р31, ADR 0101
    * п. 9). Своя учётка, а не общий `dispatcher`: роль меняется в базе, и соседние случаи файла не
    * должны зависеть от того, успел ли этот вернуть её обратно.
    */
-  revoked: { authorization: string };
+  revoked: RequestAuth;
   revokedId: string;
   vehicle: { id: string; typeId: string; categoryId: string | null };
   objectId: string;
@@ -179,24 +180,20 @@ function specialBody(extra: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-async function create(auth: { authorization: string }, payload: Record<string, unknown>) {
+async function create(auth: RequestAuth, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: auth,
+    ...auth,
     payload,
   });
 }
 
-async function patch(
-  auth: { authorization: string },
-  id: string,
-  payload: Record<string, unknown>,
-) {
+async function patch(auth: RequestAuth, id: string, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${id}`,
-    headers: auth,
+    ...auth,
     payload,
   });
 }
@@ -206,7 +203,7 @@ async function read(id: string) {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/${id}`,
-    headers: ctx.admin,
+    ...ctx.admin,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as { id: string; version: number; dateFrom: string; comment: string };
@@ -260,13 +257,7 @@ describe.skipIf(!DB_URL)('даты заявок задним числом (жи�
     await db.execute(sql`UPDATE users SET role = 'dispatcher' WHERE id = ${revokedId}`);
 
     const login = async (email: string) => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     };
 
     // Порядок по `id` — чтобы соседний db-тест, берущий «первую попавшуюся» машину, не боролся с
@@ -643,7 +634,7 @@ describe.skipIf(!DB_URL)('даты заявок задним числом (жи�
       const approved = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-requests/${request.id}/approval`,
-        headers: ctx.admin,
+        ...ctx.admin,
         payload: { approved: true, version: request.version },
       });
       expect(approved.statusCode, approved.body).toBe(200);
@@ -652,7 +643,7 @@ describe.skipIf(!DB_URL)('даты заявок задним числом (жи�
       const confirmed = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-requests/${request.id}/status`,
-        headers: ctx.admin,
+        ...ctx.admin,
         payload: {
           status: 'confirmed',
           comment: '',

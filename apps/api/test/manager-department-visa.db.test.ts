@@ -80,8 +80,8 @@ function prepareEnv(databaseUrl: string): void {
 
 async function login(email: string) {
   const session = await loginWithCookies(ctx.app, { email, password: PASSWORD });
-  // The login body no longer carries the user for a cookie client to read, so the account the
-  // assertions look at is what `/auth/me` answers under the same session.
+  // `loginWithCookies` hands back the session, not the account, so the account the assertions
+  // look at is what `/auth/me` answers under that same session (the call a cookie client makes).
   const me = await ctx.app.inject({ method: 'GET', url: '/api/v1/auth/me', ...session.auth() });
   expect(me.statusCode, me.body).toBe(200);
   return { auth: session.auth(), user: me.json() };

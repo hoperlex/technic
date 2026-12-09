@@ -15,6 +15,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Цикл аренды малой механизации: договорённость, выдача и её снятие, откаты, завершение и гонки
@@ -71,7 +72,7 @@ interface Ctx {
   db: typeof AppDb;
   schema: typeof SchemaNs;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   objectId: string;
   /** Арендодатель механизации, активен: с ним проходит всё. */
@@ -137,7 +138,7 @@ function call(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?
   return ctx.app.inject({
     method,
     url: `/api/v1/mech-requests${url}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     ...(payload === undefined ? {} : { payload }),
   });
 }
@@ -409,19 +410,14 @@ describe.skipIf(!DB_URL)('механизация: цикл, барьеры и г
     };
 
     const app = await buildApp();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     ctx = {
       app,
       db,
       schema,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       adminId: admin!.id,
       objectId: object!.id,
       mechLessorId: await counterparty('mech_lessor', 'Арендодатель механизации'),
@@ -692,7 +688,7 @@ describe.skipIf(!DB_URL)('механизация: цикл, барьеры и г
     const deleted = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/mech-requests/${running.id}?version=${await version(running.id)}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(deleted.statusCode, deleted.body).toBe(422);
 
@@ -831,17 +827,12 @@ describe.skipIf(!DB_URL)('механизация: цикл, барьеры и г
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(moment);
     try {
-      const login = await ctx.app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email: ADMIN_EMAIL, password: PASSWORD },
-      });
-      expect(login.statusCode, login.body).toBe(200);
-      const auth = { authorization: `Bearer ${login.json().accessToken}` };
+      const session = await loginWithCookies(ctx.app, { email: ADMIN_EMAIL, password: PASSWORD });
+      const auth = session.auth();
       const res = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/mech-requests/${request.id}/issue`,
-        headers: auth,
+        ...auth,
         payload: { actualFrom: moscowDay, version: atIssue },
       });
       expect(res.statusCode, res.body).toBe(200);
@@ -850,7 +841,7 @@ describe.skipIf(!DB_URL)('механизация: цикл, барьеры и г
       const beyond = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/mech-requests/${request.id}/issue`,
-        headers: auth,
+        ...auth,
         payload: { actualFrom: shiftDateKey(moscowDay, 1), version: atIssue + 1 },
       });
       expect(beyond.statusCode, beyond.body).toBe(400);
@@ -921,7 +912,7 @@ describe.skipIf(!DB_URL)('механизация: цикл, барьеры и г
       const archived = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/mech-requests/${request.id}?version=${await version(request.id)}`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(archived.statusCode, `${kind}: ${archived.body}`).toBe(422);
 
@@ -932,7 +923,7 @@ describe.skipIf(!DB_URL)('механизация: цикл, барьеры и г
       const purged = await ctx.app.inject({
         method: 'DELETE',
         url: `/api/v1/mech-requests/${request.id}/purge?version=${await version(request.id)}`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(purged.statusCode, `${kind}: ${purged.body}`).toBe(422);
       const [row] = (
@@ -960,13 +951,13 @@ describe.skipIf(!DB_URL)('механизация: цикл, барьеры и г
         ctx.app.inject({
           method: 'DELETE',
           url: `/api/v1/mech-requests/${request.id}?version=${at}`,
-          headers: ctx.auth,
+          ...ctx.auth,
         }),
       () =>
         ctx.app.inject({
           method: 'POST',
           url: `/api/v1/mech-requests/${request.id}/issue`,
-          headers: ctx.auth,
+          ...ctx.auth,
           payload: { actualFrom: today, version: at },
         }),
     );
@@ -995,7 +986,7 @@ describe.skipIf(!DB_URL)('механизация: цикл, барьеры и г
       ctx.app.inject({
         method: 'POST',
         url: `/api/v1/mech-requests/${request.id}/issue-revoke`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: { reason, version: at },
       });
     const [first, second] = await race(request.id, revoke('Первый'), revoke('Второй'));
@@ -1030,7 +1021,7 @@ describe.skipIf(!DB_URL)('механизация: цикл, барьеры и г
         ctx.app.inject({
           method: 'PATCH',
           url: `/api/v1/mech-requests/${request.id}/status`,
-          headers: ctx.auth,
+          ...ctx.auth,
           payload: {
             status: 'confirmed',
             deal: { lessorId: ctx.mechLessorId, rate: 1200, rateUnit: 'hour' },
@@ -1041,7 +1032,7 @@ describe.skipIf(!DB_URL)('механизация: цикл, барьеры и г
         ctx.app.inject({
           method: 'PATCH',
           url: `/api/v1/mech-requests/${request.id}`,
-          headers: ctx.auth,
+          ...ctx.auth,
           payload: { plannedTo: shiftDateKey(today, 20), version: at },
         }),
     );
@@ -1058,7 +1049,7 @@ describe.skipIf(!DB_URL)('механизация: цикл, барьеры и г
     const removed = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/mech-requests/${request.id}?version=${await version(request.id)}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(removed.statusCode, removed.body).toBe(200);
     const at = await version(request.id);
@@ -1069,14 +1060,14 @@ describe.skipIf(!DB_URL)('механизация: цикл, барьеры и г
         ctx.app.inject({
           method: 'POST',
           url: `/api/v1/mech-requests/${request.id}/restore`,
-          headers: ctx.auth,
+          ...ctx.auth,
           payload: { version: at },
         }),
       () =>
         ctx.app.inject({
           method: 'DELETE',
           url: `/api/v1/mech-requests/${request.id}/purge?version=${at}`,
-          headers: ctx.auth,
+          ...ctx.auth,
         }),
     );
     expect(restored.statusCode, restored.body).toBe(200);

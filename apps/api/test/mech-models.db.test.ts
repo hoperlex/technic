@@ -12,6 +12,7 @@ import type { AnyDirectory } from '../src/services/directory-transfer/types';
 import type * as TransferEngine from '../src/services/directory-transfer/engine';
 import type * as Xlsx from '../src/lib/xlsx';
 import { pgErrorOf } from '../src/lib/pg-error';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Справочник моделей малой механизации на живой схеме (план
@@ -56,9 +57,7 @@ const PASSWORD = 'db-test-password-123';
 /** Префикс кодов этого прогона: по нему `afterAll` находит своё в общем справочнике. */
 const CODE = `mech-test-${RUN}`;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -122,7 +121,7 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: auth,
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload ? { payload } : {}),
   });
@@ -188,14 +187,7 @@ describe.skipIf(!DB_URL)('справочник моделей механизац
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
 
     const directory = directoryFor('mech-models');
