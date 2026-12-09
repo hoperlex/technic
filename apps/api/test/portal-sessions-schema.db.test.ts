@@ -22,7 +22,10 @@ import { portalSessions } from '../src/db/schema';
  *     default: no gate compares the two, and a column that differs there would fail only at the
  *     first query of stage 1a;
  *   · the refresh family a session is born with, which carries no foreign key (`family_id` is not a
- *     key of `refresh_sessions`, and that table is dropped on its own later).
+ *     key of `refresh_sessions`, and that table is dropped on its own later);
+ *   · `refresh_sessions.replaced_by` as a bare uuid: since stage 1b (decision 10) the exchange stores
+ *     the id of the new PORTAL session there when it consumes a token, and that needs no migration
+ *     only while the column has no foreign key.
  *
  * Run (the migrations are applied by the test itself):
  *
@@ -157,6 +160,29 @@ describe.skipIf(!DB_URL)('portal_sessions: what the database enforces', () => {
       `SELECT 1 FROM information_schema.table_constraints
         WHERE table_schema = 'public' AND table_name = 'portal_sessions'
           AND constraint_type = 'FOREIGN KEY' AND constraint_name <> 'portal_sessions_user_id_fkey'`,
+    );
+    expect(fks.rowCount).toBe(0);
+  });
+
+  it('lets a consumed refresh row name a portal session in replaced_by (decision 10)', async () => {
+    const portalId = await insertSession();
+    const res = await client.query<{ id: string }>(
+      `INSERT INTO refresh_sessions
+         (user_id, token_hash, family_id, expires_at, revoked_at, replaced_by)
+       VALUES ($1, $2, $3, now() + interval '14 days', now(), $4) RETURNING id`,
+      [userId, `consumed-${RUN}-${randomUUID()}`, randomUUID(), portalId],
+    );
+    const row = await client.query<{ replaced_by: string }>(
+      'SELECT replaced_by FROM refresh_sessions WHERE id = $1',
+      [res.rows[0]!.id],
+    );
+    expect(row.rows[0]!.replaced_by).toBe(portalId);
+    // No foreign key may appear on the column, or the next exchange would need a migration to land.
+    const fks = await client.query(
+      `SELECT 1 FROM information_schema.key_column_usage k
+         JOIN information_schema.table_constraints c USING (constraint_schema, constraint_name)
+        WHERE k.table_schema = 'public' AND k.table_name = 'refresh_sessions'
+          AND k.column_name = 'replaced_by' AND c.constraint_type = 'FOREIGN KEY'`,
     );
     expect(fks.rowCount).toBe(0);
   });
