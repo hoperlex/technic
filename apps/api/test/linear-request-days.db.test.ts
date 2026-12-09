@@ -416,17 +416,6 @@ async function moveRoute(routeId: string, routeDate: string): ReturnType<typeof 
 }
 
 /**
- * `waybill-issue-helper` takes plain headers only, so the session cookies travel as a Cookie header
- * (what the cookie client sends anyway); the CSRF header rides along in `auth.headers`.
- */
-function cookieHeaders(auth: RequestAuth): Record<string, string> {
-  const cookie = Object.entries(auth.cookies)
-    .map(([name, value]) => `${name}=${value}`)
-    .join('; ');
-  return { ...auth.headers, cookie };
-}
-
-/**
  * Выписать лист по рейсу: им рейс замораживается — день из выданного бланка не исчезает.
  *
  * Через помощника: предмет теста — судьба дня под выданной бумагой, а не сама выписка, и
@@ -435,7 +424,8 @@ function cookieHeaders(auth: RequestAuth): Record<string, string> {
 async function issueWaybill(routeId: string): Promise<void> {
   await issueRouteWaybill({
     app: ctx.app,
-    headers: cookieHeaders(ctx.auth),
+    headers: ctx.auth.headers,
+    cookies: ctx.auth.cookies,
     routeId,
     payload: { version: await routeVersion(routeId) },
   });

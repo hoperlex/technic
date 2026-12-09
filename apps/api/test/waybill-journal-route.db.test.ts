@@ -207,17 +207,6 @@ function rowOf(rows: JournalRow[], waybillId: string, what: string): JournalRow 
 }
 
 /**
- * `waybill-issue-helper` takes plain headers only, so the session cookies travel as a Cookie header
- * (what the cookie client sends anyway); the CSRF header rides along in `auth.headers`.
- */
-function cookieHeaders(auth: RequestAuth): Record<string, string> {
-  const cookie = Object.entries(auth.cookies)
-    .map(([name, value]) => `${name}=${value}`)
-    .join('; ');
-  return { ...auth.headers, cookie };
-}
-
-/**
  * Рейс с выписанным по нему листом: машина, дата и водитель — всё, чего требует бланк 4-П.
  *
  * Рейс намеренно пустой, без заявок (ADR 0071): предмет проверки — связь листа с рейсом, а не
@@ -244,7 +233,8 @@ async function routeWithWaybill(): Promise<{ routeId: string; waybillId: string;
    */
   const { res } = await issueRouteWaybill({
     app: ctx.app,
-    headers: cookieHeaders(ctx.auth),
+    headers: ctx.auth.headers,
+    cookies: ctx.auth.cookies,
     routeId: route.id,
     payload: { version: route.version },
   });

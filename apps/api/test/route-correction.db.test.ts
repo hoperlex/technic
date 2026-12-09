@@ -343,17 +343,6 @@ async function routeVersion(routeId: string): Promise<number> {
 }
 
 /**
- * `waybill-issue-helper` takes plain headers only, so the session cookies travel as a Cookie header
- * (what the cookie client sends anyway); the CSRF header rides along in `auth.headers`.
- */
-function cookieHeaders(auth: RequestAuth): Record<string, string> {
-  const cookie = Object.entries(auth.cookies)
-    .map(([name, value]) => `${name}=${value}`)
-    .join('; ');
-  return { ...auth.headers, cookie };
-}
-
-/**
  * Действующий лист по рейсу — то состояние, в котором коррекция застаёт прошедший день.
  *
  * Через помощника, потому что рукопожатие (Р21) здесь обвязка: у тестового водителя документов
@@ -363,7 +352,8 @@ function cookieHeaders(auth: RequestAuth): Record<string, string> {
 async function issueWaybill(routeId: string): Promise<void> {
   await issueRouteWaybill({
     app: ctx.app,
-    headers: cookieHeaders(ctx.admin),
+    headers: ctx.admin.headers,
+    cookies: ctx.admin.cookies,
     routeId,
     payload: { version: await routeVersion(routeId) },
   });
@@ -409,7 +399,8 @@ async function correctOk(
 ): Promise<AcknowledgedCall> {
   return correctRouteWithAck({
     app: ctx.app,
-    headers: cookieHeaders(auth),
+    headers: auth.headers,
+    cookies: auth.cookies,
     routeId,
     payload: { version: await routeVersion(routeId), ...payload },
   });
@@ -684,7 +675,8 @@ describe.skipIf(!DB_URL)('коррекция рейса задним число�
      */
     const first = await correctRouteWithAck({
       app: ctx.app,
-      headers: cookieHeaders(ctx.admin),
+      headers: ctx.admin.headers,
+      cookies: ctx.admin.cookies,
       routeId: request.routeId,
       payload: body,
     });

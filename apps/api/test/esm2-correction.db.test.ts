@@ -245,17 +245,6 @@ function changeAssignment(
  * неделю, её сначала надо чем-то закрыть.
  */
 /**
- * `waybill-issue-helper` takes plain headers only, so the session cookies travel as a Cookie header
- * (what the cookie client sends anyway); the CSRF header rides along in `auth.headers`.
- */
-function cookieHeaders(auth: RequestAuth): Record<string, string> {
-  const cookie = Object.entries(auth.cookies)
-    .map(([name, value]) => `${name}=${value}`)
-    .join('; ');
-  return { ...auth.headers, cookie };
-}
-
-/**
  * Выписка по требованию — через общее рукопожатие (Р21а): ЭСМ-2 оказался пятым путём выпуска
  * номера, и у машиниста бывают пробелы в документах (ADR 0064). Здесь выписка — шаг подготовки к
  * коррекции, поэтому подтверждение ставит помощник; ответ отдаётся как есть — эта дверь
@@ -267,7 +256,8 @@ async function issueOnDemand(
 ): Promise<Awaited<ReturnType<typeof ctx.app.inject>>> {
   const { res } = await issueRequestEsm2({
     app: ctx.app,
-    headers: cookieHeaders(ctx.auth),
+    headers: ctx.auth.headers,
+    cookies: ctx.auth.cookies,
     requestId,
     expectIssued: false,
     payload: {

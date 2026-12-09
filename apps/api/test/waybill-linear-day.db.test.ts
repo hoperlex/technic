@@ -419,17 +419,6 @@ interface IssuedSheet {
 }
 
 /**
- * `waybill-issue-helper` takes plain headers only, so the session cookies travel as a Cookie header
- * (what the cookie client sends anyway); the CSRF header rides along in `auth.headers`.
- */
-function cookieHeaders(auth: RequestAuth): Record<string, string> {
-  const cookie = Object.entries(auth.cookies)
-    .map(([name, value]) => `${name}=${value}`)
-    .join('; ');
-  return { ...auth.headers, cookie };
-}
-
-/**
  * Выписать лист по рейсу и прочитать его снимок из журнала — им и проверяется бумага.
  *
  * Выписка идёт через помощника: предмет теста — напечатанное задание, а не рукопожатие (Р21),
@@ -439,7 +428,8 @@ function cookieHeaders(auth: RequestAuth): Record<string, string> {
 async function issue(routeId: string): Promise<IssuedSheet> {
   const { res } = await issueRouteWaybill({
     app: ctx.app,
-    headers: cookieHeaders(ctx.auth),
+    headers: ctx.auth.headers,
+    cookies: ctx.auth.cookies,
     routeId,
     payload: { version: await routeVersion(routeId) },
   });
