@@ -1,6 +1,6 @@
-import type { FastifyInstance } from 'fastify';
 import { EXPECTED_USER_HEADER, PORTAL_SESSION_ERROR_CODES } from '@technic/contracts';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { buildApp } from '../src/app';
 import type * as PortalSessions from '../src/auth/portal-sessions';
 import type { CookieSession } from './cookie-session';
 import { stubCookieSession } from './session-stub';
@@ -58,7 +58,7 @@ vi.mock('../src/auth/principal', () => ({
   }),
 }));
 
-let app: FastifyInstance;
+let app: Awaited<ReturnType<typeof buildApp>>;
 let session: CookieSession;
 let requestNo = 0;
 
