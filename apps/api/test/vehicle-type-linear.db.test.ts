@@ -7,6 +7,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Признак «линейная техника» у типа ТС (ADR 0100, миграция 0127) — на живой схеме, через
@@ -40,7 +41,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   kindId: string;
   objectId: string;
@@ -110,7 +111,7 @@ async function createType(over: Record<string, unknown> = {}): Promise<Record<st
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { kindId: ctx.kindId, code: nextCode(), name: 'Тип для линейной проверки', ...over },
   });
   expect(res.statusCode, res.body).toBe(201);
@@ -124,7 +125,7 @@ function patchType(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-types/${id}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload,
   });
 }
@@ -183,18 +184,13 @@ describe.skipIf(!DB_URL)('линейная техника: признак тип
     const object = objects.rows[0];
     if (!kind || !object) throw new Error('в базе нет вида ТС или объекта: миграции не применены');
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     ctx = {
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       adminId,
       kindId: kind.id,
       objectId: object.id,

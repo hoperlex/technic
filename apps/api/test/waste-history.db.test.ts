@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Завершение заявки на вывоз и журнал закрытых заявок — вкладка «История» (ADR 0135).
@@ -47,7 +48,7 @@ interface Ctx {
   db: typeof AppDb;
   schema: typeof SchemaNs;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   objectId: string;
 }
@@ -158,13 +159,13 @@ async function changeStatus(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/waste-requests/${requestId}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { status, version: await version(requestId), ...extra },
   });
 }
 
 async function listIds(url: string): Promise<string[]> {
-  const res = await ctx.app.inject({ method: 'GET', url, headers: ctx.auth });
+  const res = await ctx.app.inject({ method: 'GET', url, ...ctx.auth });
   expect(res.statusCode, res.body).toBe(200);
   return (res.json().items as { id: string }[]).map((r) => r.id);
 }
@@ -200,19 +201,14 @@ describe.skipIf(!DB_URL)('вывоз: завершение заявки и жу�
       .returning({ id: schema.constructionObjects.id });
 
     const app = await buildApp();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     ctx = {
       app,
       db,
       schema,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       adminId: admin!.id,
       objectId: object!.id,
     };
@@ -238,7 +234,7 @@ describe.skipIf(!DB_URL)('вывоз: завершение заявки и жу�
     const history = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waste-requests/${id}/history`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(history.statusCode, history.body).toBe(200);
     const entry = (history.json() as { toStatus: string | null; actorName: string | null }[]).find(
@@ -288,7 +284,7 @@ describe.skipIf(!DB_URL)('вывоз: завершение заявки и жу�
     const dismissed = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${id}/tickets/${ticket!.id}/dismiss`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {},
     });
     expect(dismissed.statusCode, dismissed.body).toBe(400);
@@ -299,7 +295,7 @@ describe.skipIf(!DB_URL)('вывоз: завершение заявки и жу�
     const second = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waste-requests/${id}/tickets/${ticket!.id}/dismiss`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {},
     });
     expect(second.statusCode, second.body).toBe(200);
@@ -337,7 +333,7 @@ describe.skipIf(!DB_URL)('вывоз: завершение заявки и жу�
     const closedInList = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/waste-requests?status=completed',
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(closedInList.statusCode, closedInList.body).toBe(400);
     expect(closedInList.json().message).toContain('История');
@@ -345,7 +341,7 @@ describe.skipIf(!DB_URL)('вывоз: завершение заявки и жу�
     const openInJournal = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/waste-requests/history?status=new',
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(openInJournal.statusCode, openInJournal.body).toBe(400);
     expect(openInJournal.json().message).toContain('Заявки');
@@ -365,7 +361,7 @@ describe.skipIf(!DB_URL)('вывоз: завершение заявки и жу�
     const res = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waste-requests/history/summary?objectId=${ctx.objectId}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(res.statusCode, res.body).toBe(200);
     const summary = res.json();

@@ -7,6 +7,7 @@ import { moscowDateKeyOf, shiftDateKey } from '@technic/contracts';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { byReadMode, describeReadModes, useReadModeDatabase } from './assignment-read-mode';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Фильтр «Принадлежность» заказа ТС — своя техника или аренда — на живой схеме и настоящим HTTP-
@@ -60,7 +61,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   objectId: string;
   typeId: string;
@@ -155,12 +156,7 @@ beforeAll(async () => {
               'admin', true)
       RETURNING id`)
   ).rows;
-  const login = await app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email: ADMIN_EMAIL, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
+  const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
   const [type] = (
     await db.execute<{ id: string }>(sql`
@@ -207,7 +203,7 @@ beforeAll(async () => {
     app,
     db,
     closeDb,
-    auth: { authorization: `Bearer ${login.json().accessToken}` },
+    auth: session.auth(),
     adminId: admin!.id,
     objectId: object!.id,
     typeId: type.id,
@@ -288,7 +284,7 @@ function query(ownership: Ownership, extra = ''): string {
 }
 
 async function getJson<T>(url: string): Promise<T> {
-  const res = await ctx.app.inject({ method: 'GET', url, headers: ctx.auth });
+  const res = await ctx.app.inject({ method: 'GET', url, ...ctx.auth });
   expect(res.statusCode, `${url}: ${res.body}`).toBe(200);
   return res.json() as T;
 }

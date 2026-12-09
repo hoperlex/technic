@@ -12,6 +12,7 @@ import {
 // set — the config validates it at import time and throws without it.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Переключение признака «Линейная техника» под работающими заказами (миграция 0137) — на живой
@@ -50,7 +51,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   kindId: string;
   objectId: string;
@@ -107,7 +108,7 @@ async function createType(over: Record<string, unknown> = {}): Promise<{
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { kindId: ctx.kindId, code: nextCode(), name: 'Тип для переключения', ...over },
   });
   expect(res.statusCode, res.body).toBe(201);
@@ -118,7 +119,7 @@ function preview(id: string, isLinear: boolean): ReturnType<typeof ctx.app.injec
   return ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-types/${id}/linear-switch-preview?isLinear=${isLinear}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
 }
 
@@ -129,7 +130,7 @@ function switchLinear(
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-types/${id}/linear`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload,
   });
 }
@@ -225,7 +226,7 @@ async function approve(request: { id: string; version: number }): Promise<number
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -265,7 +266,7 @@ async function requestInProgressNow(typeId: string, term: RequestTerm): Promise<
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -283,7 +284,7 @@ async function requestInProgressNow(typeId: string, term: RequestTerm): Promise<
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -328,14 +329,14 @@ async function closeRequest(id: string): Promise<number> {
   const shown = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${id}/completion/preview`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: body,
   });
   expect(shown.statusCode, shown.body).toBe(200);
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${id}/completion`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { ...body, previewFingerprint: shown.json().fingerprint },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -355,14 +356,14 @@ async function tryCloseRequest(id: string): Promise<Awaited<ReturnType<typeof ct
   const shown = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${id}/completion/preview`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: body,
   });
   if (shown.statusCode !== 200) return shown;
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${id}/completion`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { ...body, previewFingerprint: shown.json().fingerprint },
   });
 }
@@ -391,7 +392,7 @@ async function readRequest(id: string): Promise<Record<string, unknown>> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/${id}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json();
@@ -419,7 +420,7 @@ async function garageRow(): Promise<{ state: string; busy: { requestId?: string 
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/garage/vehicles?on=${ctx.today}&pageSize=500&search=${encodeURIComponent(ctx.vehicleNumber)}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   const row = res.json().items.find((v: { id: string }) => v.id === ctx.vehicleId);
@@ -482,18 +483,13 @@ describe.skipIf(!DB_URL)('переключение признака линейн
     const today = moscowDateKeyOf(new Date());
     const dateTo = shiftDateKey(today, 3);
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     ctx = {
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       adminId,
       kindId: kind.id,
       objectId: object.id,
@@ -602,7 +598,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const after = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/vehicle-types/${type.id}`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(after.json().isLinear).toBe(false);
       expect(after.json().frozenRequests).toBe(0);
@@ -684,7 +680,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const res = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-types/${type.id}`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: { isLinear: true },
       });
       expect(res.statusCode, res.body).toBe(422);
@@ -694,7 +690,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const same = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-types/${type.id}`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: { name: 'Тип с прежним признаком', isLinear: false },
       });
       expect(same.statusCode, same.body).toBe(200);
@@ -785,7 +781,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const day = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-requests/${frozen.id}/days/${ctx.today}/route`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: { newRoute: { vehicleId: ctx.dayVehicleId, driverPersonId: ctx.driverId } },
       });
       expect(day.statusCode, day.body).toBe(200);
@@ -818,7 +814,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const free = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/garage/vehicles?on=${ctx.today}&state=free&pageSize=500&search=${encodeURIComponent(ctx.vehicleNumber)}`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(free.statusCode, free.body).toBe(200);
       expect(free.json().items.some((v: { id: string }) => v.id === ctx.vehicleId)).toBe(false);
@@ -919,7 +915,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const annulled = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/waybills/${issued.rows[0]!.id}/cancel`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: { reason: 'Бланк испорчен при печати' },
       });
       expect(annulled.statusCode, annulled.body).toBe(200);
@@ -954,7 +950,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const cancel = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-requests/${cancelled.id}/status`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: {
           status: 'cancelled',
           comment: 'Работы отменены заказчиком',
@@ -969,7 +965,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const back = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-requests/${returned.id}/status`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: {
           status: 'new',
           comment: 'Заявка взята в работу по ошибке',
@@ -987,7 +983,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const day = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-requests/${working.id}/days/${ctx.today}/route`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: { newRoute: { vehicleId: ctx.dayVehicleId, driverPersonId: ctx.driverId } },
       });
       expect(day.statusCode, day.body).toBe(200);
@@ -1008,7 +1004,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const planned = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/vehicle-requests/${working.id}/days`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(planned.statusCode, planned.body).toBe(200);
       expect(
@@ -1035,7 +1031,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const moved = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-requests/${working.id}`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: {
           requestType: 'special_equipment',
           objectId: ctx.objectId,
@@ -1063,7 +1059,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const shown = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-requests/${working.id}/status/preview`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: { ...body, version: (await readRequest(working.id)).version },
       });
       expect(shown.statusCode, shown.body).toBe(200);
@@ -1082,7 +1078,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const rolled = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-requests/${working.id}/status`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: {
           ...body,
           version: (await readRequest(working.id)).version,
@@ -1101,7 +1097,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const bare = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-requests/${working.id}/status`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: { ...rollbackBody(), version: (await readRequest(working.id)).version },
       });
       expect(bare.statusCode, bare.body).toBe(422);
@@ -1124,7 +1120,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const shown = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-requests/${working.id}/status/preview`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: { ...body, version: (await readRequest(working.id)).version },
       });
       expect(shown.statusCode, shown.body).toBe(200);
@@ -1144,7 +1140,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const stale = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-requests/${working.id}/status`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: {
           ...body,
           version: (await readRequest(working.id)).version,
@@ -1160,7 +1156,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const again = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/vehicle-requests/${working.id}/status/preview`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: { ...body, version: (await readRequest(working.id)).version },
       });
       expect(again.statusCode, again.body).toBe(200);
@@ -1168,7 +1164,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const rolled = await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/vehicle-requests/${working.id}/status`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: {
           ...body,
           version: (await readRequest(working.id)).version,
@@ -1183,7 +1179,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
       const created = await ctx.app.inject({
         method: 'POST',
         url: '/api/v1/vehicle-requests',
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: {
           requestType: 'special_equipment',
           objectId: ctx.objectId,
@@ -1219,7 +1215,7 @@ describe.skipIf(!DB_URL)('переключение признака линейн
         confirming = ctx.app.inject({
           method: 'PATCH',
           url: `/api/v1/vehicle-requests/${request.id}/status`,
-          headers: ctx.auth,
+          ...ctx.auth,
           payload: {
             status: 'confirmed',
             comment: '',

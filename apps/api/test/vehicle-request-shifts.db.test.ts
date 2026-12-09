@@ -17,6 +17,7 @@ import { describeReadModes, inLegacy, useReadModeDatabase } from './assignment-r
 // is set — the config checks it at import time and fails without it.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Shifts of an on-site order (ADR 0184) on the live schema, through the real handlers: the two
@@ -68,9 +69,7 @@ const OBJECT_CODE = `яя-vehicle-shifts-${RUN}`;
 const TYPE_CODE = `vehicle_shifts_${RUN}`;
 const DROP_TEXT = 'Новый срок выбрасывает дни с заполненными сменами';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -104,7 +103,7 @@ function inject(
   url: string,
   payload?: unknown,
 ): Promise<LightMyRequestResponse> {
-  return ctx.app.inject({ method, url, headers: ctx.admin, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...ctx.admin, ...(payload ? { payload } : {}) });
 }
 
 async function ok(
@@ -339,18 +338,13 @@ describe.skipIf(!DB_URL)('смены заказа на объект (живая 
     const { buildApp: build } = await import('../src/app');
     const app = await build();
     await app.ready();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
-    const admin = { authorization: `Bearer ${login.json().accessToken}` };
+    const session = await loginWithCookies(app, { email, password: PASSWORD });
+    const admin = session.auth();
 
     const type = await app.inject({
       method: 'POST',
       url: '/api/v1/vehicle-types',
-      headers: admin,
+      ...admin,
       payload: {
         kindId: kind.rows[0]!.id,
         code: TYPE_CODE,

@@ -10,6 +10,7 @@ import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
 import type * as RoutesNs from '../src/services/vehicle-routes';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * `hasActiveWaybill` OF THE REQUEST CARD — the field the rollback door reads
@@ -84,9 +85,7 @@ const DAYS = {
   weekTo: '2099-11-20',
 };
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -338,7 +337,7 @@ async function newEsm2(input: { requestId: string; vehicleId: string }): Promise
 // ── Readers ──
 
 function inject(method: 'GET', url: string, auth: Auth): Promise<LightMyRequestResponse> {
-  return ctx.app.inject({ method, url, headers: auth });
+  return ctx.app.inject({ method, url, ...auth });
 }
 
 /**
@@ -462,12 +461,7 @@ describe.skipIf(!DB_URL)('бумага заявки на технику: при�
     const { buildApp: build } = await import('../src/app');
     const app = await build();
     await app.ready();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email, password: PASSWORD });
 
     ctx = {
       app,
@@ -475,7 +469,7 @@ describe.skipIf(!DB_URL)('бумага заявки на технику: при�
       schema,
       closeDb,
       activeWaybillOfRequest: routes.activeWaybillOfRequest,
-      admin: { authorization: `Bearer ${login.json().accessToken}` },
+      admin: session.auth(),
       authorId: author!.id,
       objectId: object!.id,
       siteTypeId: siteTypes.rows[0].id,

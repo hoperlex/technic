@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Возврат заказа техники из «В работе» в «Новую»: что он стирает и что **бережёт** (ADR 0172).
@@ -60,8 +61,8 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  admin: { authorization: string };
-  dispatcher: { authorization: string };
+  admin: RequestAuth;
+  dispatcher: RequestAuth;
   objectId: string;
   vehicle: { id: string; typeId: string; categoryId: string | null };
   /** Машинист: на него перевод в работу выписывает недельные листы ЭСМ-2 (ADR 0060). */
@@ -132,7 +133,7 @@ async function createRequest(comment: string): Promise<Request> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -154,28 +155,24 @@ async function approve(r: Request): Promise<Request> {
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${r.id}/approval`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: { approved: true, version: r.version },
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as Request;
 }
 
-async function changeStatus(
-  auth: { authorization: string },
-  r: Request,
-  payload: Record<string, unknown>,
-) {
+async function changeStatus(auth: RequestAuth, r: Request, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${r.id}/status`,
-    headers: auth,
+    ...auth,
     payload: { version: r.version, ...payload },
   });
 }
 
 /** Взять заявку в работу назначенной машиной — ход, который открывает именно виза. */
-async function takeToWork(auth: { authorization: string }, r: Request) {
+async function takeToWork(auth: RequestAuth, r: Request) {
   return changeStatus(auth, r, {
     status: 'confirmed',
     comment: '',
@@ -219,13 +216,7 @@ describe.skipIf(!DB_URL)('возврат заказа техники в «Нов
     const app = await buildApp();
 
     const login = async (email: string) => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     };
 
     // Своя техника нелинейного типа: у линейного заказа своя механика дней и бумаги, и она к
@@ -378,7 +369,7 @@ describe.skipIf(!DB_URL)('возврат заказа техники в «Нов
     const commented = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}`,
-      headers: ctx.dispatcher,
+      ...ctx.dispatcher,
       payload: {
         requestType: 'special_equipment',
         version: back.version,
@@ -393,7 +384,7 @@ describe.skipIf(!DB_URL)('возврат заказа техники в «Нов
     const moved = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}`,
-      headers: ctx.dispatcher,
+      ...ctx.dispatcher,
       payload: {
         requestType: 'special_equipment',
         version: (commented.json() as Request).version,

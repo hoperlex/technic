@@ -14,6 +14,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as Schema from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Rental closing facts and request documents on the live schema (plan
@@ -60,7 +61,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: Record<Who, { authorization: string }>;
+  auth: Record<Who, RequestAuth>;
   userId: Record<Who, string>;
   objectId: string;
   kindId: string;
@@ -99,14 +100,8 @@ interface RequestDto {
   completion: Record<string, unknown> | null;
 }
 
-async function login(email: string): Promise<{ authorization: string }> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json().accessToken}` };
+async function login(email: string): Promise<RequestAuth> {
+  return (await loginWithCookies(ctx.app, { email, password: PASSWORD })).auth();
 }
 
 let types = 0;
@@ -114,7 +109,7 @@ async function createType(): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.auth.admin,
+    ...ctx.auth.admin,
     payload: {
       kindId: ctx.kindId,
       code: `rent_${++types}_${RUN}`,
@@ -157,7 +152,7 @@ async function inWork(
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth.admin,
+    ...ctx.auth.admin,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -175,7 +170,7 @@ async function inWork(
   const approved = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth.admin,
+    ...ctx.auth.admin,
     payload: { approved: true, version: request.version },
   });
   expect(approved.statusCode, approved.body).toBe(200);
@@ -183,7 +178,7 @@ async function inWork(
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth.admin,
+    ...ctx.auth.admin,
     payload: {
       version: (approved.json() as RequestDto).version,
       status: 'confirmed',
@@ -205,7 +200,7 @@ async function reload(id: string, who: Who = 'admin'): Promise<RequestDto> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/${id}`,
-    headers: ctx.auth[who],
+    ...ctx.auth[who],
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as RequestDto;
@@ -220,7 +215,7 @@ function door(
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${id}/completion${step === 'preview' ? '/preview' : ''}`,
-    headers: ctx.auth[who],
+    ...ctx.auth[who],
     payload,
   });
 }
@@ -273,7 +268,7 @@ function documents(id: string, who: Who = 'admin'): ReturnType<typeof ctx.app.in
   return ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/${id}/documents`,
-    headers: ctx.auth[who],
+    ...ctx.auth[who],
   });
 }
 
@@ -285,7 +280,7 @@ function addDocument(
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${id}/documents`,
-    headers: ctx.auth[who],
+    ...ctx.auth[who],
     payload,
   });
 }
@@ -294,7 +289,7 @@ function removeDocument(id: string, fileId: string, who: Who): ReturnType<typeof
   return ctx.app.inject({
     method: 'DELETE',
     url: `/api/v1/vehicle-requests/${id}/documents/${fileId}`,
-    headers: ctx.auth[who],
+    ...ctx.auth[who],
   });
 }
 
@@ -428,7 +423,7 @@ describe.skipIf(!DB_URL)('rental closing facts and request documents', () => {
       throw new Error('no site or own special vehicle: migrations not applied');
 
     const app = await buildApp();
-    const blank = { authorization: '' };
+    const blank = { cookies: {}, headers: {} };
     ctx = {
       app,
       db,
@@ -549,7 +544,7 @@ describe.skipIf(!DB_URL)('rental closing facts and request documents', () => {
     const res = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/vehicle-requests/history/summary',
-      headers: ctx.auth.admin,
+      ...ctx.auth.admin,
     });
     expect(res.statusCode, res.body).toBe(200);
     // The two rental closings above: 36 000 + 40 500 of cost, 12 000 + 8 000 of delivery.
@@ -610,7 +605,7 @@ describe.skipIf(!DB_URL)('rental closing facts and request documents', () => {
     const created = await ctx.app.inject({
       method: 'POST',
       url: '/api/v1/vehicle-requests',
-      headers: ctx.auth.admin,
+      ...ctx.auth.admin,
       payload: {
         requestType: 'special_equipment',
         objectId: ctx.objectId,

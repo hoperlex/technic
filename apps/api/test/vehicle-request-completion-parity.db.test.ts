@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * ПАРИТЕТ ЗАКРЫТИЯ ЗАКАЗА ТЕХНИКИ: что дверь унесла со статусной ручки — этапы Э8 и Э14 плана
@@ -98,7 +99,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   objectId: string;
   /** Вид техники, которым заводятся свои типы: заказ техники на объект ведут спецтехникой. */
   kindId: string;
@@ -151,14 +152,8 @@ interface RequestDto {
   dateTo?: string | null;
 }
 
-async function login(): Promise<{ authorization: string }> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email: ADMIN_EMAIL, password: PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json().accessToken}` };
+async function login(): Promise<RequestAuth> {
+  return (await loginWithCookies(ctx.app, { email: ADMIN_EMAIL, password: PASSWORD })).auth();
 }
 
 /**
@@ -169,7 +164,7 @@ async function createType(isLinear: boolean, tag: string): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       kindId: ctx.kindId,
       code: `e8_parity_${tag}_${RUN}`,
@@ -191,7 +186,7 @@ async function createRequest(
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -212,7 +207,7 @@ async function approve(request: RequestDto): Promise<RequestDto> {
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -226,7 +221,7 @@ function changeStatus(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { version: request.version, ...payload },
   });
 }
@@ -274,14 +269,14 @@ async function close(request: RequestDto, endedOn?: string): ReturnType<typeof c
   const shown = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${request.id}/completion/preview`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: body,
   });
   expect(shown.statusCode, shown.body).toBe(200);
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${request.id}/completion`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { ...body, previewFingerprint: shown.json().fingerprint },
   });
 }
@@ -298,7 +293,7 @@ async function freightInWork(): Promise<RequestDto> {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'freight_transport',
       objectId: ctx.objectId,
@@ -347,7 +342,7 @@ async function reload(requestId: string): Promise<RequestDto> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/${requestId}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as RequestDto;
@@ -449,13 +444,13 @@ async function switchLinear(typeId: string, isLinear: boolean): Promise<void> {
   const shown = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-types/${typeId}/linear-switch-preview?isLinear=${isLinear}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(shown.statusCode, shown.body).toBe(200);
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-types/${typeId}/linear`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { isLinear, fingerprint: shown.json().fingerprint },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -466,7 +461,7 @@ async function planDay(requestId: string, date: string): Promise<void> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/days/${date}/route`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { newRoute: { vehicleId: ctx.vehicleId, driverPersonId: ctx.driverId } },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -477,7 +472,7 @@ async function approveShift(request: RequestDto, date: string): Promise<void> {
   const filled = await ctx.app.inject({
     method: 'PUT',
     url: `/api/v1/vehicle-requests/${request.id}/shifts/${date}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       startedAt: '08:00',
       endedAt: '17:00',
@@ -490,7 +485,7 @@ async function approveShift(request: RequestDto, date: string): Promise<void> {
   const signed = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${request.id}/shifts/${date}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true },
   });
   expect(signed.statusCode, signed.body).toBe(200);
@@ -501,7 +496,7 @@ async function askEarlyEnd(request: RequestDto, newDateTo: string): Promise<Requ
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${request.id}/early-end`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { newDateTo, reason: 'ТЕСТ Э8: работы кончились раньше', version: request.version },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -628,7 +623,7 @@ describe.skipIf(!DB_URL)('паритет закрытия заказа техн�
       app,
       db,
       closeDb,
-      auth: { authorization: '' },
+      auth: { cookies: {}, headers: {} },
       objectId: object.id,
       kindId: vehicle.kind_id,
       vehicleId: vehicle.id,
@@ -728,7 +723,7 @@ describe.skipIf(!DB_URL)('паритет закрытия заказа техн�
     const history = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/vehicle-requests/${request.id}/history`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(history.statusCode, history.body).toBe(200);
     const kinds = (history.json() as { kind: string }[]).map((e) => e.kind);
@@ -772,7 +767,7 @@ describe.skipIf(!DB_URL)('паритет закрытия заказа техн�
     const fresh = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/vehicle-requests/${signed.id}`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(fresh.statusCode, fresh.body).toBe(200);
     const closedSigned = await close(fresh.json() as RequestDto);
@@ -905,7 +900,7 @@ describe.skipIf(!DB_URL)('паритет закрытия заказа техн�
     const days = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/vehicle-requests/${request.id}/days`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
     expect(days.statusCode, days.body).toBe(200);
     const plan = days.json() as { blocker: string | null };
