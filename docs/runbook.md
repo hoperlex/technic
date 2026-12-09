@@ -2561,6 +2561,26 @@ docker exec technic-worker printenv | grep TICKET_OCR
 psql "$DATABASE_URL" -c "select count(*) from users where deleted_at < now() - interval '7 days' and role is null and is_active = false;"
 ```
 
+## Retention of dead portal sessions (ADR 0261)
+
+`technic-worker` deletes dead rows of `portal_sessions` in the same hourly pass
+(`WORKER_CLEANUP_INTERVAL_MS`): a row that was revoked, or whose idle or absolute deadline passed,
+more than **30 days** ago. A live session never matches, because it slides its idle deadline forward.
+The window is the constant `PORTAL_SESSION_RETENTION_DAYS` in
+`apps/worker/src/portal-session-cleanup.ts`; there is no environment variable for it. Rows go in
+batches of 1000 with no long transaction and no lock on `users`, and a row somebody else holds is
+skipped until the next pass. `refresh_sessions` is not cleaned: stage 1d drops that table.
+
+- The log line is «Убраны давно закрытые сессии портала» with a `count`; «Не удалось убрать давно
+  закрытые сессии портала» is a warning, and the job tries again an hour later.
+- After a sign-in is questioned, its row (`ip`, `user_agent`, `created_at`, `revoked_at`) is there
+  for 30 days after it ended; after that nothing remains of it but the audit log.
+
+```bash
+# How many rows wait for the next pass
+psql "$DATABASE_URL" -c "select count(*) from portal_sessions where revoked_at < now() - interval '30 days' or idle_expires_at < now() - interval '30 days' or absolute_expires_at < now() - interval '30 days';"
+```
+
 ## Наполнение справочника водителей
 
 Кадровая выгрузка приезжает JSON-файлом и в git не попадает: ФИО, дата рождения и СНИЛС живых

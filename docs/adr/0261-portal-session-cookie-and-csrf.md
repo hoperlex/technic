@@ -22,6 +22,7 @@
   [portal-sessions.ts](../../apps/api/src/auth/portal-sessions.ts),
   [cookies.ts](../../apps/api/src/lib/cookies.ts), [auth.ts](../../apps/api/src/routes/auth.ts),
   [config.ts](../../apps/api/src/config.ts),
+  [portal-session-cleanup.ts](../../apps/worker/src/portal-session-cleanup.ts),
   [portal-session.ts](../../packages/contracts/src/portal-session.ts); portal —
   [session.ts](../../apps/web/src/shared/api/session.ts),
   [http.ts](../../apps/web/src/shared/api/http.ts),
@@ -36,7 +37,8 @@
   [portal-session.db.test.ts](../../apps/api/test/portal-session.db.test.ts),
   [portal-session-exchange.db.test.ts](../../apps/api/test/portal-session-exchange.db.test.ts),
   [portal-session-locking.db.test.ts](../../apps/api/test/portal-session-locking.db.test.ts),
-  [get-routes-that-write.test.ts](../../apps/api/test/get-routes-that-write.test.ts)
+  [get-routes-that-write.test.ts](../../apps/api/test/get-routes-that-write.test.ts),
+  [portal-session-cleanup.db.test.ts](../../apps/worker/test/portal-session-cleanup.db.test.ts)
 
 ## Context
 
@@ -688,8 +690,11 @@ first.
   unsafe request of the portal is being refused. The `Origin` is written as a literal — the address
   people open — and never read from `PUBLIC_ORIGIN`, or the check would compare the value with
   itself. The command is in the runbook («Portal cookie session», next to the rollback).
-- **Follow-up: no cleanup job for `portal_sessions`.** Since nothing deletes `refresh_sessions` rows,
-  nothing deletes revoked and expired portal sessions either. A row costs a few hundred bytes and
-  the table is read by token hash and by user, so it is not urgent, but the two tables should get
-  one retention job together; it is not part of stage 1.
+- **Retention of `portal_sessions` (owner decision of 09.12.2026, shipped in 1b).** The worker
+  deletes, in its hourly pass, the rows that were revoked or whose idle or absolute deadline passed
+  more than 30 days ago (`PORTAL_SESSION_RETENTION_DAYS`,
+  [portal-session-cleanup.ts](../../apps/worker/src/portal-session-cleanup.ts)): batches of 1000, no
+  long transaction, no lock on `users`, rows held by somebody else skipped. It is a sequential scan,
+  because 1b may carry no migration for an index; the table is small. `refresh_sessions` gets no
+  such job: stage 1d drops it.
 - The repository is public: this ADR names the technique and the configuration key, never a value.

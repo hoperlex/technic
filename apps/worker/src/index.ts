@@ -5,6 +5,7 @@ import { DeleteObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { pino } from 'pino';
 import { createBoundedPool, watchPoolStall } from './db-pool';
 import { archiveUnverifiedRegistrations, purgeExpiredRegistrations } from './retention';
+import { cleanupPortalSessions } from './portal-session-cleanup';
 import { PermanentMailError } from './mail-transport';
 import { RateLimiter } from './mail-rate';
 import { createMailAccounts } from './mail-accounts';
@@ -1083,6 +1084,20 @@ async function cleanupTicketAttemptsSafely(): Promise<void> {
   }
 }
 
+/**
+ * Dead rows of `portal_sessions` (ADR 0261). The window, the batches and the reason this needs no
+ * lock on `users` are in `portal-session-cleanup.ts`. Like the other housekeeping it may fail: it is
+ * about space and about not keeping old sign-ins for ever, not about the portal working.
+ */
+async function cleanupPortalSessionsSafely(): Promise<void> {
+  try {
+    const removed = await cleanupPortalSessions(pool);
+    if (removed > 0) logger.info({ count: removed }, 'Убраны давно закрытые сессии портала');
+  } catch (e) {
+    logger.warn({ err: e }, 'Не удалось убрать давно закрытые сессии портала');
+  }
+}
+
 async function cleanupDraftReportsSafely(): Promise<void> {
   try {
     const removed = await cleanupAbandonedReports();
@@ -1358,6 +1373,8 @@ async function loop(): Promise<void> {
         // §6.3). Ходит через ту же внутреннюю ручку, что автозакрытие: у worker'а нет ни схемы
         // заявок, ни доменных правил, и заводить их здесь второй раз ради уборки незачем.
         await sweepServiceBulkSafely();
+        // Dead portal sessions: independent of every pass above, and no pass depends on it.
+        await cleanupPortalSessionsSafely();
         // Последней: она ничего не освобождает для других проходов и ни от кого не зависит.
         await cleanupTicketAttemptsSafely();
       }
