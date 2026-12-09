@@ -14,6 +14,7 @@ import {
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { byReadMode, describeReadModes, useReadModeDatabase } from './assignment-read-mode';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Четыре читателя денормализации на живой схеме и через настоящий HTTP-путь
@@ -93,7 +94,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   /** Заявка с разрезом: A до `SWITCH`, B с него; в назначении — B. */
   splitRequestId: string;
@@ -121,14 +122,8 @@ let ctx: Ctx;
 
 // ── Сцена ──
 
-async function login(app: Ctx['app']): Promise<{ authorization: string }> {
-  const res = await app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email: ADMIN_EMAIL, password: PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json().accessToken}` };
+async function login(app: Ctx['app']): Promise<RequestAuth> {
+  return (await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD })).auth();
 }
 
 /**
@@ -247,7 +242,7 @@ beforeAll(async () => {
     app,
     db,
     closeDb,
-    auth: { authorization: '' },
+    auth: { cookies: {}, headers: {} },
     adminId: admin!.id,
     splitRequestId: '',
     closedRequestId: '',
@@ -407,7 +402,7 @@ afterAll(async () => {
 // ── Запросы портала ──
 
 async function getJson<T>(url: string): Promise<T> {
-  const res = await ctx.app.inject({ method: 'GET', url, headers: ctx.auth });
+  const res = await ctx.app.inject({ method: 'GET', url, ...ctx.auth });
   expect(res.statusCode, `${url}: ${res.body}`).toBe(200);
   return res.json() as T;
 }

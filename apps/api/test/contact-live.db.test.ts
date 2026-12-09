@@ -17,6 +17,7 @@ import { issueRouteWaybill } from './waybill-issue-helper';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Контакт точки живой, адрес — снимком (план `docs/route-trips-plan.md`, Р9в и Р9г).
@@ -81,7 +82,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   objectId: string;
   objectName: string;
   vehicleId: string;
@@ -197,7 +198,7 @@ async function createType(app: Ctx['app'], auth: Ctx['auth'], kindId: string, is
   const res = await app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: auth,
+    ...auth,
     payload: {
       kindId,
       code: `${TYPE_PREFIX}_${isLinear ? 'lin' : 'plain'}`,
@@ -214,7 +215,7 @@ async function approve(request: { id: string; version: number }): Promise<number
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -226,7 +227,7 @@ async function linearInProgress(): Promise<{ id: string; version: number }> {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -245,7 +246,7 @@ async function linearInProgress(): Promise<{ id: string; version: number }> {
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -296,7 +297,7 @@ async function freightInProgress(): Promise<{ id: string; version: number; route
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'freight_transport',
       objectId: ctx.objectId,
@@ -313,7 +314,7 @@ async function freightInProgress(): Promise<{ id: string; version: number; route
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -339,7 +340,7 @@ async function planDay(requestId: string, date: string, vehicleId: string): Prom
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/days/${date}/route`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { newRoute: { vehicleId, driverPersonId: ctx.driverId } },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -354,7 +355,7 @@ async function routeCard(routeId: string): Promise<VehicleRouteDto> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-routes/${routeId}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as VehicleRouteDto;
@@ -365,7 +366,7 @@ async function requestVersion(requestId: string): Promise<number> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/${requestId}`,
-    headers: ctx.auth,
+    ...ctx.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json().version as number;
@@ -379,7 +380,7 @@ async function patchRequest(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${requestId}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { version: await requestVersion(requestId), ...payload },
   });
 }
@@ -418,13 +419,8 @@ describe.skipIf(!DB_URL)('контакт живой, адрес снимком (
     const { db, closeDb } = await import('../src/db/client');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
-    const auth = { authorization: `Bearer ${login.json().accessToken}` };
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
+    const auth = session.auth();
 
     // Машины — из справочника: их наполняют миграции, а рейс заводится только на собственную
     // активную технику грузового вида с бланком 4-П.
@@ -604,7 +600,8 @@ describe.skipIf(!DB_URL)('контакт живой, адрес снимком (
     const routeB = await planDay(request.id, ctx.dayB, ctx.otherVehicleId);
     await issueRouteWaybill({
       app: ctx.app,
-      headers: ctx.auth,
+      headers: ctx.auth.headers,
+      cookies: ctx.auth.cookies,
       routeId: routeB,
       payload: { version: (await routeCard(routeB)).version },
     });
@@ -694,7 +691,7 @@ describe.skipIf(!DB_URL)('контакт живой, адрес снимком (
     const fixed = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/objects/${ctx.objectId}`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { address: OBJECT_ADDRESS_FIXED },
     });
     expect(fixed.statusCode, fixed.body).toBe(200);
@@ -727,7 +724,7 @@ describe.skipIf(!DB_URL)('контакт живой, адрес снимком (
     const restored = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/objects/${ctx.objectId}`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { address: OBJECT_ADDRESS },
     });
     expect(restored.statusCode, restored.body).toBe(200);

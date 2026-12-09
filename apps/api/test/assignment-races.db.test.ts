@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /*
  * ФАЙЛУ НУЖНА СВОЯ БАЗА, И ОН ОПАСНЕЕ ОБЫЧНОГО db-ТЕСТА.
@@ -188,7 +189,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   userId: string;
   objectId: string;
   vehicleA: { id: string; typeId: string; kindId: string };
@@ -538,7 +539,7 @@ function previewCrew(requestId: string, body: Record<string, unknown>): Promise<
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/assignment-changes/preview`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: body,
   });
 }
@@ -547,7 +548,7 @@ function commandCrew(requestId: string, body: Record<string, unknown>): Promise<
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/assignment-changes`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: body,
   });
 }
@@ -556,7 +557,7 @@ function previewCorrection(requestId: string, body: Record<string, unknown>): Pr
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/assignment-changes/correction/preview`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: body,
   });
 }
@@ -565,7 +566,7 @@ function commandCorrection(requestId: string, body: Record<string, unknown>): Pr
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/assignment-changes/correction`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: body,
   });
 }
@@ -574,7 +575,7 @@ function approveShift(requestId: string, date: string, approved: boolean): Promi
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/shifts/${date}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved },
   });
 }
@@ -583,7 +584,7 @@ function saveShift(requestId: string, date: string, hours: number): Promise<Repl
   return ctx.app.inject({
     method: 'PUT',
     url: `/api/v1/vehicle-requests/${requestId}/shifts/${date}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { machineHours: hours, refuel: '', comment: '' },
   });
 }
@@ -592,7 +593,7 @@ function issueEsm2(requestId: string, body: Record<string, unknown>): Promise<Re
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/esm2`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: body,
   });
 }
@@ -602,7 +603,7 @@ function changeStatus(requestId: string, body: Record<string, unknown>): Promise
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${requestId}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: body,
   });
 }
@@ -612,7 +613,7 @@ function reassign(requestId: string, body: Record<string, unknown>): Promise<Rep
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${requestId}/assignment`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: body,
   });
 }
@@ -716,12 +717,7 @@ describe.skipIf(!RAW_DB_URL)('гонки дверей истории назна�
         ).rows;
 
     const app = await buildApp();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
 
     const fleet = (
       await db.execute<{ id: string; vehicle_type_id: string; kind_id: string }>(sql`
@@ -771,7 +767,7 @@ describe.skipIf(!RAW_DB_URL)('гонки дверей истории назна�
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${(login.json() as { accessToken: string }).accessToken}` },
+      auth: session.auth(),
       userId: user!.id,
       objectId: object.id,
       vehicleA: { id: vehicleA.id, typeId: vehicleA.vehicle_type_id, kindId: vehicleA.kind_id },
@@ -951,7 +947,7 @@ describe.skipIf(!RAW_DB_URL)('гонки дверей истории назна�
     const cancelled = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/waybills/${doomed.id}/cancel`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { reason: 'бланк испорчен при печати' },
     });
     expect(cancelled.statusCode, cancelled.body).toBe(200);

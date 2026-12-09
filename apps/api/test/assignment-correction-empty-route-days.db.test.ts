@@ -6,6 +6,7 @@ import { useReadModeDatabase } from './assignment-read-mode';
 // place — the config is read at import time and dies without it.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * An assignment correction whose every signed day sits in a day route is EMPTY, and the door
@@ -88,7 +89,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   objectId: string;
   /** The machine of the assignment: the order is taken into work on it. */
   vehicleId: string;
@@ -156,7 +157,7 @@ async function createLinearType(kindId: string): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       kindId,
       code: `empty_corr_${Date.now()}`,
@@ -178,7 +179,7 @@ async function orderInWork(): Promise<{ id: string; version: number }> {
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'special_equipment',
       objectId: ctx.objectId,
@@ -197,7 +198,7 @@ async function orderInWork(): Promise<{ id: string; version: number }> {
   const approved = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true, version: request.version },
   });
   expect(approved.statusCode, approved.body).toBe(200);
@@ -205,7 +206,7 @@ async function orderInWork(): Promise<{ id: string; version: number }> {
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -232,14 +233,14 @@ async function signDay(requestId: string, date: string): Promise<void> {
   const filled = await ctx.app.inject({
     method: 'PUT',
     url: `/api/v1/vehicle-requests/${requestId}/shifts/${date}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { machineHours: 11.5, refuel: '', comment: '' },
   });
   expect(filled.statusCode, filled.body).toBe(200);
   const approved = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/shifts/${date}/approval`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: { approved: true },
   });
   expect(approved.statusCode, approved.body).toBe(200);
@@ -255,7 +256,7 @@ async function planDayInRoute(requestId: string, date: string, vehicleId: string
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/vehicle-requests/${requestId}/days/${date}/route`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       newRoute: { vehicleId, driverPersonId: ctx.driverId },
       reason: 'Выезд оформляем по факту — машина отработала день',
@@ -277,7 +278,7 @@ function correctAssignment(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/assignment`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       vehicleId,
       version: request.version,
@@ -309,13 +310,8 @@ describe.skipIf(!DB_URL)('коррекция назначения при дня�
     const { db, closeDb } = await import('../src/db/client');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
-    const auth = { authorization: `Bearer ${login.json().accessToken}` };
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: PASSWORD });
+    const auth = session.auth();
 
     const vehicles = await db.execute<{ id: string; kind_id: string }>(sql`
       SELECT v.id, vt.kind_id
@@ -386,7 +382,7 @@ describe.skipIf(!DB_URL)('коррекция назначения при дня�
     const plain = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}/assignment`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { vehicleId: ctx.otherVehicleId, version: request.version },
     });
     expect(plain.statusCode, plain.body).toBe(200);

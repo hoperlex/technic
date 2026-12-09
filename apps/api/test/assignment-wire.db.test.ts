@@ -16,6 +16,7 @@ import type { db as AppDb } from '../src/db/client';
 import type * as AssignmentCommand from '../src/services/assignment-command';
 import type * as AssignmentCrew from '../src/services/assignment-crew';
 import type * as AssignmentWrite from '../src/services/assignment-write';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /*
  * ФАЙЛУ НУЖНА СВОЯ БАЗА. Здесь берётся управляющая строка модуля `FOR SHARE` (шаг 0 канона), а
@@ -77,7 +78,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   adminId: string;
   objectId: string;
   vehicleId: string;
@@ -91,13 +92,6 @@ interface Ctx {
 let ctx: Ctx;
 
 type SceneTx = Parameters<Parameters<(typeof AppDb)['transaction']>[0]>[0];
-
-/** Свой адрес на каждый запрос: вход ограничен попытками с одного IP. */
-let requestNo = 0;
-const nextAddress = (): string => {
-  requestNo += 1;
-  return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-};
 
 beforeAll(async () => {
   if (!DB_URL) return;
@@ -156,19 +150,13 @@ beforeAll(async () => {
 
   const { buildApp } = await import('../src/app');
   const app = await buildApp();
-  const login = await app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    remoteAddress: nextAddress(),
-    payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
+  const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
 
   ctx = {
     app,
     db,
     closeDb,
-    auth: { authorization: `Bearer ${login.json().accessToken}` },
+    auth: session.auth(),
     adminId: admin.id!,
     objectId: object.id!,
     vehicleId: vehicle.id!,
@@ -453,7 +441,7 @@ describe.skipIf(!DB_URL)('ремонт истории по заявке в `empt
     const preview = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${requestId}/assignment-changes/repair/preview`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         mode: 'repair',
         version: 0,
@@ -486,7 +474,7 @@ describe.skipIf(!DB_URL)('ремонт истории по заявке в `empt
     const res = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${requestId}/assignment-changes/repair`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         mode: 'repair',
         version: 0,
@@ -573,7 +561,7 @@ describe.skipIf(!DB_URL)('восстановление из архива (Р28)'
     const res = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${requestId}/restore`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 
     expect(res.statusCode, res.body).toBe(200);
@@ -600,7 +588,7 @@ describe.skipIf(!DB_URL)('восстановление из архива (Р28)'
     const res = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${requestId}/restore`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 
     // Отказов эта дверь не добавляет: чинит такую историю ремонт, и держать заявку в архиве из-за
@@ -622,7 +610,7 @@ describe.skipIf(!DB_URL)('восстановление из архива (Р28)'
     const res = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/vehicle-requests/${request!.id}/restore`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 
     expect(res.statusCode, res.body).toBe(200);

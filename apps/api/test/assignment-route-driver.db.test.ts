@@ -9,6 +9,7 @@ import { issueRouteWaybill } from './waybill-issue-helper';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Водитель готового рейса при смене назначенной техники (ADR 0048).
@@ -56,7 +57,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  admin: { authorization: string };
+  admin: RequestAuth;
   objectId: string;
   objectAddress: string;
   /** Две свои грузовые машины: смена техники — это переезд между их рейсами. */
@@ -169,7 +170,7 @@ async function createType(kindId: string): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-types',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       kindId,
       code: TYPE_CODE,
@@ -186,7 +187,7 @@ async function approve(request: { id: string; version: number }): Promise<number
   const res = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/approval`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: { approved: true, version: request.version },
   });
   expect(res.statusCode, res.body).toBe(200);
@@ -204,7 +205,7 @@ async function freightInProgress(
   const created = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       requestType: 'freight_transport',
       objectId: ctx.objectId,
@@ -234,7 +235,7 @@ async function freightInProgress(
   const confirmed = await ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${request.id}/status`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       status: 'confirmed',
       comment: '',
@@ -263,7 +264,7 @@ async function changeAssignment(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${requestId}/assignment`,
-    headers: ctx.admin,
+    ...ctx.admin,
     payload: {
       pricePerHour: null,
       pricePerShift: null,
@@ -318,13 +319,7 @@ describe.skipIf(!DB_URL)('водитель целевого рейса при с
     const app = await buildApp();
 
     const login = async (email: string) => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     };
 
     const freight = await db.execute<{ id: string; kind_id: string }>(sql`
@@ -516,7 +511,8 @@ describe.skipIf(!DB_URL)('водитель целевого рейса при с
     // Лист выписан — рейс замер: расходиться с выданной бумагой смена водителя не вправе.
     await issueRouteWaybill({
       app: ctx.app,
-      headers: ctx.admin,
+      headers: ctx.admin.headers,
+      cookies: ctx.admin.cookies,
       routeId: target.routeId,
       payload: { version: (await routeRow(target.routeId)).version },
     });
