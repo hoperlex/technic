@@ -14,6 +14,7 @@ import type { db as AppDb } from '../src/db/client';
 import type { Principal } from '../src/auth/principal';
 import type * as RepeatService from '../src/services/service-request-repeat';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * "OTHER REQUESTS ON THE SAME UNIT WITHIN THE WINDOW" — the rule of ADR 0259, which changes ADR 0170.
@@ -82,9 +83,7 @@ const EQUIPMENT = '/api/v1/office-equipment';
  */
 const WINDOW_DAYS = SERVICE_REQUEST_REPEAT_WINDOW_DEFAULT_DAYS;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -165,7 +164,7 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: auth,
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload === undefined ? {} : { payload }),
   });
@@ -433,14 +432,7 @@ describe.skipIf(!DB_URL)('other requests on the same unit within the window (ADR
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,

@@ -9,6 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as ServiceMail from '../src/services/service-request-mail';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * ЗАЯВКА С ПУСТЫМ ПРЕДМЕТОМ ЧИТАЕТСЯ ВСЕМИ РУЧКАМИ (Р8 плана
@@ -44,9 +45,7 @@ const DB_URL = process.env.TEST_DATABASE_URL;
 const RUN = randomUUID().slice(0, 8);
 const PASSWORD = 'db-test-password-123';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -118,7 +117,7 @@ function inject(
   return ctx.app.inject({
     method,
     url,
-    headers: auth,
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload ? { payload } : {}),
   });
@@ -218,14 +217,7 @@ describe.skipIf(!DB_URL)('заявка с пустым предметом: се�
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
 
     ctx = {

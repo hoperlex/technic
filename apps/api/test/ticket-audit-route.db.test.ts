@@ -17,6 +17,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as DbSchema from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Ручки аудита распознавания на живом приложении (ADR 0137, план
@@ -72,7 +73,7 @@ const PERIOD = { from: '2026-08-01', to: '2026-08-31' };
 
 interface Person {
   id: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
   permissions: string[];
 }
 
@@ -114,14 +115,7 @@ function prepareEnv(databaseUrl: string): void {
   process.env.MAIL_ENABLED ??= 'false';
 }
 
-/** Свой адрес на запрос: вход ограничен десятью попытками в минуту с адреса. */
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
-/** Учётка с настоящим входом: право проверяет страж, а он читает субъекта из живого токена. */
+/** An account with a real sign-in: the guard checks the right and reads the subject from a live session. */
 async function newPerson(tag: string, role: Role): Promise<Person> {
   const { hashPassword } = await import('../src/auth/password');
   const email = `audit-route-${RUN}-${tag}@example.invalid`;
@@ -138,24 +132,24 @@ async function newPerson(tag: string, role: Role): Promise<Person> {
       emailVerifiedAt: new Date(),
     })
     .returning({ id: ctx.schema.users.id });
-  return { id: created!.id, auth: { authorization: '' }, permissions: [] };
+  return { id: created!.id, auth: { cookies: {}, headers: {} }, permissions: [] };
 }
 
 /**
- * Вход отдельным шагом, а не внутри заведения учётки: наборы выдаются между тем и другим, а ответ
- * входа несёт эффективные права — ими и проверяется, что субъект собрался тем, чем задумано.
+ * Sign-in as a separate step, not inside account creation: grants are assigned between the two, and
+ * the user the session answers with carries the effective permissions — they prove the subject was
+ * assembled as intended. The cookie helper does not expose the sign-in body, so the same user is
+ * read from `/auth/me` under the new session.
  */
 async function login(person: Person, tag: string): Promise<void> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    remoteAddress: nextAddress(),
-    payload: { email: `audit-route-${RUN}-${tag}@example.invalid`, password: PASSWORD },
+  const session = await loginWithCookies(ctx.app, {
+    email: `audit-route-${RUN}-${tag}@example.invalid`,
+    password: PASSWORD,
   });
-  expect(res.statusCode, res.body).toBe(200);
-  const body = res.json() as { accessToken: string; user: { permissions: string[] } };
-  person.auth = { authorization: `Bearer ${body.accessToken}` };
-  person.permissions = body.user.permissions;
+  person.auth = session.auth();
+  const me = await ctx.app.inject({ method: 'GET', url: '/api/v1/auth/me', ...person.auth });
+  expect(me.statusCode, me.body).toBe(200);
+  person.permissions = me.json<{ permissions: string[] }>().permissions;
 }
 
 /** Идентификатор системного набора по коду — его завела миграция 0211, а не тест. */
@@ -253,7 +247,7 @@ async function summaryOf(
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waste-requests/ticket-audit/summary?${query}`,
-    headers: person.auth,
+    ...person.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as TicketAuditSummaryDto;
@@ -266,7 +260,7 @@ async function cohortsOf(
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waste-requests/ticket-audit/cohorts?${query}`,
-    headers: person.auth,
+    ...person.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as TicketAuditCohortsDto;
@@ -276,7 +270,7 @@ async function eventsOf(person: Person, query: string): Promise<TicketAuditEvent
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waste-requests/ticket-audit/events?${query}`,
-    headers: person.auth,
+    ...person.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as TicketAuditEventsDto;
@@ -289,7 +283,7 @@ async function accuracyOf(
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waste-requests/ticket-audit/blind?${query}`,
-    headers: person.auth,
+    ...person.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as TicketAuditAccuracyDto;
@@ -300,7 +294,7 @@ async function operationsOf(person: Person): Promise<TicketAuditOperationsDto> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: '/api/v1/waste-requests/ticket-audit/operations',
-    headers: person.auth,
+    ...person.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as TicketAuditOperationsDto;
@@ -316,7 +310,7 @@ async function exportOf(person: Person, query: string) {
   return ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waste-requests/ticket-audit/events.csv?${query}`,
-    headers: person.auth,
+    ...person.auth,
   });
 }
 
@@ -552,7 +546,7 @@ describe.skipIf(!DB_URL)('ручки аудита распознавания', (
     const res = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waste-requests/ticket-audit/summary?from=${PERIOD.from}&to=${PERIOD.to}`,
-      headers: ctx.reviewer.auth,
+      ...ctx.reviewer.auth,
     });
     expect(res.statusCode, res.body).toBe(403);
   });
@@ -564,14 +558,14 @@ describe.skipIf(!DB_URL)('ручки аудита распознавания', (
     const quarter = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/waste-requests/ticket-audit/summary?from=2026-07-01&to=2026-09-30',
-      headers: ctx.auditor.auth,
+      ...ctx.auditor.auth,
     });
     expect(quarter.statusCode, quarter.body).toBe(200);
 
     const tooLong = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/waste-requests/ticket-audit/summary?from=2026-07-01&to=2026-10-01',
-      headers: ctx.auditor.auth,
+      ...ctx.auditor.auth,
     });
     expect(tooLong.statusCode, tooLong.body).toBe(400);
     // Отказ обязан называть предел: «некорректный запрос» не говорит человеку, что укоротить.
@@ -597,7 +591,7 @@ describe.skipIf(!DB_URL)('ручки аудита распознавания', (
     const missing = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waste-requests/${randomUUID()}/tickets`,
-      headers: ctx.auditor.auth,
+      ...ctx.auditor.auth,
     });
     expect(missing.statusCode, missing.body).toBe(404);
 
@@ -606,7 +600,7 @@ describe.skipIf(!DB_URL)('ручки аудита распознавания', (
     const single = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/waste-requests/ticket-audit',
-      headers: ctx.auditor.auth,
+      ...ctx.auditor.auth,
     });
     // 400 — отказ схемы `:id`: «ticket-audit» не читается как идентификатор. Не 404 и не сводка.
     expect(single.statusCode).toBe(400);
@@ -621,7 +615,7 @@ describe.skipIf(!DB_URL)('ручки аудита распознавания', (
     const card = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waste-requests/${ctx.foreignRequestId}`,
-      headers: ctx.scoped.auth,
+      ...ctx.scoped.auth,
     });
     expect(card.statusCode, card.body).toBe(403);
 
@@ -671,7 +665,7 @@ describe.skipIf(!DB_URL)('ручки аудита распознавания', (
     const res = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waste-requests/ticket-audit/cohorts?from=${PERIOD.from}&to=${PERIOD.to}`,
-      headers: ctx.reviewer.auth,
+      ...ctx.reviewer.auth,
     });
     expect(res.statusCode, res.body).toBe(403);
   });
@@ -683,14 +677,14 @@ describe.skipIf(!DB_URL)('ручки аудита распознавания', (
     const quarter = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/waste-requests/ticket-audit/cohorts?from=2026-07-01&to=2026-09-30',
-      headers: ctx.auditor.auth,
+      ...ctx.auditor.auth,
     });
     expect(quarter.statusCode, quarter.body).toBe(200);
 
     const tooLong = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/waste-requests/ticket-audit/cohorts?from=2026-07-01&to=2026-10-01',
-      headers: ctx.auditor.auth,
+      ...ctx.auditor.auth,
     });
     expect(tooLong.statusCode, tooLong.body).toBe(400);
     expect(String((tooLong.json() as { message: string }).message)).toContain('92');
@@ -761,7 +755,7 @@ describe.skipIf(!DB_URL)('ручки аудита распознавания', (
     const res = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waste-requests/ticket-audit/events?from=${PERIOD.from}&to=${PERIOD.to}`,
-      headers: ctx.reviewer.auth,
+      ...ctx.reviewer.auth,
     });
     expect(res.statusCode, res.body).toBe(403);
   });
@@ -993,7 +987,7 @@ describe.skipIf(!DB_URL)('ручки аудита распознавания', (
     const res = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/waste-requests/ticket-audit/blind?from=${PERIOD.from}&to=${PERIOD.to}`,
-      headers: ctx.reviewer.auth,
+      ...ctx.reviewer.auth,
     });
     expect(res.statusCode, res.body).toBe(403);
   });
@@ -1004,14 +998,14 @@ describe.skipIf(!DB_URL)('ручки аудита распознавания', (
     const quarter = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/waste-requests/ticket-audit/blind?from=2026-07-01&to=2026-09-30',
-      headers: ctx.auditor.auth,
+      ...ctx.auditor.auth,
     });
     expect(quarter.statusCode, quarter.body).toBe(200);
 
     const tooLong = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/waste-requests/ticket-audit/blind?from=2026-07-01&to=2026-10-01',
-      headers: ctx.auditor.auth,
+      ...ctx.auditor.auth,
     });
     expect(tooLong.statusCode, tooLong.body).toBe(400);
     // Отказ обязан называть предел: «некорректный запрос» не говорит человеку, что укоротить.
@@ -1054,7 +1048,7 @@ describe.skipIf(!DB_URL)('ручки аудита распознавания', (
     const res = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/waste-requests/ticket-audit/operations',
-      headers: ctx.reviewer.auth,
+      ...ctx.reviewer.auth,
     });
     expect(res.statusCode, res.body).toBe(403);
   });
@@ -1066,7 +1060,7 @@ describe.skipIf(!DB_URL)('ручки аудита распознавания', (
     const withPeriod = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/waste-requests/ticket-audit/operations?from=2026-07-01&to=2026-07-31',
-      headers: ctx.auditor.auth,
+      ...ctx.auditor.auth,
     });
     expect(withPeriod.statusCode, withPeriod.body).toBe(400);
 
@@ -1083,7 +1077,7 @@ describe.skipIf(!DB_URL)('ручки аудита распознавания', (
     const alien = await ctx.app.inject({
       method: 'GET',
       url: '/api/v1/waste-requests/ticket-audit/operations?days=30',
-      headers: ctx.auditor.auth,
+      ...ctx.auditor.auth,
     });
     expect(alien.statusCode, alien.body).toBe(400);
   });

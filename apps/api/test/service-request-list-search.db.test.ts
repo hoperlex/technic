@@ -9,6 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * THE LIST'S FREE-TEXT SEARCH AND THE STATUS SET (ADR 0252, customer remarks 1 and 6).
@@ -56,9 +57,7 @@ const EQUIPMENT = '/api/v1/office-equipment';
 /** A purely numeric inventory number: the usual kind, and the one the old number-only branch lost. */
 const NUMERIC_INVENTORY = '90817';
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Fixture {
   /** Created by the admin, no executors: «Новая». The unit carries the numeric inventory number. */
@@ -117,7 +116,7 @@ function inject(method: 'GET' | 'POST', url: string, auth: Auth, payload?: unkno
   return ctx.app.inject({
     method,
     url,
-    headers: { ...auth },
+    ...auth,
     remoteAddress: nextAddress(),
     ...(payload === undefined ? {} : { payload }),
   });
@@ -239,14 +238,7 @@ describe.skipIf(!DB_URL)('список заявок: свободный поис
     await app.ready();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const adminAuth = await login(adminUser.email);
     const authorAuth = await login(author.email);

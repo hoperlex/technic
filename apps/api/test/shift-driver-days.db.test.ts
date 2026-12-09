@@ -23,6 +23,7 @@ import type * as DaysNs from '../src/services/vehicle-request-days';
 import type * as AssignmentShiftsNs from '../src/services/assignment-shifts';
 import type * as AggregateNs from '../src/services/readings-aggregate';
 import type * as GarageNs from '../src/services/garage';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * The request shift table reading the driver's readings (readings-shifts-merge plan §6, ADR 0184
@@ -66,9 +67,7 @@ const ago = (days: number): string => shiftDateKey(TODAY, -days);
 const weekday = (index: number): string => shiftDateKey(weekStartKey(ago(13)), index);
 const STAFF = { mode: 'staff' as const };
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
@@ -140,13 +139,7 @@ async function userWithRole(email: string, role: 'admin' | 'observer'): Promise<
 }
 
 async function login(email: string): Promise<Auth> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json().accessToken}` };
+  return (await loginWithCookies(ctx.app, { email, password: PASSWORD })).auth();
 }
 
 function inject(
@@ -155,7 +148,7 @@ function inject(
   payload?: unknown,
   auth: Auth = ctx.admin,
 ): Promise<LightMyRequestResponse> {
-  return ctx.app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...auth, ...(payload ? { payload } : {}) });
 }
 
 async function expectStatus(
@@ -453,8 +446,8 @@ describe.skipIf(!DB_URL)('смены заявки по показаниям во
       aggregate,
       garage,
       closeDb,
-      admin: { authorization: '' },
-      observer: { authorization: '' },
+      admin: { cookies: {}, headers: {} },
+      observer: { cookies: {}, headers: {} },
       adminId: '',
       objectId: object.rows[0]!.id,
       typeId: types.rows[0].id,

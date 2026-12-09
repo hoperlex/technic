@@ -7,6 +7,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as ServiceMail from '../src/services/service-request-mail';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Письма по заявке на обслуживание (план `docs/office-equipment-mail-and-history-plan.md`,
@@ -53,9 +54,7 @@ const CONTRACTOR_MAILBOX = `contractor-${RUN}@example.invalid`;
 /** Тот же ящик у компании, за которой нет ни одной учётки: единственный адресат её заданий. */
 const MAILBOX_ONLY_CONTRACTOR = `contractor-solo-${RUN}@example.invalid`;
 
-interface Auth {
-  authorization: string;
-}
+type Auth = RequestAuth;
 
 /** Учётка фикстуры: письмо о назначении адресуется людям, и одного адреса ему мало — нужен id. */
 interface Person {
@@ -133,19 +132,13 @@ async function migrate(databaseUrl: string): Promise<void> {
   }
 }
 
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.30.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 function inject(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   url: string,
   auth: Auth,
   payload?: unknown,
 ) {
-  return ctx.app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
+  return ctx.app.inject({ method, url, ...auth, ...(payload ? { payload } : {}) });
 }
 
 /**
@@ -264,14 +257,7 @@ describe.skipIf(!DB_URL)('письма службе по заявке (жива�
 
     const app = await buildApp();
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
 
     const serviceCounterpartyId = await makeService(
@@ -689,7 +675,7 @@ describe.skipIf(!DB_URL)('письма службе по заявке (жива�
     const removed = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/admin/mail/recipients/${copyRecipientId}`,
-      headers: ctx.admin,
+      ...ctx.admin,
     });
     expect(removed.statusCode).toBe(204);
     // Ключ снятой копии из выборки не убирается намеренно: письма по ней уже составлены, и после

@@ -15,6 +15,7 @@ import type { InjectOptions, LightMyRequestResponse } from 'fastify';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import { officeEquipmentModelId } from './office-equipment-model';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Прямая ссылка на документ заявки на обслуживание оргтехники — §7.3 плана
@@ -55,7 +56,7 @@ const PASSWORD = 'db-test-password-123';
 /** Префикс ключей объектов: по нему же уборка находит файлы, включая оставленные падением. */
 const KEY_PREFIX = `srfa/${RUN}/`;
 
-type Auth = { authorization: string };
+type Auth = RequestAuth;
 
 interface TestUser {
   id: string;
@@ -152,7 +153,7 @@ function inject(
   auth: Auth,
   payload?: unknown,
 ): Promise<LightMyRequestResponse> {
-  const options: InjectOptions = { method, url, headers: auth, remoteAddress: nextAddress() };
+  const options: InjectOptions = { method, url, ...auth, remoteAddress: nextAddress() };
   if (payload !== undefined) options.payload = payload as InjectOptions['payload'];
   return ctx.app.inject(options);
 }
@@ -473,14 +474,7 @@ describe.skipIf(!DB_URL)('прямая ссылка на документ зая
     const app = await buildApp();
 
     async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
     const withAuth = async (u: { id: string; email: string }): Promise<TestUser> => ({
       ...u,
@@ -702,8 +696,8 @@ describe.skipIf(!DB_URL)('прямая ссылка на документ зая
     );
 
     /*
-     * Снятие назначения закрывает и первый счёт — тем же токеном, без перелогина: аудитория
-     * считается на каждом запросе, а не запекается во вход.
+     * Removing the assignment closes the first invoice too — under the same session, without a new
+     * sign-in: the audience is computed on every request, not baked into the sign-in.
      *
      * Снимается исполнитель ПЕРЕДАЧЕЙ подрядчику, а не пустым составом: взятую в работу заявку
      * нельзя оставить вовсе без исполнителя (422 «Назначьте хотя бы одного»), и «сняли» на практике

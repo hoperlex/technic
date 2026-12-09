@@ -20,6 +20,7 @@ import { readWorkbook, type SheetOutput } from '../src/lib/xlsx';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Monthly waste statistics with the snow kind (snow-removal plan, S7, S8, §3.4).
@@ -70,10 +71,10 @@ interface Ctx {
   db: typeof AppDb;
   schema: typeof SchemaNs;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
-  siteAuth: { authorization: string };
-  emptyScopeAuth: { authorization: string };
-  operatorAuth: { authorization: string };
+  auth: RequestAuth;
+  siteAuth: RequestAuth;
+  emptyScopeAuth: RequestAuth;
+  operatorAuth: RequestAuth;
   adminId: string;
   site: Record<'a' | 'b' | 'c' | 'd', string>;
   garbageTypeId: string;
@@ -275,16 +276,19 @@ async function seedScan(
  * The snow kind is served only to a client that declares the capability (plan §3.5); the garbage
  * kind and a bare `?month=` need no header, and a few calls below go without it on purpose.
  */
-async function stats(
-  query: string,
-  auth: { authorization: string } = ctx.auth,
-): Promise<WasteStatsDto> {
+async function stats(query: string, auth: RequestAuth = ctx.auth): Promise<WasteStatsDto> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/waste-requests/stats?${query}`,
-    headers: query.includes('kind=snow')
-      ? { ...auth, [WASTE_REQUEST_CAPABILITY_HEADER]: WASTE_REQUEST_CAPABILITY_SNOW }
-      : auth,
+    ...auth,
+    ...(query.includes('kind=snow')
+      ? {
+          headers: {
+            ...auth.headers,
+            [WASTE_REQUEST_CAPABILITY_HEADER]: WASTE_REQUEST_CAPABILITY_SNOW,
+          },
+        }
+      : {}),
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as WasteStatsDto;
@@ -358,14 +362,8 @@ describe.skipIf(!DB_URL)('вывоз снега: статистика за от�
 
     const app = await buildApp();
     await app.ready();
-    const login = async (email: string): Promise<{ authorization: string }> => {
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email, password: PASSWORD },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+    const login = async (email: string): Promise<RequestAuth> => {
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     };
 
     ctx = {
@@ -649,7 +647,7 @@ describe.skipIf(!DB_URL)('вывоз снега: статистика за от�
       const bare = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/waste-requests/stats?month=${MONTH}&kind=snow`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(bare.statusCode, bare.body).toBe(426);
       expect((await stats(`month=${MONTH}`)).kind).toBe('waste');
@@ -660,7 +658,7 @@ describe.skipIf(!DB_URL)('вывоз снега: статистика за от�
       const res = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/waste-requests/stats?month=${MONTH}&kind=metal`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(res.statusCode, res.body).toBe(400);
     });
@@ -792,7 +790,7 @@ describe.skipIf(!DB_URL)('вывоз снега: статистика за от�
         const res = await ctx.app.inject({
           method: 'GET',
           url: `/api/v1/waste-requests/stats?month=${MONTH}${kind}`,
-          headers: ctx.operatorAuth,
+          ...ctx.operatorAuth,
         });
         expect(res.statusCode, res.body).toBe(403);
         expect(res.json().message).toContain('область ограничена');
@@ -956,7 +954,7 @@ describe.skipIf(!DB_URL)('вывоз снега: статистика за от�
       const res = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/analytics/summary?${period}`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(res.statusCode, res.body).toBe(200);
       return res.json() as AnalyticsSummaryDto;
@@ -967,7 +965,7 @@ describe.skipIf(!DB_URL)('вывоз снега: статистика за от�
       const res = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/analytics/export?${period}`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(res.statusCode, res.body).toBe(200);
       return readWorkbook(new Uint8Array(res.rawPayload));
