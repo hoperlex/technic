@@ -5,6 +5,7 @@ import { moscowDateKeyOf, shiftDateKey } from '@technic/contracts';
 import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { closeDb as CloseDb } from '../src/db/client';
+import { loginWithCookies, type CookieSession, type RequestAuth } from './cookie-session';
 
 const SERVER_URL = process.env.TEST_DATABASE_URL;
 const DB_NAME = 'technic_receipt_http_' + randomUUID().replaceAll('-', '').slice(0, 12);
@@ -21,7 +22,7 @@ const PASSWORD = 'db-test-password-123';
 
 let app: Awaited<ReturnType<typeof buildApp>> | null = null;
 let closeDb: typeof CloseDb | null = null;
-let authorization = '';
+let session: CookieSession | null = null;
 let objectId = '';
 let vehicleTypeId = '';
 let vehicleCategoryId: string | null = null;
@@ -41,11 +42,9 @@ function body(dateFrom: string): Record<string, unknown> {
   };
 }
 
-function headers(key?: string): Record<string, string> {
-  return {
-    authorization,
-    ...(key ? { 'idempotency-key': key } : {}),
-  };
+/** Cookies and headers of the file's admin session, plus the idempotency key when one is given. */
+function actorFor(key?: string): RequestAuth {
+  return session!.auth({ headers: key ? { 'idempotency-key': key } : {} });
 }
 
 function freightBody(label: string, amount: number): Record<string, unknown> {
@@ -188,13 +187,7 @@ beforeAll(async () => {
 
   const { buildApp } = await import('../src/app');
   app = await buildApp();
-  const login = await app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email: EMAIL, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  authorization = `Bearer ${login.json().accessToken}`;
+  session = await loginWithCookies(app, { email: EMAIL, password: PASSWORD });
 }, 120_000);
 
 afterAll(async () => {
@@ -230,14 +223,14 @@ describe.skipIf(!SERVER_URL)('Vehicle Request receipt HTTP protocol', () => {
     const created = await app!.inject({
       method: 'POST',
       url: KEYED,
-      headers: headers(key),
+      ...actorFor(key),
       payload: submitted,
     });
     expect(created.statusCode, created.body).toBe(201);
     const repeated = await app!.inject({
       method: 'POST',
       url: KEYED,
-      headers: headers(key),
+      ...actorFor(key),
       payload: submitted,
     });
     expect(repeated.statusCode, repeated.body).toBe(200);
@@ -245,7 +238,7 @@ describe.skipIf(!SERVER_URL)('Vehicle Request receipt HTTP protocol', () => {
     const reconciled = await app!.inject({
       method: 'POST',
       url: RECONCILE,
-      headers: headers(key),
+      ...actorFor(key),
       payload: { originalBody: submitted },
     });
     expect(reconciled.statusCode, reconciled.body).toBe(200);
@@ -259,28 +252,28 @@ describe.skipIf(!SERVER_URL)('Vehicle Request receipt HTTP protocol', () => {
     const keyed = await app!.inject({
       method: 'POST',
       url: KEYED,
-      headers: headers(key),
+      ...actorFor(key),
       payload: correction,
     });
     expect(keyed.statusCode, keyed.body).toBe(422);
     const reconcile = await app!.inject({
       method: 'POST',
       url: RECONCILE,
-      headers: headers(key),
+      ...actorFor(key),
       payload: { originalBody: correction },
     });
     expect(reconcile.statusCode, reconcile.body).toBe(422);
     const missingKey = await app!.inject({
       method: 'POST',
       url: KEYED,
-      headers: headers(),
+      ...actorFor(),
       payload: submitted,
     });
     expect(missingKey.statusCode, missingKey.body).toBe(422);
     const legacy = await app!.inject({
       method: 'POST',
       url: ROOT,
-      headers: headers(),
+      ...actorFor(),
       payload: submitted,
     });
     expect(legacy.statusCode, legacy.body).toBe(201);
@@ -292,14 +285,14 @@ describe.skipIf(!SERVER_URL)('Vehicle Request receipt HTTP protocol', () => {
     const rejected = await app!.inject({
       method: 'POST',
       url: KEYED,
-      headers: headers(key),
+      ...actorFor(key),
       payload: rejectedBody,
     });
     expect([400, 422]).toContain(rejected.statusCode);
     const resolved = await app!.inject({
       method: 'POST',
       url: RECONCILE,
-      headers: headers(key),
+      ...actorFor(key),
       payload: { originalBody: rejectedBody },
     });
     expect(resolved.statusCode, resolved.body).toBe(200);
@@ -309,14 +302,14 @@ describe.skipIf(!SERVER_URL)('Vehicle Request receipt HTTP protocol', () => {
     const oldKey = await app!.inject({
       method: 'POST',
       url: KEYED,
-      headers: headers(key),
+      ...actorFor(key),
       payload: body(shiftDateKey(moscowDateKeyOf(new Date()), 3)),
     });
     expect(oldKey.statusCode, oldKey.body).toBe(409);
     const corrected = await app!.inject({
       method: 'POST',
       url: KEYED,
-      headers: headers(nextKey),
+      ...actorFor(nextKey),
       payload: body(shiftDateKey(moscowDateKeyOf(new Date()), 3)),
     });
     expect(corrected.statusCode, corrected.body).toBe(201);
@@ -329,21 +322,16 @@ describe.skipIf(!SERVER_URL)('Vehicle Request receipt HTTP protocol', () => {
     await blocker.connect();
     let first: Promise<Awaited<ReturnType<NonNullable<typeof app>['inject']>>> | null = null;
     try {
-      const login = await app!.inject({
-        method: 'POST',
-        url: '/api/v1/auth/login',
-        payload: { email: EMAIL, password: PASSWORD },
+      // Signed in again under the faked clock, as before: the session is stamped with the pinned
+      // date, not with the date the file started on.
+      const actor = (await loginWithCookies(app!, { email: EMAIL, password: PASSWORD })).auth({
+        headers: { 'idempotency-key': randomUUID() },
       });
-      expect(login.statusCode, login.body).toBe(200);
-      const actorHeaders = {
-        authorization: `Bearer ${login.json().accessToken}`,
-        'idempotency-key': randomUUID(),
-      };
       const submitted = body('2026-10-15');
       await blocker.query('BEGIN');
       await blocker.query('LOCK TABLE vehicle_requests IN ACCESS EXCLUSIVE MODE');
       first = app!
-        .inject({ method: 'POST', url: KEYED, headers: actorHeaders, payload: submitted })
+        .inject({ method: 'POST', url: KEYED, ...actor, payload: submitted })
         .then((response) => response);
       let waiting = false;
       for (let attempt = 0; attempt < 100; attempt++) {
@@ -364,7 +352,7 @@ describe.skipIf(!SERVER_URL)('Vehicle Request receipt HTTP protocol', () => {
       const refused = await app!.inject({
         method: 'POST',
         url: KEYED,
-        headers: actorHeaders,
+        ...actor,
         payload: { ...submitted, responsiblePhone: null },
       });
       expect([400, 422], refused.body).toContain(refused.statusCode);
@@ -374,7 +362,7 @@ describe.skipIf(!SERVER_URL)('Vehicle Request receipt HTTP protocol', () => {
       const repeated = await app!.inject({
         method: 'POST',
         url: KEYED,
-        headers: actorHeaders,
+        ...actor,
         payload: submitted,
       });
       expect(repeated.statusCode, repeated.body).toBe(200);
@@ -382,7 +370,8 @@ describe.skipIf(!SERVER_URL)('Vehicle Request receipt HTTP protocol', () => {
       const newAttempt = await app!.inject({
         method: 'POST',
         url: KEYED,
-        headers: { ...actorHeaders, 'idempotency-key': randomUUID() },
+        ...actor,
+        headers: { ...actor.headers, 'idempotency-key': randomUUID() },
         payload: submitted,
       });
       expect([400, 422], newAttempt.body).toContain(newAttempt.statusCode);
@@ -400,7 +389,7 @@ describe.skipIf(!SERVER_URL)('Vehicle Request reconciliation by key', () => {
     app!.inject({
       method: 'POST',
       url: RECONCILE,
-      headers: headers(key),
+      ...actorFor(key),
       payload: { originalBody, ...extra },
     });
 
@@ -411,7 +400,7 @@ describe.skipIf(!SERVER_URL)('Vehicle Request reconciliation by key', () => {
     const refused = await app!.inject({
       method: 'POST',
       url: KEYED,
-      headers: headers(key),
+      ...actorFor(key),
       payload: frozen,
     });
     expect(refused.statusCode, refused.body).toBe(400);
@@ -431,7 +420,7 @@ describe.skipIf(!SERVER_URL)('Vehicle Request reconciliation by key', () => {
     const lateOld = await app!.inject({
       method: 'POST',
       url: KEYED,
-      headers: headers(key),
+      ...actorFor(key),
       payload: freightBody(label, 12),
     });
     expect(lateOld.statusCode, lateOld.body).toBe(409);
@@ -444,7 +433,7 @@ describe.skipIf(!SERVER_URL)('Vehicle Request reconciliation by key', () => {
     const corrected = await app!.inject({
       method: 'POST',
       url: KEYED,
-      headers: headers(nextKey),
+      ...actorFor(nextKey),
       payload: freightBody(label, 12),
     });
     expect(corrected.statusCode, corrected.body).toBe(201);
@@ -484,7 +473,7 @@ describe.skipIf(!SERVER_URL)('Vehicle Request reconciliation by key', () => {
     const created = await app!.inject({
       method: 'POST',
       url: KEYED,
-      headers: headers(key),
+      ...actorFor(key),
       payload: sent,
     });
     expect(created.statusCode, created.body).toBe(201);
@@ -510,7 +499,7 @@ describe.skipIf(!SERVER_URL)('Vehicle Request reconciliation by key', () => {
     const created = await app!.inject({
       method: 'POST',
       url: KEYED,
-      headers: headers(key),
+      ...actorFor(key),
       payload: submitted,
     });
     expect(created.statusCode, created.body).toBe(201);
@@ -553,14 +542,14 @@ describe.skipIf(!SERVER_URL)('Vehicle Request reconciliation by key', () => {
     const absent = await app!.inject({
       method: 'POST',
       url: RECONCILE,
-      headers: headers(),
+      ...actorFor(),
       payload: { originalBody: valid },
     });
     expect(absent.statusCode, absent.body).toBe(422);
     const absentInvalid = await app!.inject({
       method: 'POST',
       url: RECONCILE,
-      headers: headers(),
+      ...actorFor(),
       payload: { originalBody: { ...valid, responsiblePhone: '123' } },
     });
     expect(absentInvalid.statusCode, absentInvalid.body).toBe(422);
@@ -582,15 +571,9 @@ describe.skipIf(!SERVER_URL)('Vehicle Request reconciliation by key', () => {
       role: 'admin',
       isActive: true,
     });
-    const login = await app!.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: otherEmail, password: PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
-    const foreign = {
-      authorization: `Bearer ${login.json().accessToken}`,
-    };
+    const foreign = (
+      await loginWithCookies(app!, { email: otherEmail, password: PASSWORD })
+    ).auth();
     const invalid = {
       ...body(shiftDateKey(moscowDateKeyOf(new Date()), 3)),
       responsiblePhone: '123',
@@ -600,7 +583,7 @@ describe.skipIf(!SERVER_URL)('Vehicle Request reconciliation by key', () => {
     const created = await app!.inject({
       method: 'POST',
       url: KEYED,
-      headers: headers(committedKey),
+      ...actorFor(committedKey),
       payload: body(shiftDateKey(moscowDateKeyOf(new Date()), 3)),
     });
     expect(created.statusCode, created.body).toBe(201);
@@ -615,7 +598,8 @@ describe.skipIf(!SERVER_URL)('Vehicle Request reconciliation by key', () => {
       const refused = await app!.inject({
         method: 'POST',
         url: RECONCILE,
-        headers: { ...foreign, 'idempotency-key': key },
+        ...foreign,
+        headers: { ...foreign.headers, 'idempotency-key': key },
         payload: { originalBody: invalid },
       });
       expect(refused.statusCode, refused.body).toBe(409);
@@ -681,7 +665,7 @@ describe.skipIf(!SERVER_URL)('ordinary request receipt HTTP replays', () => {
         app!.inject({
           method: 'POST',
           url: scenario.url,
-          headers: headers(key),
+          ...actorFor(key),
           payload: bodyToSend,
         });
       const [left, right] = await Promise.all([send(payload), send(payload)]);
@@ -725,7 +709,7 @@ describe.skipIf(!SERVER_URL)('ordinary request receipt HTTP replays', () => {
         await blocker.query('BEGIN');
         await blocker.query('LOCK TABLE request_create_attempts IN ACCESS EXCLUSIVE MODE');
         first = app!
-          .inject({ method: 'POST', url: scenario.url, headers: headers(key), payload })
+          .inject({ method: 'POST', url: scenario.url, ...actorFor(key), payload })
           .then((response) => response);
         let waiting = false;
         for (let attempt = 0; attempt < 100; attempt++) {
@@ -747,7 +731,7 @@ describe.skipIf(!SERVER_URL)('ordinary request receipt HTTP replays', () => {
         const refused = await app!.inject({
           method: 'POST',
           url: scenario.url,
-          headers: headers(key),
+          ...actorFor(key),
           payload: { ...payload, responsiblePhone: null },
         });
         expect([400, 422], refused.body).toContain(refused.statusCode);
@@ -761,7 +745,7 @@ describe.skipIf(!SERVER_URL)('ordinary request receipt HTTP replays', () => {
       const retry = await app!.inject({
         method: 'POST',
         url: scenario.url,
-        headers: headers(key),
+        ...actorFor(key),
         payload,
       });
       expect(retry.statusCode, retry.body).toBe(200);

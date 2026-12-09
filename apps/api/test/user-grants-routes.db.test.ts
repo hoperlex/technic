@@ -9,6 +9,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
 import type * as SchemaNs from '../src/db/schema';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Запись назначений на настоящих путях учётки (ADR 0106, решение 9, шаги 1a–1d) — через HTTP, на
@@ -74,10 +75,10 @@ const USER_PASSWORD = 'db-holder-secret-456';
 const OPERATOR: RoleAddon = 'office_equipment_operator';
 const IT_APPROVER: RoleAddon = 'office_equipment_it_approver';
 
-/** Администратор со своим токеном: `granted_by` обязано называть того, от чьего имени шёл запрос. */
+/** An administrator with a session of their own: `granted_by` must name the one the request came from. */
 interface Admin {
   id: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 interface Ctx {
@@ -154,14 +155,8 @@ async function newAdmin(suffix: string): Promise<Admin> {
       emailVerifiedAt: new Date(),
     })
     .returning({ id: ctx.schema.users.id });
-  const login = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: ADMIN_PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  const { accessToken } = login.json<{ accessToken: string }>();
-  return { id: created!.id, auth: { authorization: `Bearer ${accessToken}` } };
+  const session = await loginWithCookies(ctx.app, { email, password: ADMIN_PASSWORD });
+  return { id: created!.id, auth: session.auth() };
 }
 
 function freshEmail(): string {
@@ -200,7 +195,7 @@ function postUser(admin: Admin, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: '/api/v1/users',
-    headers: admin.auth,
+    ...admin.auth,
     payload,
   });
 }
@@ -209,7 +204,7 @@ function patchUser(admin: Admin, id: string, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/users/${id}`,
-    headers: admin.auth,
+    ...admin.auth,
     payload,
   });
 }
@@ -282,7 +277,7 @@ async function cardAddons(admin: Admin, id: string): Promise<string[]> {
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/users/${id}`,
-    headers: admin.auth,
+    ...admin.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json<{ user: { addons: string[] } }>().user.addons;
@@ -293,7 +288,7 @@ async function listAddons(admin: Admin, id: string, email: string): Promise<stri
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/users?search=${encodeURIComponent(email)}`,
-    headers: admin.auth,
+    ...admin.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   const items = res.json<{ items: { id: string; addons: string[] }[] }>().items;
@@ -413,8 +408,8 @@ describe.skipIf(!DB_URL)('назначения на путях учётки: м�
       db,
       schema,
       closeDb,
-      admin: { id: '', auth: { authorization: '' } },
-      otherAdmin: { id: '', auth: { authorization: '' } },
+      admin: { id: '', auth: { cookies: {}, headers: {} } },
+      otherAdmin: { id: '', auth: { cookies: {}, headers: {} } },
       objectId: objects.rows[0]!.id,
     };
     ctx.admin = await newAdmin('one');

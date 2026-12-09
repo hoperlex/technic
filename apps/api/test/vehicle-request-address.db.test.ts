@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Адрес ездки, выбранный из справочника (ADR 0069), — на живой схеме, через настоящий HTTP-путь.
@@ -49,7 +50,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   vehicleTypeId: string;
   vehicleCategoryId: string | null;
   objectId: string;
@@ -122,7 +123,7 @@ function createFreight(trip: {
   return ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload: {
       requestType: 'freight_transport',
       objectId: ctx.objectId,
@@ -164,13 +165,8 @@ describe.skipIf(!DB_URL)('адрес заявки из справочника (�
     const { db, closeDb } = await import('../src/db/client');
     const app = await buildApp();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
-    const auth = { authorization: `Bearer ${login.json().accessToken}` };
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
+    const auth = session.auth();
 
     // Грузоперевозку выполняет только грузовой вид ТС; категория берётся, если у типа она есть, —
     // тип с категориями сервер без неё не примет (ADR 0028).
@@ -284,7 +280,7 @@ describe.skipIf(!DB_URL)('адрес заявки из справочника (�
     const off = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/warehouses/${ctx.warehouseId}`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: { isActive: false },
     });
     expect(off.statusCode, off.body).toBe(200);
@@ -299,7 +295,7 @@ describe.skipIf(!DB_URL)('адрес заявки из справочника (�
       await ctx.app.inject({
         method: 'PATCH',
         url: `/api/v1/warehouses/${ctx.warehouseId}`,
-        headers: ctx.auth,
+        ...ctx.auth,
         payload: { isActive: true },
       });
     }
@@ -330,7 +326,7 @@ describe.skipIf(!DB_URL)('адрес заявки из справочника (�
     const bad = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         requestType: 'freight_transport',
         version: request.version,
@@ -350,7 +346,7 @@ describe.skipIf(!DB_URL)('адрес заявки из справочника (�
     const ok = await ctx.app.inject({
       method: 'PATCH',
       url: `/api/v1/vehicle-requests/${request.id}`,
-      headers: ctx.auth,
+      ...ctx.auth,
       payload: {
         requestType: 'freight_transport',
         version: request.version,
@@ -377,12 +373,12 @@ describe.skipIf(!DB_URL)('адрес заявки из справочника (�
 /** Объект справочника с известным адресом; повторный прогон переиспользует заведённый. */
 async function ensureObject(
   app: Awaited<ReturnType<typeof buildApp>>,
-  auth: { authorization: string },
+  auth: RequestAuth,
 ): Promise<string> {
   const found = await app.inject({
     method: 'GET',
     url: `/api/v1/objects?search=${encodeURIComponent(OBJECT_CODE)}&pageSize=50`,
-    headers: auth,
+    ...auth,
   });
   expect(found.statusCode, found.body).toBe(200);
   const existing = found.json().items.find((o: { code: string }) => o.code === OBJECT_CODE) as
@@ -392,7 +388,7 @@ async function ensureObject(
   const created = await app.inject({
     method: 'POST',
     url: '/api/v1/objects',
-    headers: auth,
+    ...auth,
     payload: { code: OBJECT_CODE, name: 'Тестовая площадка (адреса)', address: OBJECT_ADDRESS },
   });
   expect(created.statusCode, created.body).toBe(201);
@@ -402,12 +398,12 @@ async function ensureObject(
 /** Склад тестового поставщика; заводится вместе с поставщиком и тоже переиспользуется. */
 async function ensureWarehouse(
   app: Awaited<ReturnType<typeof buildApp>>,
-  auth: { authorization: string },
+  auth: RequestAuth,
 ): Promise<string> {
   const foundWarehouse = await app.inject({
     method: 'GET',
     url: `/api/v1/warehouses?search=${encodeURIComponent(WAREHOUSE_ADDRESS)}&pageSize=50`,
-    headers: auth,
+    ...auth,
   });
   expect(foundWarehouse.statusCode, foundWarehouse.body).toBe(200);
   const existingWarehouse = foundWarehouse
@@ -419,7 +415,7 @@ async function ensureWarehouse(
   const foundSupplier = await app.inject({
     method: 'GET',
     url: `/api/v1/counterparties?search=${SUPPLIER_INN}&pageSize=50`,
-    headers: auth,
+    ...auth,
   });
   expect(foundSupplier.statusCode, foundSupplier.body).toBe(200);
   const existingSupplier = foundSupplier
@@ -431,7 +427,7 @@ async function ensureWarehouse(
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/counterparties',
-        headers: auth,
+        ...auth,
         payload: { type: 'supplier', name: 'Тестовый поставщик (адреса)', inn: SUPPLIER_INN },
       });
       expect(res.statusCode, res.body).toBe(201);
@@ -441,7 +437,7 @@ async function ensureWarehouse(
   const created = await app.inject({
     method: 'POST',
     url: '/api/v1/warehouses',
-    headers: auth,
+    ...auth,
     payload: { supplierId, address: WAREHOUSE_ADDRESS, name: 'Основной' },
   });
   expect(created.statusCode, created.body).toBe(201);

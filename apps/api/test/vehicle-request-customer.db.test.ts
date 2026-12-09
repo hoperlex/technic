@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Заказчик заявки на технику — объект **или отдел** (ADR 0040) — на живой схеме, через настоящий
@@ -85,9 +86,9 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  adminAuth: { authorization: string };
-  managerAuth: { authorization: string };
-  headAuth: { authorization: string };
+  adminAuth: RequestAuth;
+  managerAuth: RequestAuth;
+  headAuth: RequestAuth;
   /** Грузовая позиция классификатора: отдел заказывает только грузоперевозки (ADR 0040). */
   vehicleTypeId: string;
   vehicleCategoryId: string | null;
@@ -194,14 +195,8 @@ async function createObject(suffix = 'OBJ', name = OBJECT_NAME): Promise<string>
   return rows.rows[0]!.id;
 }
 
-async function login(email: string): Promise<{ authorization: string }> {
-  const res = await ctx.app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { email, password: PASSWORD },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  return { authorization: `Bearer ${res.json().accessToken}` };
+async function login(email: string): Promise<RequestAuth> {
+  return (await loginWithCookies(ctx.app, { email, password: PASSWORD })).auth();
 }
 
 /** Тело грузоперевозки: заказчик — объект либо отдел, остальное заведомо годное. */
@@ -249,7 +244,7 @@ async function createRequest(
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/vehicle-requests',
-    headers: auth,
+    ...auth,
     payload,
   });
   expect(res.statusCode, res.body).toBe(201);
@@ -264,7 +259,7 @@ function patchRequest(
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${id}`,
-    headers: auth,
+    ...auth,
     payload: { requestType: 'freight_transport', ...payload },
   });
 }
@@ -272,12 +267,12 @@ function patchRequest(
 function setApproval(
   id: string,
   version: number,
-  auth: { authorization: string },
+  auth: RequestAuth,
 ): ReturnType<typeof ctx.app.inject> {
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/vehicle-requests/${id}/approval`,
-    headers: auth,
+    ...auth,
     payload: { approved: true, version },
   });
 }
@@ -328,9 +323,9 @@ describe.skipIf(!DB_URL)('заказчик заявки: отдел наравн
       app,
       db,
       closeDb,
-      adminAuth: { authorization: '' },
-      managerAuth: { authorization: '' },
-      headAuth: { authorization: '' },
+      adminAuth: { cookies: {}, headers: {} },
+      managerAuth: { cookies: {}, headers: {} },
+      headAuth: { cookies: {}, headers: {} },
       vehicleTypeId: type.type_id,
       vehicleCategoryId: type.category_id,
       objectId: await createObject(),
@@ -475,7 +470,7 @@ describe.skipIf(!DB_URL)('заказчик заявки: отдел наравн
       const res = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/vehicle-requests/summary?departmentId=${departmentId}`,
-        headers: ctx.managerAuth,
+        ...ctx.managerAuth,
       });
       expect(res.statusCode, res.body).toBe(200);
       return res.json() as Record<string, number>;
@@ -519,7 +514,7 @@ describe.skipIf(!DB_URL)('заказчик заявки: отдел наравн
       const res = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/vehicle-requests?search=${encodeURIComponent(SORT_MARK)}&sortBy=objectName&sortOrder=asc`,
-        headers: ctx.managerAuth,
+        ...ctx.managerAuth,
       });
       expect(res.statusCode, res.body).toBe(200);
       expect(res.json().items.map((r: { id: string }) => r.id)).toEqual(alphabet);
@@ -529,7 +524,7 @@ describe.skipIf(!DB_URL)('заказчик заявки: отдел наравн
       const res = await ctx.app.inject({
         method: 'GET',
         url: `/api/v1/vehicle-requests/feed?search=${encodeURIComponent(SORT_MARK)}&sortBy=objectName&sortOrder=asc`,
-        headers: ctx.managerAuth,
+        ...ctx.managerAuth,
       });
       expect(res.statusCode, res.body).toBe(200);
       const ids = res
@@ -550,7 +545,7 @@ describe.skipIf(!DB_URL)('заказчик заявки: отдел наравн
    * руками, и тест промолчал бы ровно про то место, где справочник встречается с доступом.
    */
   describe('отдел с площадкой заказывает спецтехнику на неё (ADR 0201)', () => {
-    let staffAuth: { authorization: string };
+    let staffAuth: RequestAuth;
     let special: { typeId: string; categoryId: string | null };
     /** Площадка, ни за кем не закреплённая: на неё отдел не заказывает ничего. */
     let foreignObjectId: string;
@@ -569,11 +564,11 @@ describe.skipIf(!DB_URL)('заказчик заявки: отдел наравн
       ...over,
     });
 
-    const post = (payload: Record<string, unknown>, auth: { authorization: string }) =>
+    const post = (payload: Record<string, unknown>, auth: RequestAuth) =>
       ctx.app.inject({
         method: 'POST',
         url: '/api/v1/vehicle-requests',
-        headers: auth,
+        ...auth,
         payload,
       });
 
@@ -650,7 +645,7 @@ describe.skipIf(!DB_URL)('заказчик заявки: отдел наравн
       const res = await ctx.app.inject({
         method: 'GET',
         url: '/api/v1/vehicle-requests?pageSize=100',
-        headers: staffAuth,
+        ...staffAuth,
       });
       expect(res.statusCode, res.body).toBe(200);
       const ids = res.json().items.map((r: { id: string }) => r.id);

@@ -7,6 +7,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Письма по решениям об учётных записях (ADR 0087, блоки A и B): отказ по заявке, одобрение
@@ -47,7 +48,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   /** Два объекта: параллельные одобрения обязаны различаться не только ролью, но и областью. */
   objectIds: [string, string];
 }
@@ -141,7 +142,7 @@ function reject(id: string, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: `/api/v1/users/${id}/reject`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload,
   });
 }
@@ -150,7 +151,7 @@ function patchUser(id: string, payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'PATCH',
     url: `/api/v1/users/${id}`,
-    headers: ctx.auth,
+    ...ctx.auth,
     payload,
   });
 }
@@ -159,7 +160,7 @@ function createUser(payload: Record<string, unknown>) {
   return ctx.app.inject({
     method: 'POST',
     url: '/api/v1/users',
-    headers: ctx.auth,
+    ...ctx.auth,
     payload,
   });
 }
@@ -264,13 +265,7 @@ describe.skipIf(!DB_URL)('письма по решениям об учётных
     const app = await buildApp();
     await app.ready();
 
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      remoteAddress: nextAddress(),
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
 
     const objects = await db.execute<{ id: string }>(
       sql`SELECT id FROM construction_objects WHERE is_active ORDER BY code LIMIT 2`,
@@ -283,7 +278,7 @@ describe.skipIf(!DB_URL)('письма по решениям об учётных
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${login.json<{ accessToken: string }>().accessToken}` },
+      auth: session.auth(),
       objectIds: [objects.rows[0]!.id, objects.rows[1]!.id],
     };
   }, 120_000);
@@ -371,7 +366,7 @@ describe.skipIf(!DB_URL)('письма по решениям об учётных
       const restore = await ctx.app.inject({
         method: 'POST',
         url: `/api/v1/users/${id}/restore`,
-        headers: ctx.auth,
+        ...ctx.auth,
       });
       expect(restore.statusCode, restore.body).toBe(200);
 

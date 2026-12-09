@@ -7,6 +7,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Жизнь учётки после архива (ADR 0063) — на живой схеме, через настоящие HTTP-пути.
@@ -36,7 +37,7 @@ interface Ctx {
   app: Awaited<ReturnType<typeof buildApp>>;
   db: typeof AppDb;
   closeDb: () => Promise<void>;
-  auth: { authorization: string };
+  auth: RequestAuth;
   objectId: string;
 }
 
@@ -133,7 +134,7 @@ async function rejectedRegistration(email: string): Promise<string> {
   const res = await ctx.app.inject({
     method: 'POST',
     url: `/api/v1/users/${row!.id}/reject`,
-    headers: ctx.auth,
+    ...ctx.auth,
     // Письма заявителю здесь не нужно: проверяется архив, а не почта (ADR 0087).
     payload: { reason: 'Проверка архива', notifyApplicant: false },
   });
@@ -168,13 +169,7 @@ describe.skipIf(!DB_URL)('учётка после архива (живая сх�
 
     const { buildApp } = await import('../src/app');
     const app = await buildApp();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      remoteAddress: nextAddress(),
-      payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    expect(login.statusCode, login.body).toBe(200);
+    const session = await loginWithCookies(app, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
 
     const objects = await db.execute<{ id: string }>(
       sql`SELECT id FROM construction_objects WHERE is_active LIMIT 1`,
@@ -186,7 +181,7 @@ describe.skipIf(!DB_URL)('учётка после архива (живая сх�
       app,
       db,
       closeDb,
-      auth: { authorization: `Bearer ${login.json().accessToken}` },
+      auth: session.auth(),
       objectId: object.id,
     };
   }, 120_000);
@@ -264,7 +259,7 @@ describe.skipIf(!DB_URL)('учётка после архива (живая сх�
     const res = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/users/${id}/restore`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 
     expect(res.statusCode, res.body).toBe(200);
@@ -281,7 +276,7 @@ describe.skipIf(!DB_URL)('учётка после архива (живая сх�
     const res = await ctx.app.inject({
       method: 'POST',
       url: `/api/v1/users/${id}/restore`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 
     expect(res.statusCode, res.body).toBe(409);
@@ -295,7 +290,7 @@ describe.skipIf(!DB_URL)('учётка после архива (живая сх�
     const res = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/users/${id}/purge`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 
     expect(res.statusCode, res.body).toBe(200);
@@ -320,7 +315,7 @@ describe.skipIf(!DB_URL)('учётка после архива (живая сх�
     const res = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/users/${id}/purge`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 
     expect(res.statusCode, res.body).toBe(409);
@@ -337,7 +332,7 @@ describe.skipIf(!DB_URL)('учётка после архива (живая сх�
     const res = await ctx.app.inject({
       method: 'DELETE',
       url: `/api/v1/users/${row!.id}/purge`,
-      headers: ctx.auth,
+      ...ctx.auth,
     });
 
     expect(res.statusCode, res.body).toBe(409);

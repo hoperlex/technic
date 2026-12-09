@@ -8,6 +8,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // окружение, — конфиг проверяет его при импорте и без него падает.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * Лента раздела «Заказ автотехники» (`GET /vehicle-requests/feed`): заказы ТС и недельные заявки
@@ -48,7 +49,7 @@ const W2 = shiftDateKey(weekStartKey(TODAY), 14);
 
 interface TestUser {
   id: string;
-  auth: { authorization: string };
+  auth: RequestAuth;
 }
 
 interface Ctx {
@@ -91,13 +92,6 @@ async function migrate(databaseUrl: string): Promise<void> {
   }
 }
 
-/** Свой адрес на каждый вход: попытки ограничены по IP. */
-let requestNo = 0;
-function nextAddress(): string {
-  requestNo += 1;
-  return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
-}
-
 interface FeedRow {
   kind: 'order' | 'weekly';
   order?: { id: string; displayNumber: string };
@@ -114,7 +108,7 @@ async function feed(query: string, user: TestUser = ctx.admin): Promise<FeedResp
   const res = await ctx.app.inject({
     method: 'GET',
     url: `/api/v1/vehicle-requests/feed?pageSize=500&${query}`,
-    headers: user.auth,
+    ...user.auth,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as FeedResponse;
@@ -204,7 +198,7 @@ async function assign(requestId: string, vehicleId: string): Promise<void> {
             ${ctx.admin.id})`);
 }
 
-/** Учётка нужной роли: заводится строкой, входит настоящим маршрутом — токен нужен живой. */
+/** An account of the needed role: inserted as a row, signed in through the real route — the session must be live. */
 async function makeUser(role: string, objectIds: string[] = []): Promise<TestUser> {
   const { db } = await import('../src/db/client');
   const { hashPassword } = await import('../src/auth/password');
@@ -230,14 +224,8 @@ async function makeUser(role: string, objectIds: string[] = []): Promise<TestUse
   }
   const { buildApp } = await import('../src/app');
   const app = ctx?.app ?? (await buildApp());
-  const login = await app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    remoteAddress: nextAddress(),
-    payload: { email, password: PASSWORD },
-  });
-  expect(login.statusCode, login.body).toBe(200);
-  return { id, auth: { authorization: `Bearer ${login.json().accessToken}` } };
+  const session = await loginWithCookies(app, { email, password: PASSWORD });
+  return { id, auth: session.auth() };
 }
 
 describe.skipIf(!DB_URL)('лента «Заказ автотехники» (живая схема)', () => {
@@ -364,7 +352,7 @@ describe.skipIf(!DB_URL)('лента «Заказ автотехники» (жи
     const first = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/vehicle-requests/feed?objectId=${object}&pageSize=50&page=1&sortBy=createdAt&sortOrder=asc`,
-      headers: ctx.admin.auth,
+      ...ctx.admin.auth,
     });
     // Страницы не пересекаются и вместе дают всю ленту: склей их клиент из двух списков — вторая
     // повторяла бы часть первой ровно там, где видов документа поровну.
@@ -375,7 +363,7 @@ describe.skipIf(!DB_URL)('лента «Заказ автотехники» (жи
     const rest = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/vehicle-requests/feed?objectId=${object}&pageSize=50&page=2&sortBy=createdAt&sortOrder=asc`,
-      headers: ctx.admin.auth,
+      ...ctx.admin.auth,
     });
     expect((rest.json() as FeedResponse).items).toHaveLength(0);
     expect((rest.json() as FeedResponse).total).toBe(4);
@@ -436,7 +424,7 @@ describe.skipIf(!DB_URL)('лента «Заказ автотехники» (жи
     const res = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/vehicle-requests?pageSize=500&objectId=${object}&vehicleId=${vehicle}`,
-      headers: ctx.admin.auth,
+      ...ctx.admin.auth,
     });
     expect(res.statusCode, res.body).toBe(200);
     const list = res.json() as { items: { displayNumber: string }[]; total: number };
@@ -448,7 +436,7 @@ describe.skipIf(!DB_URL)('лента «Заказ автотехники» (жи
     const summaryRes = await ctx.app.inject({
       method: 'GET',
       url: `/api/v1/vehicle-requests/summary?objectId=${object}&vehicleId=${vehicle}`,
-      headers: ctx.admin.auth,
+      ...ctx.admin.auth,
     });
     expect(summaryRes.statusCode, summaryRes.body).toBe(200);
     expect((summaryRes.json() as Record<string, number>).new).toBe(1);
