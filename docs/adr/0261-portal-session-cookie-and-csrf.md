@@ -485,14 +485,55 @@ first.
         cookies of a browser whose session ended. It clears all three cookies either way. The
         refresh cookie of the request is not read.
       - **The client floor** is `REQUIRED_CLIENT_FLOOR = 9`. The deploy order, the smoke and the
-        rollback are in the runbook («Portal cookie session»): the migrations diff is empty, then
-        `deploy-auto --client-floor=9` on the running 1a, then the diff once more as the first
-        action of the 1b deploy. Because any deploy ships 1b once it is in main, the preflight
-        refusal itself (`REQUIRED_CLIENT_FLOOR_REASON`) names that precondition next to the floor
-        command.
+        rollback are in the runbook («Portal cookie session»), in the owner's order of 10.12.2026:
+        `deploy-auto --client-floor=9` on the running 1a FIRST; then the diff of `apps/api/drizzle`
+        against the production build, which must be empty (otherwise the release that brings those
+        migrations is deployed first and the diff is repeated); then the push; then the 1b deploy
+        right after it, in one window, with the diff once more as its first action; then the smoke.
+        **What guards the «no migrations» precondition.** The refusal text of the floor preflight
+        (`REQUIRED_CLIENT_FLOOR_REASON`) names it next to the floor command, but that clause is
+        only a fallback for an environment whose floor is still below 9: once `prod.env` holds
+        `MIN_CLIENT_CONTRACT=9`, the preflight of every later deploy passes in silence and the text
+        reaches nobody. The guard is procedural: the order of the runbook and a hold in the task
+        journal that forbids any deploy of origin/main between the push of 1b and the 1b deploy
+        (any deploy of the tip IS the 1b deploy and would skip its first action). The next release
+        drops the clause from the text, so that a later floor raise does not describe 1b.
 
     - **1c**, no earlier than 14 days after the 1b deploy (rotation slid the expiry until then),
-      removes the exchange, the Bearer guard, the access token and their configuration.
+      removes the exchange, the Bearer guard, the access token and their configuration, **and every
+      reader and writer of `refresh_sessions`**: 1d drops the table while 1c serves, so 1c must no
+      longer touch it. As built in 1b, the queries on the table are all in
+      [sessions.ts](../../apps/api/src/auth/sessions.ts) (`db/schema.ts` only declares it), and what
+      reaches them is:
+      - the exchange: `exchangeRefreshForPortalSession`, `consumeRefreshToken`,
+        `findRefreshTokenOwner` and the route `POST /auth/session` that calls them, with the
+        helpers `lockRefreshRow`, `lockOwnRefreshRow`, `revokedRecently` and `consume`;
+      - the **login consume** inside `issuePortalSession` (`lockOwnRefreshRow` and `consume` of the
+        signing account's own live token) and the `refreshToken` argument that the login route
+        passes in;
+      - **logout**, `revokeSessionOnLogout`: the revoke of the family's refresh rows and the
+        `replaced_by` follow to the portal sessions that were exchanged from that family;
+      - `revokeSessionsOfUsersTx`, the one function behind `revokeAllForUser` and
+        `revokeAllForUsersTx` that updates `refresh_sessions`. Their callers stay (password reset
+        and change in `routes/auth.ts`, `routes/users.ts`, `routes/grants.ts`,
+        `routes/user-grants.ts`, `services/user-scopes.ts` in two places, and through it the
+        directory import in `services/directory-transfer/defs/org.ts`), but after 1c the function
+        revokes the portal sessions alone, and the comments in `user-scopes.ts`, `org.ts`,
+        `portal-sessions.ts` and the worker's `portal-session-cleanup.ts` that name the second
+        table and the lock order `users` → `refresh_sessions` → `portal_sessions` are rewritten
+        with it;
+      - the issuance `createRefreshSession`, which no route calls since 1b but which the db tests
+        use to plant refresh rows (they go with the table).
+
+      Before the 1d migration, `refreshSessions` and `refresh_sessions` must not be found by grep in
+      `apps/api/src` and `apps/worker/src` outside comments that say the table is gone.
+
+      **The price to know.** The `replaced_by` follow of logout (it keeps decision 6's «the
+      victim's own logout ends the thief's session» during the 1b window) lasts only until 1c.
+      After 1c, a session that a thief exchanged from a stolen pre-1b token during the 1b window is
+      ended only by a password change or an admin revocation; the victim's logout no longer
+      reaches it.
+
     - **1d**, a later release, drops the refresh table. Its migration runs while 1c serves, and 1c
       no longer touches the table (runbook: a `DROP` goes only when the serving release no longer
       reads or writes it).

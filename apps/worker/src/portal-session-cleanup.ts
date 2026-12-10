@@ -27,12 +27,18 @@ import type { RetentionClient } from './retention';
  * takes `users` does so to serialize with a scope change before it touches the session tables.
  * This job takes none of that. A DELETE of a row that REFERENCES `users` fires no check on `users`
  * (the foreign key is verified on insert and update of the child, not on its deletion), so the
- * statement locks only the `portal_sessions` rows it deletes. And it never WAITS while holding them:
- * the rows are picked by `FOR UPDATE SKIP LOCKED`, so a row somebody else holds (a revoke in the
- * middle of a directory import, say) is skipped and left for the next pass, and the statement does
- * not queue behind it. A transaction that holds and never waits cannot be a link in a cycle. A dead
- * row has no business with the scope change either: the revoke-all helpers only set `revoked_at`
- * on rows that are not yet revoked.
+ * statement locks only the `portal_sessions` rows it deletes.
+ *
+ * **The argument against a deadlock is one fact: the job never waits.** Each batch is ONE
+ * autocommit statement, and it picks its rows by `FOR UPDATE SKIP LOCKED`, so a row somebody else
+ * holds (a revoke in the middle of a directory import, say) is skipped and left for the next pass;
+ * the statement never queues behind a lock, and it holds the locks it did get only until its own
+ * commit. A transaction that holds and never waits cannot be a link in a cycle, whatever the API
+ * holds. It does NOT rest on the job and the revoke-all helpers touching different rows: they can
+ * overlap, because the helpers update every row that is not yet revoked, including one dead by its
+ * idle deadline, and such a row is also a candidate here once it has been dead long enough. Whoever
+ * reaches the row first keeps it; the job skips it, and a helper waits at most for a statement that
+ * waits for nobody.
  *
  * **Batches, no long transaction.** Each statement deletes at most {@link PORTAL_SESSION_CLEANUP_BATCH}
  * rows and commits by itself (the pool, no explicit transaction); the loop repeats until a statement

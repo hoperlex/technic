@@ -23,9 +23,12 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * Refresh sessions and the paths that touch both session tables: sign-in, the exchange (which
  * consumes a refresh token), logout and the revoke-all helpers.
  *
- * **Since stage 1b (ADR 0261, decision 10) nothing issues or rotates a refresh token.** The table is
- * only read and consumed by the exchange, for browsers that still hold a cookie issued before 1b, and
- * revoked by every path below. Stage 1c removes the exchange and 1d drops the table.
+ * **Since stage 1b (ADR 0261, decision 10) nothing issues or rotates a refresh token.** What still
+ * touches the table is work on tokens issued before 1b: the exchange consumes a token, sign-in
+ * consumes the signing account's own live token, logout revokes the family and follows `replaced_by`
+ * to the portal sessions exchanged from it, and the revoke-all helpers revoke an account's rows.
+ * Stage 1c removes every one of those readers and writers (the 1c bullet of decision 10 lists them)
+ * and 1d drops the table.
  *
  * **One lock order: `users`, then `refresh_sessions`, then `portal_sessions`** (department sites
  * plan, R12; ADR 0261 for the third table). A scope change bumps `auth_version` in the account row
@@ -195,9 +198,9 @@ export async function createRefreshSession(
 /**
  * Sign-in (login and change-password): ONE portal session, since stage 1b (ADR 0261, decision 10).
  * No refresh session is issued any more and the new session is born without a refresh family
- * (`refresh_family_id` NULL); only the exchange still reads refresh rows, and those were issued
- * before 1b. The lock order is kept all the same: `users` first, then the refresh row (when one is
- * consumed), then the inserts.
+ * (`refresh_family_id` NULL); refresh rows are read here only to consume the account's own token
+ * (`refreshToken` below), and those were issued before 1b. The lock order is kept all the same:
+ * `users` first, then the refresh row (when one is consumed), then the inserts.
  *
  * `replacesSessionToken` is the session cookie the sign-in request carried: login passes it, and the
  * session it names is revoked — in the same transaction when it is this account's own, after the

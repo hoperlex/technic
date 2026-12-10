@@ -244,20 +244,10 @@ CSRF header, and `REQUIRED_CLIENT_FLOOR` is 9. It brings **no migration**:
 `refresh_sessions.replaced_by` is a bare uuid, and the table of sessions has existed since 1s. That
 is what keeps its rollback code-only.
 
-**The order is fixed, and each step is verified before the next.**
+**The order is fixed, and each step is verified before the next.** The owner decided on 10.12.2026
+to raise the floor FIRST, on the running 1a, before anything of 1b is pushed.
 
-1. **Before the push: the diff of migrations is empty.** With `<deployed>` the `buildId` of
-   `https://auto.su10.ru/version.json` and `<candidate>` the commit about to be pushed:
-
-   ```bash
-   git diff --name-only <deployed>..<candidate> -- apps/api/drizzle
-   ```
-
-   It must print nothing. A migration in the diff means the deploy would no longer be undoable by a
-   code-only `--previous` (the old image refuses to start on a newer schema, see «Limit of code-only
-   `--previous`»): do not push 1b past it without the owner's decision.
-
-2. **The floor, on the running 1a release.** 1a already serves the contract-9 bundle, so the floor
+1. **The floor, on the running 1a release.** 1a already serves the contract-9 bundle, so the floor
    may be raised to 9 now. The tabs that still run the Bearer client get 426 on their next domain
    request and reload into the cookie client:
 
@@ -266,16 +256,48 @@ is what keeps its rollback code-only.
    deploy-auto --client-floor=9
    ```
 
-   The command prints its own three-line check (an old contract on a domain route answers 426, the
-   served one does not, refresh without the header is not 426). Without this step the preflight of
-   the 1b deploy refuses: its `REQUIRED_CLIENT_FLOOR` is 9 and the API would not start on 8.
+   The command prints its own three-line check. Confirm it by hand: a request that carries the old
+   contract to a domain route must answer `426` (the contract header is read before any credential):
 
-3. **The 1b deploy.** First action, again: the same `git diff --name-only <deployed>..<candidate> --
-   apps/api/drizzle`, now with `<candidate>` the tip of origin/main, which is what `deploy-auto`
-   deploys. Other streams may have pushed a migration since step 1 (any of them also ships 1b once it
-   is in main). If the diff is not empty, stop: the rollback of this deploy would be PITR alone, and
-   that is the owner's call. If it is empty, run `deploy-auto`. The preflight passes (required 9,
-   `MIN_CLIENT_CONTRACT=9`), and there are no migrations.
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' https://auto.su10.ru/api/v1/auth/me \
+     -H 'X-Client-Contract: 8'
+   ```
+
+   **What this step takes away from the code.** Once `prod.env` holds `MIN_CLIENT_CONTRACT=9`, the
+   floor preflight of every later deploy passes without a word, so the refusal that names the «no
+   migrations» precondition next to the floor command (`REQUIRED_CLIENT_FLOOR_REASON`) reaches only
+   an environment whose floor is still below 9. From here on nothing in the code guards that
+   precondition: steps 2 and 4 and the hold of step 3 do.
+
+2. **The diff of migrations is empty.** With `<deployed>` the `buildId` of
+   `https://auto.su10.ru/version.json` and `<1b sha>` the commit about to be pushed:
+
+   ```bash
+   git diff --name-only <deployed>..<1b sha> -- apps/api/drizzle
+   ```
+
+   It must print nothing. A migration in the diff means the 1b deploy would no longer be undoable by
+   a code-only `--previous` (the old image refuses to start on a newer schema, see «Limit of
+   code-only `--previous`»). Then 1b does not go yet: first deploy the release that brings those
+   migrations (an ordinary `deploy-auto` of the tip of origin/main BEFORE 1b is pushed; its preflight
+   passes, because the floor is already 9), and run this step again against the new `buildId`. On
+   10.12.2026 the diff is not empty: origin/main carries migration 0442 of waves B+C over the
+   production commit 6460ad06. Do not push 1b past a migration without the owner's decision.
+
+3. **Push 1b.** `deploy-auto` deploys only the tip of origin/main, so from the push until the 1b
+   deploy nobody deploys origin/main except as the 1b deploy itself: any deploy of the tip IS the 1b
+   deploy, and it would skip step 4. A hold in the task journal («Ждёт») enforces it; read it before
+   any deploy.
+
+4. **The 1b deploy, right after the push, in one window.** First action, again: the same
+   `git diff --name-only <deployed>..<candidate> -- apps/api/drizzle`, now with `<candidate>` the tip
+   of origin/main, which is what `deploy-auto` deploys. If the diff is not empty, stop: the rollback
+   of this deploy would be PITR alone, and that is the owner's call. If it is empty, run
+   `deploy-auto`. The preflight passes (required 9, `MIN_CLIENT_CONTRACT=9`), and there are no
+   migrations.
+
+5. **The smoke** below.
 
 **Smoke after the deploy** (without secrets, `Origin` written as a literal, never read from
 `PUBLIC_ORIGIN`). Each check below tells 1b from 1a: a plain 401 on refresh or on Bearer is also
@@ -323,10 +345,14 @@ not need to be: the 1a client is the contract-9 client. Going further back, to t
 **Past 1a after 1b: avoid.** Everyone who signed in since 1b has no refresh token, and the release
 before 1a reads only Bearer: they all sign in again.
 
-**What a refresh token left from before 1b can still do.** Only the exchange reads it: a browser that
-did not visit during 1a trades its cookie for a session once, and the token is spent. Unused ones
+**What a refresh token left from before 1b can still do.** Three paths still touch it, none of them
+issues anything. The exchange: a browser that did not visit during 1a trades its cookie for a session
+once, and the token is spent. A sign-in of the same account in that browser consumes the live token
+too. Logout follows the family's `replaced_by` to the sessions exchanged from it, which is how the
+victim's own logout ends a session that a thief obtained by exchanging a stolen token. Unused tokens
 expire within 14 days of the last rotation; stage 1c, no earlier than 14 days after this deploy,
-removes the exchange.
+removes the exchange and the other two paths with it, so after 1c that logout no longer ends such a session
+(ADR 0261, decision 10, the 1c bullet).
 
 ### A migration fails with `canceling statement due to lock timeout`
 

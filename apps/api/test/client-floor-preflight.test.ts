@@ -140,6 +140,10 @@ describe('client floor: what the refusal tells the operator', () => {
    * it prints (`--client-floor=9`) says nothing about the second precondition of this release: its
    * rollback is code-only only while no migration came with it (ADR 0261, decision 11). So the reason
    * names it, in both places the reason is printed.
+   *
+   * This is the fallback for an environment whose floor is still below 9. On production the floor is
+   * raised first, so this text is not what guards the precondition there (the runbook order and a
+   * journal hold do), and the next release drops the clause together with this test.
    */
   it('names the 1b precondition next to the floor command and in the startup error', () => {
     const refusal = clientFloorPreflight(judgeClientFloor('8'), 9).lines.join('\n');

@@ -49,6 +49,15 @@ export const REQUIRED_CLIENT_FLOOR = 9;
  * of ANY deploy reads once 1b is in main, not only the one who planned 1b: the printed command is
  * `deploy-auto --client-floor=9`, and nothing else on that screen says that 1b is deployable only
  * while its rollback is a code-only `--previous`.
+ *
+ * **That clause is a fallback, and it is temporary.** By the owner's order of 10.12.2026 the floor is
+ * raised to 9 on the RUNNING 1a before 1b is pushed, so on production `MIN_CLIENT_CONTRACT=9` is
+ * already in `prod.env` when the 1b deploy runs, the preflight passes in silence and this text is
+ * never printed there. It reaches only an environment whose floor is still below 9. The guard of 1b's
+ * «no migrations» precondition is procedural: the order in the runbook and a hold in the task
+ * journal (ADR 0261, decision 10, «As built in 1b»). The next release drops the clause and rewrites
+ * this text for its own raise, so that a later floor raise does not describe 1b; its test
+ * (`client-floor-preflight.test.ts`, «нет новых миграций» and «PITR») goes with it.
  */
 export const REQUIRED_CLIENT_FLOOR_REASON =
   'старые вкладки работают на токене доступа, который сервер больше не принимает: вместо перезагрузки в клиент с cookie-сессией они получат 401 на каждый запрос (ADR 0261, решение 10). ' +
