@@ -354,6 +354,30 @@ expire within 14 days of the last rotation; stage 1c, no earlier than 14 days af
 removes the exchange and the other two paths with it, so after 1c that logout no longer ends such a session
 (ADR 0261, decision 10, the 1c bullet).
 
+#### Calling an API route by hand (since stage 1b)
+
+An access token is no credential any more: `curl -H "Authorization: Bearer …"` answers 401
+`bearer_refused`, so no operator command may use it. A route called by hand takes what a browser
+sends:
+
+- the session cookie, `__Host-technic_session` in production (`technic_session` elsewhere), taken
+  from a browser that is signed in as an account holding the right the route checks: DevTools,
+  Application, Cookies. It is httpOnly: the cookie table shows it, `document.cookie` does not;
+- `X-Client-Contract: 9`, because a request without the header counts as contract 1 and gets 426;
+- for an unsafe request (POST, PATCH, PUT, DELETE) also the CSRF cookie `__Host-technic_csrf` and
+  its value again in the header `X-CSRF-Token`, plus `Origin: https://auto.su10.ru` written as a
+  literal. A read needs none of the three.
+
+```bash
+read -rs SESSION   # paste the cookie value; -s keeps it off the screen and out of the history
+curl -s -H 'X-Client-Contract: 9' --cookie "__Host-technic_session=$SESSION" \
+  https://auto.su10.ru/api/v1/auth/me
+```
+
+The session cookie is a credential worth the account's password for as long as the session lives:
+never paste a value into a document, a ticket, a chat or the repository. Signing out in that browser
+ends the session and the copied value with it.
+
 ### A migration fails with `canceling statement due to lock timeout`
 
 A migration that takes a strong lock on a live table (ACCESS EXCLUSIVE or SHARE ROW EXCLUSIVE; in
@@ -533,9 +557,14 @@ deploy-auto --maintenance=off      # снять режим
 Включение делает три вещи одной командой: кладёт объявление в
 `/etc/technic-portal/maintenance/maintenance.json` (веб отдаёт его как `/maintenance.json`), ставит
 в `prod.env` `MAINTENANCE_MODE=on` (гейт `api` отвечает `503 maintenance_mode`) и поднимает
-`AUTH_EPOCH_SINCE` — **все выданные access-токены мертвы**. Refresh-сессии при этом живут:
-`/auth/refresh` и `/auth/logout` из-под гейта выведены насовсем, поэтому после снятия режима люди
-продолжают работу **без пароля и без капчи**, уже с токеном новой эпохи.
+`AUTH_EPOCH_SINCE`. **Since stage 1b of ADR 0261 the epoch acts on nothing** (decision 8): it used to
+kill the issued access tokens, and since 1b no access token is a credential, while it never revoked
+a cookie session. After the window people go on working **without a password and without a
+captcha** because the cookie session lives in `portal_sessions` and outlasts the window; continuity
+comes from that session, not from the epoch. `/auth/logout` stays outside the gate for good, so a
+person can still leave during the window. The epoch is still raised for one reason: a rollback to 1a
+(`deploy-auto --previous`) brings the Bearer guard back, and it must not revive tokens issued before
+the window.
 
 **Сквозь режим не проходит никто** — ни `admin`, ни именное полномочие. Запереть себя внутри
 нельзя: выключатель живёт снаружи портала. Данные в окне проверяют доступом
@@ -602,7 +631,9 @@ prod.env  : MAINTENANCE_MODE=on   AUTH_EPOCH_SINCE=1757000000
 
 - **`AUTH_EPOCH_SINCE` не снимается при `off` и никогда не убывает.** Сними её вместе с режимом — и
   токены, выданные до окна, снова стали бы валидными: обнуление отменилось бы задним числом.
-  Значение переживает и снятие режима, и восстановление базы;
+  Значение переживает и снятие режима, и восстановление базы. (Since stage 1b the epoch acts on
+  nothing; the value stays until stage 1c removes the access-token code, and matters only after a
+  rollback to 1a.);
 - **`--restore-db` режим не возвращает**: он живёт в `prod.env`, а не в базе. Восстановленная база
   не притащит с собой чужое состояние портала — и это в пользу режима;
 - **при активной фазе `cutover` (`migrating`, `migrated`, `irreversible`) команда отказывает**: там
@@ -894,7 +925,10 @@ docker compose -f deploy/docker-compose.yml -p technic exec technic-api \
 ```bash
 # 60 позиций в наборе: строка запроса ≈ 2,9 КБ при дефолтном лимите nginx 8 КБ
 IDS=$(for i in $(seq 60); do printf 't%s,' "$(uuidgen)"; done | sed 's/,$//')
-curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" \
+# Since stage 1b the request carries the session cookie of a signed-in browser, not a token; how
+# to take it: «Calling an API route by hand» in «Portal cookie session». A read needs no CSRF header.
+curl -s -o /dev/null -w '%{http_code}\n' -H 'X-Client-Contract: 9' \
+  --cookie "__Host-technic_session=$SESSION" \
   "https://auto.su10.ru/api/vehicle-requests/feed?page=1&pageSize=50&classifications=$IDS"
 ```
 
@@ -1754,13 +1788,19 @@ curl -i -X OPTIONS "$UPLOAD_URL" \
 
 ## Reload throws the user to the login form (`PUBLIC_ORIGIN`)
 
-Symptom: login works, but a page reload from any screen lands on the login form again.
+Symptom: login works, but a page reload from any screen lands on the login form again. That was the
+symptom while the portal kept an access token in tab memory and a reload called
+`POST /api/v1/auth/refresh`. Since the cookie session (stage 1b of ADR 0261) a reload reads
+`GET /api/v1/auth/me`, which carries no `Origin` check, and the portal opens and reads normally; the
+drift shows as every save answering 403 (see below). Only a browser that still holds a refresh
+cookie from before 1b meets the old symptom, on its exchange `POST /api/v1/auth/session`, which is
+removed with stage 1c.
 
-Cause: the access token lives in tab memory only, so a reload must call `POST /api/v1/auth/refresh`,
-and the portal reads any refusal as "session ended". In production the API accepts that call only
-if the browser's `Origin` equals `PUBLIC_ORIGIN` byte for byte (`assertCookieOrigin`,
-`apps/api/src/lib/cookies.ts`). When `PUBLIC_ORIGIN` names another host than the one people open,
-every refresh is answered `403 Недопустимый источник запроса`. Login has no such check and keeps
+Cause: in production the API accepts `/auth/refresh`, `/auth/logout`, the exchange and every unsafe
+request of the session cookie only if the browser's `Origin` equals `PUBLIC_ORIGIN` byte for byte
+(`assertCookieOrigin`, `apps/api/src/lib/cookies.ts`), and the portal reads any refusal of the
+exchange as "session ended". When `PUBLIC_ORIGIN` names another host than the one people open, each
+of those calls is answered `403 Недопустимый источник запроса`. Login has no such check and keeps
 working, which is why this looks like a lost cookie rather than a configuration error.
 
 Seen after the move to the new server (October 2026): `prod.env` kept
@@ -2509,8 +2549,13 @@ pnpm --filter @technic/worker exec tsx src/ticket-ocr/probe.ts /path/to/talon.jp
 Первое, что нужно знать: **молчание — не признак порядка**. Поэтому у подсистемы есть своё
 состояние, и портал показывает его баннером над карточкой:
 
+The portal polls this route itself, so the plainest way to read the raw answer is a browser signed
+in as a user who holds `wasteRequests.ticketReview`: DevTools, Network, the request
+`ticket-recognition/health`, tab Response. By hand, with the session cookie of such a browser
+(«Calling an API route by hand» in «Portal cookie session»; a read needs no CSRF header):
+
 ```bash
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H 'X-Client-Contract: 9' --cookie "__Host-technic_session=$SESSION" \
   https://<host>/api/v1/waste-requests/ticket-recognition/health
 ```
 

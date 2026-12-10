@@ -137,16 +137,17 @@ deploy-auto — деплой/обновление портала technic (auto.s
                                     окружение technic-api и флаг-файл — ТРЕМЯ строками, порознь.
                                     Расхождение любых двух — аварийное состояние, а не «включено»
   deploy-auto --maintenance=on      закрыть портал: объявление в /maintenance.json, гейт 503 в api
-                                    и подъём AUTH_EPOCH_SINCE (все выданные access-токены мертвы;
-                                    refresh-сессии живы — люди вернутся в работу без пароля).
+                                    и подъём AUTH_EPOCH_SINCE. С этапа 1b (ADR 0261, реш. 8) эпоха
+                                    ничего не гасит: access-токена больше нет, а cookie-сессия живёт
+                                    в таблице portal_sessions — люди вернутся в работу без пароля.
                                     Отказывает, если пол клиента ниже контракта раздаваемой сборки:
                                     заглушку рисует только новая сборка. Дополнительно:
                                       --reason='<что делаем>'   публичный текст объявления
                                       --until='<когда>'         ожидаемое окончание (ISO 8601)
                                       --allow-old-clients       снять отказ по полу, понимая, что
                                                                 часть вкладок останется без него
-  deploy-auto --maintenance=off     открыть портал. AUTH_EPOCH_SINCE НЕ снимается: снять её значило
-                                    бы оживить токены, выданные до окна
+  deploy-auto --maintenance=off     открыть портал. AUTH_EPOCH_SINCE НЕ снимается: после отката на 1a
+                                    её снятие оживило бы токены, выданные до окна
   deploy-auto --help                эта справка
 
 Переменные окружения:
@@ -1753,10 +1754,13 @@ maint_file_remove() {
   на открытом портале. Снимите вручную: sudo rm -f $MAINT_FILE"
 }
 
-# Барьер секунды (план §4.2). НЕ перестраховка: страж отвергает токен с `iat <= AUTH_EPOCH_SINCE`,
-# а `iat` меряется ЦЕЛЫМИ секундами. Поднимись новый api в ту же секунду, в которую записана эпоха,
-# первый же выданный им токен оказался бы недействительным — и вкладка ушла бы в бесконечный круг
-# «401 → refresh → 401». Ждём, пока часы уйдут ЗА секунду эпохи, и только потом пересоздаём.
+# The one-second barrier (plan §4.2). Not insurance: until stage 1b the guard rejected an access token with
+# `iat <= AUTH_EPOCH_SINCE`, and `iat` is measured in WHOLE seconds. A new api that came up in the
+# very second the epoch was written would have issued a first token that was invalid on arrival,
+# and the tab would have gone round «401 → refresh → 401». Since 1b nothing reads the epoch, so the
+# wait changes nothing for people; it stays (behaviour unchanged) because it matters again after a
+# rollback to 1a, and the wait is a second at most. We wait for the clock to pass the epoch second
+# and only then recreate.
 maint_wait_past_epoch() {
   local epoch="$1" now
   now="$(date +%s)"
@@ -2013,7 +2017,7 @@ if [ "$DO_MAINTENANCE" -eq 1 ]; then
     # портал в ту минуту, когда он ещё не отвечает.
     MAINT_EPOCH_PREV="$(maint_env_get AUTH_EPOCH_SINCE | tr -dc '0-9' || true)"
     log "prod.env → MAINTENANCE_MODE=off (AUTH_EPOCH_SINCE=${MAINT_EPOCH_PREV:-<нет>} ОСТАЁТСЯ: снять её"
-    log "значило бы оживить токены, выданные до окна, — обнуление отменилось бы задним числом)"
+    log "после отката на 1a оживило бы токены, выданные до окна — обнуление отменилось бы задним числом)"
     maint_env_write \
       MAINTENANCE_MODE off \
       MAINTENANCE_REASON "$(maint_env_quote "")" \
@@ -3055,8 +3059,8 @@ if [ "$DO_CUTOVER" -eq 1 ]; then
   # раньше её смыло бы выводом сборки.
   if [ "$(maint_norm "$(maint_env_get MAINTENANCE_MODE || true)")" != "on" ]; then
     warn "режим технических работ ВЫКЛЮЧЕН, а --cutover сейчас остановит technic-api и worker:"
-    warn "открытые вкладки увидят сетевые ошибки вместо объявления, а старые access-токены"
-    warn "переживут окно. Закрыть портал заранее (отдельной командой, до выката):"
+    warn "открытые вкладки увидят сетевые ошибки вместо объявления (сессии окно переживут:"
+    warn "с этапа 1b эпоха доступа ничего не гасит). Закрыть портал заранее (отдельной командой, до выката):"
     warn "  deploy-auto --maintenance=on --reason='<что делаем>' --until='<когда>'"
     warn "Выкат продолжается — это предупреждение, а не отказ."
   fi
