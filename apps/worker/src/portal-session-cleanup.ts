@@ -91,17 +91,32 @@ export async function cleanupPortalSessions(
 
   let removed = 0;
   for (let round = 0; round < maxBatches; round += 1) {
+    /*
+     * The batch is picked ONCE, in a MATERIALIZED CTE, and the DELETE joins to the stored ids. The
+     * obvious `DELETE … WHERE id IN (SELECT … LIMIT n FOR UPDATE SKIP LOCKED)` is a trap: the planner
+     * may run the sub-select again (a semi-join over a re-scanned sub-select), and each run picks its
+     * rows afresh. Rows this very statement has already deleted no longer qualify, so every re-run
+     * hands over the NEXT n rows, and one statement deletes far more than `n`. That breaks
+     * the bound this module exists for (a statement never holds many row locks, a pass is capped by
+     * statements) and does it only under some plans, so it shows up as a flake that depends on the
+     * table's statistics. MATERIALIZED makes the CTE run exactly once whatever the plan; `ORDER BY
+     * id` makes the picked set stable, so two workers do not go after the same rows in opposite
+     * orders.
+     */
     const res = await client.query<{ id: string }>(
-      `DELETE FROM portal_sessions
-        WHERE id IN (
-          SELECT id FROM portal_sessions
-           WHERE revoked_at < now() - make_interval(days => $1::int)
-              OR idle_expires_at < now() - make_interval(days => $1::int)
-              OR absolute_expires_at < now() - make_interval(days => $1::int)
-           LIMIT $2
-           FOR UPDATE SKIP LOCKED
-        )
-        RETURNING id`,
+      `WITH picked AS MATERIALIZED (
+         SELECT id FROM portal_sessions
+          WHERE revoked_at < now() - make_interval(days => $1::int)
+             OR idle_expires_at < now() - make_interval(days => $1::int)
+             OR absolute_expires_at < now() - make_interval(days => $1::int)
+          ORDER BY id
+          LIMIT $2
+          FOR UPDATE SKIP LOCKED
+       )
+       DELETE FROM portal_sessions p
+        USING picked
+        WHERE p.id = picked.id
+        RETURNING p.id`,
       [retentionDays, batch],
     );
     removed += res.rows.length;
