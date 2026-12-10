@@ -30,11 +30,12 @@ import type { AppConfig } from '../src/config';
 /**
  * The floor this release requires, pinned as a literal and deliberately not imported from
  * `REQUIRED_CLIENT_FLOOR`: a copy that follows the constant would keep passing after the constant
- * was lowered by mistake, and this number is what the refusal must name. 8 is the floor of release
- * 1B of "Не работал" (ADR 0244), served on production since 06.11. Raising `REQUIRED_CLIENT_FLOOR`
- * means raising this number in the same commit.
+ * was lowered by mistake, and this number is what the refusal must name. 9 is the floor of stage 1b
+ * of the portal cookie session (ADR 0261, decision 10): the server refuses Bearer, so a tab below
+ * contract 9 must reload into the cookie client. 8 was the floor of release 1B of "Не работал"
+ * (ADR 0244). Raising `REQUIRED_CLIENT_FLOOR` means raising this number in the same commit.
  */
-const REQUIRED_FLOOR = 8;
+const REQUIRED_FLOOR = 9;
 
 /**
  * An existing file for `PGSSLROOTCERT`: production configuration demands it before it reaches the
@@ -99,7 +100,7 @@ const PROD_ENV: Record<string, string> = {
 
 describe('предусловие «Заморозки»: пол версии клиента', () => {
   /**
-   * One below the requirement, not far below it: with the requirement at 8 a floor of 2 would no
+   * One below the requirement, not far below it: with the requirement at 9 a floor of 2 would no
    * longer touch the boundary that matters ("not below", not "equal").
    *
    * It is the first case of the file, so it pays for the cold import of the whole application
