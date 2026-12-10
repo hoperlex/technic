@@ -456,15 +456,15 @@ describe.skipIf(!DB_URL)('ответы сессии отдают эффекти�
   });
 
   /**
-   * **Главное утверждение файла.** Набор, собранный администратором, роль и пометки о себе не
-   * рассказывают: его код не системный, в `addons` он не попадает (`systemAddonsOf`), и увидеть его
-   * можно только прочитав права наборов. Проверяются все ответы сессии: сборщик один, но субъект в
-   * него собирают три разных читателя (вход, принципал, смена пароля), и обрезанный субъект даёт не
-   * ошибку, а просто список короче — то есть скрытый на портале раздел у человека, которому сервер
-   * его разрешает.
+   * **The main claim of the file.** A grant assembled by an administrator tells nothing about itself
+   * through the role or the marks: its code is not a system one, it does not reach `addons`
+   * (`systemAddonsOf`), and it can be seen only by reading the rights of the grants. Every session
+   * response is checked: there is one builder, but three different readers assemble the subject for
+   * it (login, principal, change-password), and a truncated subject gives no error, only a shorter
+   * list — a section hidden in the portal from a person whose server allows it.
    *
-   * До этого шага вход и смена пароля читали только коды наборов, и ровно этот случай они бы
-   * провалили, пока `/auth/me` отвечал правильно.
+   * Before this step login and change-password read only the grant codes, and exactly this case
+   * would have failed there while `/auth/me` answered correctly.
    */
   it('собранный набор доходит до всех ответов сессии', async () => {
     const holder = await newUser('shtab');
@@ -479,7 +479,8 @@ describe.skipIf(!DB_URL)('ответы сессии отдают эффекти�
     const { session, user } = await login(holder.email);
     expect(user.permissions, 'вход').toEqual(list);
     expect((await me(session)).permissions, '/auth/me').toEqual(list);
-    // Смена пароля последней: она гасит выданные сессии, и после неё прежними cookie не походить.
+    // Change-password goes last: it ends the issued sessions, and the earlier cookies are no good
+    // after it.
     expect((await changePassword(session)).user.permissions, 'смена пароля').toEqual(list);
 
     // Пометок у собранного набора нет — иначе «пришло от набора» было бы неотличимо от «пришло от
@@ -488,13 +489,15 @@ describe.skipIf(!DB_URL)('ответы сессии отдают эффекти�
   });
 
   /**
-   * Порядок — словарный (`PERMISSIONS`), а не алфавитный и не тот, в котором права вернула база.
-   * Клиенту предстоит сравнивать списки (обновилось ли меню после смены прав), а нестабильный порядок
-   * делает такое сравнение ложно-положительным: состав тот же, массивы разные.
+   * The order is the dictionary's (`PERMISSIONS`): neither alphabetical nor the one in which the
+   * database returned the rights. A client will compare lists (did the menu change after the rights
+   * changed), and an unstable order makes such a comparison falsely positive: the same members in
+   * different arrays.
    *
-   * Проверяется обеими сторонами. Равенство `PERMISSIONS.filter(...)` можно было бы получить и
-   * случайно, поэтому рядом стоит неравенство алфавитному порядку — и сам алфавит сверяется с
-   * словарным, чтобы утверждение не оказалось пустым на роли, где эти два порядка совпали.
+   * Checked from both sides. Equality with `PERMISSIONS.filter(...)` could come out by accident, so
+   * the inequality with the alphabetical order stands next to it, and the alphabet itself is
+   * compared with the dictionary so that the claim is not empty on a role where the two orders
+   * happen to coincide.
    */
   it('порядок прав в ответе словарный, а не алфавитный', async () => {
     const holder = await newUser('shtab');

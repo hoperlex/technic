@@ -11,12 +11,12 @@ import type { db as AppDb } from '../src/db/client';
 import { withCookieSession } from './cookie-session';
 
 /**
- * РУБИЛЬНИК ПРИЁМА В ОТВЕТАХ СЕССИИ (план `docs/office-equipment-request-subject-plan.md`, Р10,
- * этап Э4; контракт — `docs/office-equipment-candidate-plan.md`, §14).
+ * THE INTAKE SWITCH IN THE SESSION RESPONSES (plan `docs/office-equipment-request-subject-plan.md`,
+ * R10, stage E4; contract — `docs/office-equipment-candidate-plan.md`, §14).
  *
- * Проверяется ровно одно утверждение и его цена: **все ответы, устанавливающие сессию (`login`,
- * `/auth/me`, смена пароля), отдают одно и то же значение**, по умолчанию выключенное, и `UPDATE`
- * по строке меняет его во всех сразу.
+ * Exactly one claim is checked, and its price: **all the responses that set up a session (`login`,
+ * `/auth/me`, change-password) give the same value**, off by default, and an `UPDATE` of the row
+ * changes it in all of them at once.
  *
  * WHY THREE AND NOT ONE `/auth/me`. There is one response builder
  * (`apps/api/src/auth/session-user.ts`), and "the field is there" could be checked with a single
@@ -177,13 +177,13 @@ function featuresOf(responses: Record<string, AuthUser>): Record<string, string[
 }
 
 /**
- * Есть ли СВОЙ ключ в каждом из ответов — и ничего про чужие.
+ * Is the key OWN to this file in each of the responses — and nothing about the others.
  *
- * Полным равенством списка это писалось, пока рубильник был один. Ключей с тех пор стало больше
- * (приём писем от аппаратов открыт миграцией 0328), и равенство ломало бы этот тест на чужой
- * работе, ничего не проверив про этот ключ. Строгость за своим ключом остаётся полная: он обязан
- * быть во всех ответах или не быть ни в одном — половинчатый ответ и есть та беда, ради
- * которой файл написан.
+ * This was written as full equality of the list while there was one switch. There are more keys
+ * since then (intake of letters from devices was opened by migration 0328), and equality would
+ * break this test on somebody else's work without checking anything about this key. The strictness
+ * about its own key stays complete: it must be in all the responses or in none — a half answer is
+ * exactly the trouble the file was written for.
  */
 function intakeIn(responses: Record<string, AuthUser>): Record<string, boolean> {
   return Object.fromEntries(
@@ -196,7 +196,7 @@ function intakeIn(responses: Record<string, AuthUser>): Record<string, boolean> 
   );
 }
 
-/** Ожидание «ключ виден всюду» / «не виден нигде» — одной строкой на все ответы. */
+/** The expectation «the key is seen everywhere» / «seen nowhere» — one line for all responses. */
 const everywhere = (seen: boolean) => ({
   login: seen,
   me: seen,
@@ -287,8 +287,9 @@ describe.skipIf(!DB_URL)('рубильник приёма в ответах се
     it('все ответы сессии называют включённый ключ', async () => {
       const responses = await sessionResponses();
 
-      // Поле присутствует во всех и называет ключ. Отсутствие ключа клиент трактует как
-      // «закрыто» (fail-closed), и подмена одного другим прошла бы незамеченной без этой строгости.
+      // The field is present in all of them and names the key. A client reads a missing key as
+      // «closed» (fail-closed), and one response being swapped for another would go unnoticed
+      // without this strictness.
       expect(intakeIn(responses)).toEqual(everywhere(true));
     });
 

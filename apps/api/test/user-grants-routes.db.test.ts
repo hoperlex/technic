@@ -12,26 +12,28 @@ import type * as SchemaNs from '../src/db/schema';
 import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
- * Запись назначений на настоящих путях учётки (ADR 0106, решение 9, шаги 1a–1d) — через HTTP, на
- * живой схеме.
+ * Writing the assignments on the real paths of an account (ADR 0106, decision 9, steps 1a–1d) —
+ * over HTTP, on a live schema.
  *
- * **Чем этот файл отличается от `user-grants-single-write.db.test.ts`.** Тот зовёт
- * `replaceUserAddons` напрямую, своей транзакцией, и проверяет свойства строк. Заявление шага 1a
- * шире: «во всех путях вызова запись идёт транзакцией самой правки», — а путей у сервиса три, и все
- * три живут в `routes/users.ts`: заведение учётки (`POST /users`), правка (`PATCH /users/:id`) и
- * рассмотрение заявки на регистрацию (тот же `PATCH` с объявленным намерением). До этого файла
- * заявление держалось чтением кода: ни один тест не входил в маршрут учёток вовсе.
+ * **How this file differs from `user-grants-single-write.db.test.ts`.** That one calls
+ * `replaceUserAddons` directly, in its own transaction, and checks the properties of the rows. The
+ * claim of step 1a is wider: "on every call path the write goes in the transaction of the edit
+ * itself" — and the service has three paths, all in `routes/users.ts`: creating an account
+ * (`POST /users`), editing it (`PATCH /users/:id`) and reviewing a registration request (the same
+ * `PATCH` with a declared intent). Before this file the claim rested on reading the code: no test
+ * entered the accounts route at all.
  *
- * **Что ловится только отсюда.** Транзакцию открывает маршрут, а не сервис — `tx` приходит
- * снаружи, — и правку учётки составляют ещё пять действий рядом: область, работник, строка
- * `users`, `authVersion`, письмо. Порядок и границы этой транзакции сервису не видны: вынеси
- * запись назначений в свой `db.transaction`, забудь дождаться его `await`, поставь его после
- * коммита — тест сервиса пройдёт целиком. Здесь же проверяется то, чего у сервиса нет вовсе:
- * `granted_by` берётся из принципала запроса (а не из первого попавшегося администратора),
- * несовместимость возвращает 400 и **не оставляет строк**, а сменившийся набор поднимает
- * `authVersion` — то есть помечает права учётки изменившимися, а сессии учётки маршрут отзывает
- * (ADR 0261, решение 7). Последнее и связывает выдачу с безопасностью: назначение, записанное без
- * поднятой версии, не дало бы вкладке узнать, что права сменились.
+ * **What is caught only here.** The route opens the transaction, not the service — `tx` comes from
+ * outside — and an account edit consists of five more actions next to it: the scope, the worker,
+ * the `users` row, `authVersion`, the letter. The order and the bounds of that transaction are
+ * invisible to the service: move the write of the assignments into a `db.transaction` of its own,
+ * forget to await it, put it after the commit — the service test passes whole. What is checked
+ * here is what the service does not have at all: `granted_by` is taken from the request's principal
+ * (not from whichever administrator comes first), an incompatibility returns 400 and **leaves no
+ * rows**, and a changed grant raises `authVersion` — that is, it marks the account's rights as
+ * changed, and the route revokes the account's sessions (ADR 0261, decision 7). The last one is
+ * what ties issuing to security: an assignment written without a raised version would not let the
+ * tab learn that the rights changed.
  *
  * **What steps 1d and 1e changed.** `applyAddonGrants` is the only writer of assignments, and the old
  * add-on table is gone (step 1e), so no claims about its rows remain here; the single writer is the
@@ -568,7 +570,8 @@ describe.skipIf(!DB_URL)('назначения на путях учётки: м�
     expect(res.json<{ fields?: { addons?: string } }>().fields?.addons).toMatch(
       /не прикрепляется/u,
     );
-    // Роль не сменилась, и версия прав не выросла: поднимать и отзывать нечего — ничего не произошло.
+    // The role did not change and the rights version did not grow: there is nothing to raise or
+    // revoke — nothing happened.
     expect(await userRow(id)).toEqual(stateBefore);
     const after = await grantRows(id);
     expect(after.map((row) => row.code)).toEqual([OPERATOR]);

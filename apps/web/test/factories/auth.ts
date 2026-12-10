@@ -111,7 +111,7 @@ export function departmentUser(
   });
 }
 
-/** Ответ `/auth/login`: сам пользователь; сессию несут cookie, токена в теле нет (ADR 0261, этап 1b). */
+/** The `/auth/login` response: the user alone; the cookies carry the session, there is no token in the body (ADR 0261, stage 1b). */
 export function loginResponse(user: AuthUser = authUser()) {
   return { user };
 }

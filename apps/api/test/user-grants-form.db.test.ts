@@ -31,23 +31,27 @@ import { loginWithCookies, type RequestAuth } from './cookie-session';
  * второй путь. Здесь предмет третий и свой: **операция целиком** — одна транзакция, в которой роль,
  * область, активность, назначения, письмо и журнал либо случаются вместе, либо не случаются вовсе.
  *
- * **Что ловится только отсюда.**
+ * **What is caught only here.**
  *
- * - Приём заявки одной операцией. Планировщик о письме и о решении по заявке не знает ничего, а
- *   половинчатый исход («роль назначили, набор не выдался») — ровно то, ради чего поле и заводили.
- * - Неизменность `id` назначения на путях формы. Пересоздание строки прошло бы всякую проверку
- *   состава и сломало бы откат перевода ролей, который ищет **свои** идентификаторы (ADR 0113).
- * - Смысл ответа сервера: 400 с путём поля `grants`, 400 **без** пути у молчания и 409 у гонки.
- *   Функция отдаёт код нарушения, а какой ответ ему положен — решает маршрут.
- * - `authVersion` и сессии: у планировщика их нет вовсе, а выданный набор, не погасивший
- *   токены, начинает действовать не тогда, когда его выдали.
- * - Строгий журнал (§5.1): событие пишется той же транзакцией, и его сбой откатывает операцию.
- *   На подменах это утверждение неотличимо от «функция вызвана».
- * - Общий предел назначений у обоих путей выдачи (§4.2): считает его одна функция, но набивает
- *   учётку точечная выдача, а упирается в предел форма.
+ * - Accepting a request in one operation. The planner knows nothing about the letter or the
+ *   decision on the request, and a half outcome («the role was assigned, the grant was not
+ *   issued») is exactly what the field was introduced against.
+ * - The immutability of an assignment's `id` on the form's paths. Re-creating the row would pass
+ *   any check of the composition and would break the rollback of the role transfer, which looks up
+ *   **its own** identifiers (ADR 0113).
+ * - The meaning of the server's answer: 400 with the path of the `grants` field, 400 **without** a
+ *   path for silence, and 409 for a race. The function returns the code of the violation, and the
+ *   route decides which answer it gets.
+ * - `authVersion` and sessions: the planner has none of them, and an issued grant that did not end
+ *   the sessions starts to act not when it was issued.
+ * - The strict journal (§5.1): the event is written in the same transaction, and its failure rolls
+ *   the operation back. With substitutes this claim is indistinguishable from «the function was
+ *   called».
+ * - The shared limit of assignments on both issuing paths (§4.2): one function counts it, but the
+ *   point-wise issue fills the account up and the form runs into the limit.
  *
- * Конкурентность (Р6) живёт отдельным файлом (`user-grants-form-locks.db.test.ts`): ей нужны свои
- * сессии-держатели и свой счёт взаимных блокировок.
+ * Concurrency (R6) lives in a file of its own (`user-grants-form-locks.db.test.ts`): it needs its
+ * own holder sessions and its own count of mutual locks.
  *
  * **Общий прогон.** Свои префиксы адресов и кодов, уборка по ним же до и после; ни одного
  * утверждения обо всей базе.
@@ -1228,9 +1232,9 @@ describe.skipIf(!DB_URL)('полномочия в окне учётки: опе�
   // ── Гашение выданных токенов (Р10) ──
 
   /**
-   * Выданный набор обязан начать действовать тогда, когда его выдали, а не когда истечёт последний
-   * выданный токен. `authVersion` сверяется с access-токеном на каждом запросе, сессии портала
-   * гасятся после коммита — они живут своей таблицей, и откатывать их вместе с правкой нечем.
+   * An issued grant must start to act when it was issued, not when the last issued session runs
+   * out. `authVersion` is compared on every request, and the portal sessions are ended after the
+   * commit: they live in a table of their own and there is nothing to roll them back with the edit.
    */
   it('изменившееся множество назначений поднимает версию прав и гасит сессии', async () => {
     const holder = await newAccount('mechanic');

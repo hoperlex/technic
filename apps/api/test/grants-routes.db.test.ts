@@ -19,33 +19,35 @@ import type * as SchemaNs from '../src/db/schema';
 import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
- * Серверный каталог полномочий через HTTP, на живой схеме (ADR 0106, этап 3; план §12 и §13.1).
+ * The server's catalog of grants over HTTP, on a live schema (ADR 0106, stage 3; plan §12 and §13.1).
  *
- * **Что здесь проверяется и почему только здесь.** `grants-contracts.test.ts` проверяет барьеры как
- * функцию: подай ей состав — получи список нарушений. Заявление этапа 3 шире и целиком про
- * операцию: барьеры считаются по **итогу каждого держателя**, версия набора растёт, сессии
- * держателей отзываются, системный набор не правится, выданный не удаляется, и всё это происходит одной
- * транзакцией под блокировками. Ни одно из этих утверждений не проверяется на составе набора: у
- * него нет ни держателей, ни версии, ни `authVersion`.
+ * **What is checked here and why only here.** `grants-contracts.test.ts` checks the barriers as a
+ * function: give it a composition, get a list of violations. The claim of stage 3 is wider and is
+ * wholly about an operation: the barriers are computed on **each holder's outcome**, the version of
+ * the grant grows, the holders' sessions are revoked, a system grant cannot be edited, an issued
+ * one cannot be deleted, and all of it happens in one transaction under locks. None of these claims
+ * can be checked on the composition of a grant: it has no holders, no version and no `authVersion`.
  *
- * **Чем этот файл отличается от `user-grants-routes.db.test.ts`.** Тот про назначения на путях
- * учётки (кому выдано), этот — про сам каталог (что в наборе). Пересечение у них одно и
- * намеренное: держателя здесь заводит прямой `INSERT` в `user_grants`, потому что маршрута выдачи
- * ещё нет — он приходит следующей волной вместе с карточкой учётки. Как только он появится,
- * держатель в этом файле будет заводиться им, а проверки останутся те же.
+ * **How this file differs from `user-grants-routes.db.test.ts`.** That one is about the assignments
+ * on the account's paths (who was given what), this one is about the catalog itself (what is in a
+ * grant). They overlap in one deliberate place: the holder is created here by a direct `INSERT`
+ * into `user_grants`, because the issuing route does not exist yet — it comes with the next wave,
+ * together with the account card. Once it appears, the holder in this file will be created by it,
+ * and the checks stay the same.
  *
- * **Что ловится только отсюда.** Пересчёт по итогу: правка, снимающая из набора право чтения,
- * отклоняется не потому, что состав плох (он безупречен), а потому что у держателя остаётся
- * действие в модуле, которого он больше не видит. Второе — версия прав держателей: правка состава
- * обязана поднять `authVersion` той же транзакцией (сами сессии держателей маршрут отзывает после
- * неё, ADR 0261, решение 7, — так новые права действуют со следующего запроса, а ответ с поднятой,
- * но не отозванной версией нёс бы `X-Auth-Changed`). Здесь проверяется сама версия.
+ * **What is caught only here.** The recomputation on the outcome: an edit that removes the read right
+ * from a grant is rejected not because the composition is bad (it is flawless) but because the
+ * holder keeps an action in a module that they no longer see. The second is the rights version of
+ * the holders: an edit of the composition must raise `authVersion` in the same transaction (the
+ * holders' sessions themselves are revoked by the route after it, ADR 0261, decision 7, so that the
+ * new rights apply from the next request, and a response with a raised but not revoked version
+ * would carry `X-Auth-Changed`). What is checked here is the version itself.
  *
- * **Общий прогон.** Свои префиксы кодов и адресов, уборка по ним же до и после; утверждений обо
- * всей базе нет — про системные наборы проверяется только то, что они есть и не правятся, а их
- * держателей заводят соседние тесты.
+ * **The shared run.** Its own prefixes of codes and addresses, cleanup by the same prefixes before
+ * and after; there are no claims about the whole database — for system grants it only checks that
+ * they exist and are not edited, and their holders are created by neighbouring tests.
  *
- * Запуск (миграции тест накатывает сам):
+ * How to run (the test applies the migrations itself):
  *
  *   TEST_DATABASE_URL=postgres://technic:technic@localhost:5433/technic_archive_test \
  *     npx vitest run apps/api/test/grants-routes.db.test.ts
@@ -724,7 +726,8 @@ describe.skipIf(!DB_URL)('каталог назначаемых полномоч
     expect(holders[0]!.violations.map((v) => v.code)).toEqual(['requirement_missing']);
     expect(holders[0]!.violations[0]!.requires).toBe('wasteRequests.read');
 
-    // Правка откатилась целиком: версия, состав и версия прав держателя те же.
+    // The edit was rolled back whole: the version, the composition and the holder's rights version
+    // are the same.
     expect(await grantRow(grant.id)).toMatchObject({ version: grant.version });
     expect(await authVersionOf(holder.id)).toBe(before);
     const card = await getGrant(ctx.admin, grant.id);
@@ -768,10 +771,10 @@ describe.skipIf(!DB_URL)('каталог назначаемых полномоч
   });
 
   /**
-   * Роль, убранная из списка совместимых (§13.1): назначение **сохраняется** и помечается в реестре,
-   * новых выдач этой роли не будет. Молчаливый массовый отзыв опаснее несоответствия — но доступ по
-   * набору держатель теряет (гейт совместимости стоит в выражении чтения), поэтому версия прав растёт
-   * и сессии отзываются.
+   * A role removed from the compatible list (§13.1): the assignment is **kept** and marked in the
+   * registry, and no new grants of this role will be issued. A silent mass revocation is more
+   * dangerous than a mismatch — but the holder does lose access through the grant (the compatibility
+   * gate sits in the read expression), so the rights version grows and the sessions are revoked.
    */
   it('снятая из набора роль оставляет выдачу живой и помечает её несоответствием', async () => {
     const holder = await newHolder();
