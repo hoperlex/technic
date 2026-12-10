@@ -7,6 +7,7 @@ import { applyMigrations } from '../src/db/migration-journal';
 // set, because the config validates it on import.
 import type { buildApp } from '../src/app';
 import type { db as AppDb } from '../src/db/client';
+import { loginWithCookies, type RequestAuth } from './cookie-session';
 
 /**
  * WHAT AN EXTERNAL EXECUTOR READS FROM THE DIRECTORIES (owner decision O16 of 03.11.2026, its scope
@@ -58,10 +59,6 @@ const API = '/api/v1';
 const EXECUTOR_KINDS = ['operator', 'vehicle_lessor', 'mech_lessor', 'service'] as const;
 type ExecutorKind = (typeof EXECUTOR_KINDS)[number];
 
-interface Auth {
-  authorization: string;
-}
-
 /**
  * A counterparty whose private fields are searched for in answers. Every value is unique to the run,
  * so finding it in a body can mean only that the body carries this row.
@@ -80,7 +77,7 @@ interface Ctx {
   db: typeof AppDb;
   closeDb: () => Promise<void>;
   /** One account per executor kind, each bound to its own counterparty. */
-  executors: Record<ExecutorKind, { auth: Auth; own: SeededCounterparty }>;
+  executors: Record<ExecutorKind, { auth: RequestAuth; own: SeededCounterparty }>;
   /** A second counterparty of every executor type: nobody's own, the "foreign" side. */
   foreign: Record<ExecutorKind, SeededCounterparty>;
   /** A site served by both waste operators: its operator links are what Q2 strips. */
@@ -102,8 +99,8 @@ interface Ctx {
    * and to `department` — written by SQL, as an assignment from before the ban would be: a second
    * waste-operator account and a department employee (who lacks `waybills.read` by role).
    */
-  setExecutor: { id: string; auth: Auth };
-  setEmployee: { id: string; auth: Auth };
+  setExecutor: { id: string; auth: RequestAuth };
+  setEmployee: { id: string; auth: RequestAuth };
   /** The legacy set above, and its version for an edit. */
   legacyGrantId: string;
   legacyGrantVersion: number;
@@ -120,7 +117,7 @@ interface Ctx {
    * name order, so a list sorted by INN differs from one sorted by name.
    */
   sortPair: { search: string; byName: [string, string] };
-  admin: Auth;
+  admin: RequestAuth;
 }
 
 let ctx: Ctx;
@@ -148,12 +145,12 @@ function nextAddress(): string {
   return `10.${(requestNo >> 16) & 0xff}.${(requestNo >> 8) & 0xff}.${requestNo & 0xff}`;
 }
 
-function get(url: string, auth: Auth) {
-  return ctx.app.inject({ method: 'GET', url, headers: auth, remoteAddress: nextAddress() });
+function get(url: string, auth: RequestAuth) {
+  return ctx.app.inject({ method: 'GET', url, ...auth, remoteAddress: nextAddress() });
 }
 
-function send(method: 'POST' | 'PATCH', url: string, auth: Auth, payload: object) {
-  return ctx.app.inject({ method, url, headers: auth, payload, remoteAddress: nextAddress() });
+function send(method: 'POST' | 'PATCH', url: string, auth: RequestAuth, payload: object) {
+  return ctx.app.inject({ method, url, ...auth, payload, remoteAddress: nextAddress() });
 }
 
 /** A twelve-digit INN unique to the run: the column requires 10 or 12 digits and is unique. */
@@ -240,15 +237,8 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
       return built;
     });
 
-    async function login(email: string): Promise<Auth> {
-      const res = await app.inject({
-        method: 'POST',
-        url: `${API}/auth/login`,
-        payload: { email, password: PASSWORD },
-        remoteAddress: nextAddress(),
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return { authorization: `Bearer ${res.json().accessToken}` };
+    async function login(email: string): Promise<RequestAuth> {
+      return (await loginWithCookies(app, { email, password: PASSWORD })).auth();
     }
 
     const executors = {} as Ctx['executors'];
@@ -256,7 +246,7 @@ describe.skipIf(!DB_URL)('external executor: directory reads (O16)', () => {
     for (const kind of EXECUTOR_KINDS) {
       const own = await makeCounterparty(kind, 'own');
       foreign[kind] = await makeCounterparty(kind, 'foreign');
-      executors[kind] = { own, auth: { authorization: '' } };
+      executors[kind] = { own, auth: { cookies: {}, headers: {} } };
       executors[kind].auth = await login(await makeExecutor(own));
     }
 
