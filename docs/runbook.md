@@ -301,7 +301,7 @@ to raise the floor FIRST, on the running 1a, before anything of 1b is pushed.
 
 **Smoke after the deploy** (without secrets, `Origin` written as a literal, never read from
 `PUBLIC_ORIGIN`). Each check below tells 1b from 1a: a plain 401 on refresh or on Bearer is also
-what 1a answers, so the checks read the cookie and the message, and the first one proves which
+what 1a answers, so the checks read the cookie and the code, and the first one proves which
 build is serving.
 
 ```bash
@@ -316,11 +316,11 @@ curl -si -X POST https://auto.su10.ru/api/v1/auth/refresh -H 'Origin: https://au
 # 2. 403: a foreign Origin is refused before anything is read (the same on 1a).
 curl -s -o /dev/null -w '%{http_code}\n' -X POST https://auto.su10.ru/api/v1/auth/refresh \
   -H 'Origin: https://evil.example'
-# 3. 1b only: an access token is no credential, and the message says so. 1a answers 401 as well,
-#    with «Недействительный токен». The contract header is needed: without it the request counts
-#    as contract 1 and gets 426.
+# 3. 1b only: an access token is no credential, and the code says so (`bearer_refused`, pinned by
+#    the tests of the refusal). 1a answers 401 as well, with the code `unauthorized`. The contract
+#    header is needed: without it the request counts as contract 1 and gets 426.
 curl -s https://auto.su10.ru/api/v1/auth/me -H 'X-Client-Contract: 9' \
-  -H 'Authorization: Bearer x' | grep -c 'больше не принимается'
+  -H 'Authorization: Bearer x' | grep -c '"code":"bearer_refused"'
 ```
 
 Expected: check 1 prints `HTTP/… 401` and a `set-cookie: refresh_token=;` line (an emptied value

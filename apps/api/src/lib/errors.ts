@@ -1,4 +1,4 @@
-import { PORTAL_SESSION_ERROR_CODES } from '@technic/contracts';
+import { BEARER_REFUSED_ERROR_CODE, PORTAL_SESSION_ERROR_CODES } from '@technic/contracts';
 
 export class AppError extends Error {
   constructor(
@@ -102,4 +102,6 @@ export const err = {
     new AppError(401, PORTAL_SESSION_ERROR_CODES.refreshInFlight, m),
   noSession: (m = 'Требуется авторизация') =>
     new AppError(401, PORTAL_SESSION_ERROR_CODES.noSession, m),
+  bearerRefused: (m = 'Токен доступа больше не принимается — войдите заново') =>
+    new AppError(401, BEARER_REFUSED_ERROR_CODE, m),
 };

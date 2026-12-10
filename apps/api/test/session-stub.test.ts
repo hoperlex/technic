@@ -147,5 +147,6 @@ describe('stubbed session: the guard around the row still runs', () => {
   it('refuses a Bearer header even next to the stubbed session', async () => {
     const res = await post({ headers: { authorization: 'Bearer test-token' } });
     expect(res.statusCode).toBe(401);
+    expect(res.json<{ code: string }>().code).toBe('bearer_refused');
   });
 });

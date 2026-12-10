@@ -161,12 +161,22 @@ describe('verifyAccessToken hands out the issue time', () => {
 describe('a Bearer token is refused whatever the epoch says', () => {
   const EPOCH = 1_757_000_000;
 
+  /**
+   * The refusal has a code of its own, `bearer_refused`, and the deploy smoke of the runbook greps
+   * the raw body for `"code":"bearer_refused"`, so the wire form is pinned here and not only the
+   * parsed field. The plain `unauthorized` stays for a request with no credentials at all.
+   */
+  const expectRefused = (res: { statusCode: number; body: string }, label?: string) => {
+    expect(res.statusCode, label).toBe(401);
+    expect(res.body, label).toContain('"code":"bearer_refused"');
+  };
+
   it('a token older than the epoch, at the epoch second, younger, undated: all 401', async () => {
     const { app, token } = await withEpoch(EPOCH);
     for (const iat of [EPOCH - 1, EPOCH, EPOCH + 1, null]) {
       const res = await probe(app, await token(iat));
-      expect(res.statusCode, `iat ${String(iat)}`).toBe(401);
-      expect(res.json<{ code: string }>().code).toBe('unauthorized');
+      expectRefused(res, `iat ${String(iat)}`);
+      expect(res.json<{ code: string }>().code).toBe('bearer_refused');
     }
   });
 
@@ -174,15 +184,15 @@ describe('a Bearer token is refused whatever the epoch says', () => {
     // What used to pass after a window was lifted: the epoch is in place and the token is newer.
     const { app, issue } = await withEpoch(Math.floor(Date.now() / 1000) - 60);
     const { token } = await issue();
-    expect((await probe(app, token)).statusCode).toBe(401);
+    expectRefused(await probe(app, token));
   });
 
   it('with no epoch at all (the default) the answer is the same', async () => {
     const { app, issue, token } = await withEpoch(0);
-    expect((await probe(app, (await issue()).token)).statusCode).toBe(401);
+    expectRefused(await probe(app, (await issue()).token));
     // `iat = 0` and a missing `iat` were the default's special cases; they are not special any more.
-    expect((await probe(app, await token(0))).statusCode).toBe(401);
-    expect((await probe(app, await token(null))).statusCode).toBe(401);
+    expectRefused(await probe(app, await token(0)));
+    expectRefused(await probe(app, await token(null)));
   });
 
   it('a request with no credentials at all is the same plain 401', async () => {
@@ -194,7 +204,7 @@ describe('a Bearer token is refused whatever the epoch says', () => {
 
   it('a malformed token does not matter either: the header alone decides', async () => {
     const { app } = await withEpoch(0);
-    expect((await probe(app, 'not-a-token')).statusCode).toBe(401);
-    expect((await probe(app, '')).statusCode).toBe(401);
+    expectRefused(await probe(app, 'not-a-token'));
+    expectRefused(await probe(app, ''));
   });
 });

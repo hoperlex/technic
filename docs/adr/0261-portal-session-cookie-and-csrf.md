@@ -427,8 +427,8 @@ first.
       before 1b can still be consumed, they expire within 14 days, and 1c removes the exchange.
 
       **As built in 1b** (the closed text above stands; this is what the code does with it):
-      - **Bearer.** `authenticate` answers 401 `unauthorized` to any `Authorization: Bearer` header
-        and does not look at the cookie. Another scheme in that header is ignored. `tokens.ts`, the
+      - **Bearer.** `authenticate` answers 401 `bearer_refused` (a code of its own, decision 12) to
+        any `Authorization: Bearer` header and does not look at the cookie. Another scheme in that header is ignored. `tokens.ts`, the
         signing keys and the epoch configuration stay until 1c, unread by any route.
       - **Login and change-password** create the portal session only (`method = password`,
         `refresh_family_id` NULL) and set the session and CSRF cookies. The answer is `{ user }`:
@@ -660,6 +660,12 @@ first.
     | `account_mismatch`   | 403                                                       | `X-Expected-User` names another account than the session's; another account signed in here    |
     | `refresh_in_flight`  | 401 from the exchange (503 from `/auth/refresh` until 1b) | a token consumed (until 1b: replaced) less than 30 s ago                                      |
     | `no_session`         | 401                                                       | the exchange has no usable refresh cookie (absent, unknown, expired)                          |
+    | `bearer_refused`     | 401                                                       | the request carries `Authorization: Bearer` (from 1b; until 1c); the portal never sends it    |
+
+    `bearer_refused` is exported as its own constant (`BEARER_REFUSED_ERROR_CODE`) next to the
+    registry object and not inside it: the portal imports that object whole and never reads this
+    code, so a key in it would only grow the web bundle. The portal has no branch for it; a 401 of
+    any code is the same «look at the session» to the portal.
 
     A session that is unknown, revoked, idle, past its absolute deadline or not `password` is a
     plain 401 `unauthorized`; a refresh token that is reused is a plain 401 too. **No 401 of the

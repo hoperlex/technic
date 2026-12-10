@@ -88,5 +88,21 @@ export const PORTAL_SESSION_ERROR_CODES = {
   noSession: 'no_session',
 } as const;
 
+/**
+ * 401: the request carries `Authorization: Bearer`, which is no credential since stage 1b (ADR 0261,
+ * decision 10). A code of its own, and not the plain `unauthorized`, so that the deploy smoke can
+ * tell a 1b server from a 1a one by the code and not by the wording of a message.
+ *
+ * It sits NEXT to {@link PORTAL_SESSION_ERROR_CODES} and not inside it on purpose: the portal
+ * imports that object whole and a bundler cannot drop one key of an object, so a key the portal
+ * never reads would ship in its entry chunk and spend the byte budget of the bundle for nothing.
+ * The portal never sends that header and has no branch for this code: a 401 of any code is the same
+ * «look at the session» to it. Still one place, still this module: the server imports the constant,
+ * and the string is spelled again only where the wire form itself is pinned (the tests of the
+ * refusal) and in the runbook smoke, which greps it.
+ */
+export const BEARER_REFUSED_ERROR_CODE = 'bearer_refused' as const;
+
 export type PortalSessionErrorCode =
-  (typeof PORTAL_SESSION_ERROR_CODES)[keyof typeof PORTAL_SESSION_ERROR_CODES];
+  | (typeof PORTAL_SESSION_ERROR_CODES)[keyof typeof PORTAL_SESSION_ERROR_CODES]
+  | typeof BEARER_REFUSED_ERROR_CODE;

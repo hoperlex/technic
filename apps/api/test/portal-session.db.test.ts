@@ -654,7 +654,9 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1b)', () => {
               : undefined,
         });
         expect(res.statusCode, `${method} ${url}`).toBe(401);
-        expect(codeOf(res)).toBe('unauthorized');
+        // A code of its own: the deploy smoke tells a 1b server from a 1a one (`unauthorized`) by it.
+        expect(codeOf(res)).toBe('bearer_refused');
+        expect(res.body).toContain('"code":"bearer_refused"');
       }
     });
 
@@ -671,9 +673,11 @@ describe.skipIf(!DB_URL)('portal cookie session (ADR 0261, stage 1b)', () => {
       ]) {
         const read = await send('GET', '/api/v1/auth/me', session, { headers: { authorization } });
         expect(read.statusCode, authorization).toBe(401);
+        expect(codeOf(read), authorization).toBe('bearer_refused');
         // A write is refused by the guard, not by the CSRF check, and nothing is slid or set.
         const write = await probe(session, { headers: { authorization } });
         expect(write.statusCode, authorization).toBe(401);
+        expect(codeOf(write), authorization).toBe('bearer_refused');
         expect(setCookiesOf(write)).toEqual([]);
       }
       // The cookie session itself is untouched by the refusals.

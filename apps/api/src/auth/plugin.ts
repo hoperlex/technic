@@ -196,7 +196,7 @@ export default fp(
        * Stage 1c removes the token code (`tokens.ts`) and its signing keys.
        */
       if (req.headers.authorization?.startsWith('Bearer ')) {
-        throw err.unauthorized('Токен доступа больше не принимается — войдите заново');
+        throw err.bearerRefused();
       }
       await authenticateSession(req, reply);
     });
