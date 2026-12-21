@@ -105,8 +105,14 @@ export function createMailTransport(
   const transporter = nodemailer.createTransport({
     host: cfg.host,
     port: cfg.port,
-    // true только для implicit TLS (465); на 587 соединение поднимается STARTTLS.
+    // `true` only for implicit TLS (465); on 587 the connection is upgraded with STARTTLS.
     secure: cfg.secure,
+    // Without `requireTLS` nodemailer upgrades only when the server offers STARTTLS. A server that
+    // does not offer it, or anyone on the path who strips the offer, then received the mailbox
+    // password and every letter — password reset links among them — in clear text. Now such a
+    // channel refuses to send; the letter fails visibly (`mail_messages.failed`, the job's error)
+    // instead of leaving unencrypted. Owner's decision of 21.12.2026, no per-channel opt-out.
+    requireTLS: !cfg.secure,
     // Метод аутентификации задаёт канал: корпоративные серверы нередко требуют CRAM-MD5 — это то,
     // что почтовые клиенты называют «зашифрованным паролем». Пусто — библиотека выбирает сама.
     auth: {

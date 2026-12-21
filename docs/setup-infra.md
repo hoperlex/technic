@@ -295,6 +295,11 @@ MAIL_MAX_PER_MINUTE=60
 MAIL_SCHEDULER_TIMEZONE=Europe/Moscow
 ```
 
+A channel with `SMTP_SECURE=false` (or `MAIL_ACCOUNT_<X>_SECURE=false`) must offer STARTTLS: since
+the 21.12.2026 security review the worker requires it (`requireTLS`) and refuses to send in clear
+text. A server without STARTTLS shows up as failed letters and job errors, not as silent
+unencrypted delivery. Implicit TLS on 465 is unaffected.
+
 `MAIL_ENABLED=true` вместе с `MAIL_TRANSPORT=smtp` требует заполненных `SMTP_HOST`, `SMTP_USER`,
 `SMTP_PASSWORD` и `MAIL_FROM` — иначе API и worker не поднимутся с понятной ошибкой. Так и
 задумано: половина настройки хуже выключенной почты, потому что портал принял бы регистрацию,
