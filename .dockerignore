@@ -8,7 +8,14 @@ temp
 **/.env.*
 !**/.env.example
 *.log
-# Маркер деплоя в корне репо — не должен попадать в build-context (иначе COPY . . инвалидирует кэш)
+# The deploy marker in the repository root stays out of the build context: it changes on every
+# deploy, and `COPY . .` would invalidate the build cache for nothing.
 .deployed-sha
-# Отметка о зелёном прогоне ворот качества (ADR 0147) — та же причина, что у .deployed-sha:
-# она меняется каждым прогоном и инвалидировала бы кэш сборки, не влияя на сам образ
+# Machine-local files that git already ignores but a build context does not: the task journal,
+# handoffs, scratch data and agent settings (`.local/`, `.claude/`), and the stand's environment
+# file with its JWT and cookie secrets (`deploy/stand.env`). The API and worker images copy the
+# whole context (`COPY . .`), so a build from a populated checkout would carry them into the image
+# (security review 21.12.2026). A new local-only path belongs here as well as in `.gitignore`.
+.local
+.claude
+deploy/stand.env
