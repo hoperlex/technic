@@ -1728,6 +1728,73 @@ placeholder (`CHANGE_ME`) в проде, некорректен `DATABASE_URL`/T
 (`endpoint/region/bucket/forcePathStyle`, без секретов) — по ней видно, если runtime
 взял не тот bucket/endpoint.
 
+Since the security review of 21.12.2026 two more production refusals exist. `technic-api` does not
+build its HTTP app when `TRUST_PROXY` is empty or `true` (Compose sets `1`; the `assignment-*` tools
+are unaffected, they never serve HTTP). `technic-worker` does not start without `PGSSLROOTCERT`,
+the same rule as the API: it used to fall back to an unencrypted connection.
+
+## Security checks on the host
+
+The 21.12.2026 review ([report](reports/security-boundaries-2026-12-21.md)) could not see the
+running infrastructure. These checks answer its open questions on the VPS itself. Every command
+prints names, counts or yes/no, never a secret value; keep it that way when adapting them. Record
+the answers in the task card «Безопасность: оценка сетевых границ…», not in this file.
+
+```bash
+cd /opt/portals/technic
+C='docker compose -f deploy/docker-compose.yml -p technic'
+
+# 1. Revision actually served (compare with the journal)
+curl -s https://auto.su10.ru/version.json
+
+# 2. Who can reach the web listener: every container on the shared edge network is a peer that
+#    could talk to technic-web directly and bypass infra-nginx (TRUST_PROXY trusts one hop).
+docker network inspect edge --format '{{range .Containers}}{{.Name}} {{end}}'
+docker network inspect technic_internal --format '{{range .Containers}}{{.Name}} {{end}}'
+sudo ss -ltnp | awk 'NR==1 || /:80 |:443 |:3000 /'
+
+# 3. Outbound policy: is there any rule for container traffic at all?
+sudo iptables -S DOCKER-USER; sudo ip6tables -S DOCKER-USER 2>/dev/null | head
+sudo nft list ruleset 2>/dev/null | grep -c 'chain' || true
+$C exec technic-api cat /etc/resolv.conf
+# Expected today: an arbitrary destination is reachable. After an egress policy: it is refused.
+$C exec technic-api node -e "fetch('https://example.com',{signal:AbortSignal.timeout(5000)}).then(r=>console.log('reachable',r.status)).catch(e=>console.log('refused',e.cause?.code??e.name))"
+
+# 4. Tokens in proxy logs (counts only): links sent before the fragment change carry ?token=
+sudo grep -c 'token=' /opt/infra/nginx/logs/access.log 2>/dev/null || echo 'find the infra-nginx access log path'
+docker logs technic-web 2>&1 | grep -c 'token='
+
+# 5. Secret distribution: names only. DATABASE_MIGRATION_URL in a runtime container means the DDL
+#    role is delivered to code that never runs migrations.
+$C exec technic-api printenv | cut -d= -f1 | sort | tr '\n' ' '; echo
+$C exec technic-worker printenv | cut -d= -f1 | sort | tr '\n' ' '; echo
+
+# 6. Image contents and user: nothing machine-local, and who the process runs as
+for s in technic-api technic-worker; do
+  img=$(docker inspect -f '{{.Image}}' "$s")
+  echo "$s user=[$(docker inspect -f '{{.Config.User}}' "$img")]"
+  docker run --rm --entrypoint sh "$img" -c 'for p in .local .claude deploy/stand.env .git; do [ -e "/app/$p" ] && echo "  present: $p"; done; true'
+done
+
+# 7. Resource ceilings: 0 means unlimited
+for s in technic-api technic-worker technic-web; do
+  docker inspect -f '{{.Name}} mem={{.HostConfig.Memory}} pids={{.HostConfig.PidsLimit}} cpus={{.HostConfig.NanoCpus}}' "$s"
+done
+```
+
+Database grants are checked with the runtime role itself, so the answer is what the portal can do,
+not what an administrator sees: run `$C exec technic-api node -e` with a short `pg` query of
+`has_database_privilege(current_user, current_database(), 'CREATE')` and
+`has_schema_privilege(current_user, 'public', 'CREATE')`. `true` for the runtime role means it can
+change the schema. The object store (Cloud.ru console): is bucket versioning on, which keys may
+`PutObject` into the upload prefix, and is the access log enabled — the browser talks to storage
+directly, so neither nginx sees those transfers.
+
+What each answer means for the next step is in the report's sections 1 and 3. A reachable
+arbitrary destination, a foreign peer on `edge`, `DATABASE_MIGRATION_URL` in a runtime container,
+an empty user or a zero memory limit are the expected findings today; they are the inputs to the
+egress policy and the Compose limits stage, not incidents.
+
 ## Загрузка файлов (S3 / CORS)
 
 Файлы грузятся **напрямую в cloud.ru** по presigned PUT: браузер (origin `https://auto.su10.ru`)

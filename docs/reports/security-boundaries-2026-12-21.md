@@ -150,3 +150,29 @@ The database filter also selected 38 cookie tests already in the API total. They
 4. **Access and QA team** — reconcile the two contractor fixtures with the access model, define privileged session requirements, and add negative transport and cross-role tests. Rehearse restoring linked records and objects to one consistent point.
 
 The work did not include a production penetration test, packet capture, dependency advisory audit, full test suite, capacity test or disaster recovery exercise. A deployment decision needs evidence from the running infrastructure.
+
+## Remediation stage, 21 December 2026
+
+The owner decided the forks by survey the same day. The changes are local commits on top of the
+report and wait for the stage 1b rollout before any push. Line links in the sections above point
+into revision `bc69f188`; the files below have moved since. Each closes one finding above, or a part
+of one, with a test.
+
+| Finding                                     | Change                                                                                                                                                                               | Commit     |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
+| SmartCaptcha alert lacks its input          | `technic_captcha_checks_total` exported again (lost in merge `f72d02ed`, 24.08.2026); process series survive a database failure; `technic_metrics_database_ok` marks partial scrapes | `ccd9fd3d` |
+| Contractor history fixtures                 | Both cases now require 403 with and without the directory set (ADR 0263, item 8); the restriction is unchanged                                                                       | `f3bb1990` |
+| Immediate proxy and worker TLS              | Production refuses an empty or `true` `TRUST_PROXY`; the worker refuses to start without `PGSSLROOTCERT` instead of dropping TLS                                                     | `0473ba11` |
+| SMTP without implicit TLS                   | `requireTLS` on every channel with `secure=false`, no opt-out (owner decision)                                                                                                       | `9717593e` |
+| Converters inherit secrets                  | LibreOffice and the OCR rasterizers start with `PATH`, `HOME`, locale, `TMPDIR` and `TZ` only                                                                                        | `0a00b959` |
+| Whole object buffered before the size check | Recognition refuses by declared length and cuts the stream at the preprocessing limit                                                                                                | `29e2c791` |
+| Build context                               | `.local`, `.claude` and `deploy/stand.env` excluded from the image build context                                                                                                     | `4f1bfbbb` |
+| One-time links in logs                      | New letters carry the token in the fragment; old `?token=` links still work and move it there at once (owner decision)                                                               | `9ec9954e` |
+
+What this stage does not change: the per-service outbound policy, ingress peer identity, Compose
+resource limits and a non-root runtime user, split database roles and secrets, the binding of an
+approved attachment to an immutable object version, mail sender identity (intake is still off) and
+an absolute session lifetime (owner decision: after the stage 1b rollout). The host checks that
+feed the network and isolation items are in the runbook section
+[Security checks on the host](../runbook.md#security-checks-on-the-host). Already sent letters keep
+their `?token=` in the proxy logs until those logs rotate.
