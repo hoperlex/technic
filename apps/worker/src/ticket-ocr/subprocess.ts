@@ -29,6 +29,23 @@ import { brokenSubsystem } from './errors';
  * `exec` в конце не украшение: без него родителем остаётся `sh`, и `SIGKILL` по сроку убивает
  * оболочку, а растеризатор продолжает жевать бомбу уже сиротой.
  */
+/**
+ * The child's environment: only what a program needs to start. The worker's own environment holds
+ * the database URL, the S3 keys, the internal API token and mailbox passwords, and the parsers here
+ * read files strangers uploaded — a parser flaw must not find them in its environment. `HOME`,
+ * locale and `TMPDIR` stay because poppler and libheif may read them; nothing else is passed.
+ */
+const CHILD_ENV_KEYS = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'TZ'] as const;
+
+export function childEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of CHILD_ENV_KEYS) {
+    const value = source[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
 export interface RunResult {
   code: number | null;
   stdout: string;
@@ -47,7 +64,7 @@ export async function runLimited(
   const child = spawn(
     '/bin/sh',
     ['-c', 'ulimit -v "$1" 2>/dev/null || :; shift; exec "$@"', 'sh', kb, bin, ...args],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
+    { stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() },
   );
 
   let stdout = '';

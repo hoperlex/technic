@@ -27,6 +27,25 @@ import { logger } from '../logger';
  */
 
 /**
+ * The converter's environment: only what a program needs to start, never the API's own. A child
+ * inherits the parent's environment by default, and the API's carries the database URLs, the S3
+ * keys, the session and captcha secrets; an office suite parsing a document has no use for any of
+ * them, and a flaw in it would hand them over. The print converter reads only blanks the portal
+ * generated itself, so this is defence in depth, not a known hole. `HOME` stays: LibreOffice and
+ * fontconfig look there for caches, and the profile itself is pinned per run below.
+ */
+const CONVERTER_ENV_KEYS = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'TZ'] as const;
+
+export function converterEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of CONVERTER_ENV_KEYS) {
+    const value = source[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
+/**
  * Профиль пользователя — свой на каждый запуск, во временном каталоге. Общий профиль LibreOffice
  * держит под блокировкой: два одновременных запуска встали бы в очередь, а второй мог бы
  * завершиться молча, ничего не сконвертировав.
@@ -100,7 +119,7 @@ function run(
   return new Promise((resolve, reject) => {
     if (opts.signal?.aborted) return resolve({ kind: 'aborted' });
 
-    const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], env: converterEnv() });
     let stderr = '';
     let outcome: 'timeout' | 'aborted' | null = null;
     let killTimer: NodeJS.Timeout | null = null;
