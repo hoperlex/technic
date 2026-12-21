@@ -1,10 +1,11 @@
-import { GetObjectCommand } from '@aws-sdk/client-s3';
 import type { S3Client } from '@aws-sdk/client-s3';
 import type { Pool, PoolClient } from 'pg';
 import type { ReceiptRecognitionResponse } from '@technic/contracts';
 import { attemptCacheKey, PROXY_CHOOSES_MODEL, type RecognitionEngine } from '../ocr-engine';
 import { TicketFileError } from '../ticket-ocr/errors';
+import { downloadBounded } from '../ticket-ocr/download';
 import {
+  maxInputBytes,
   PREPROCESSING_VERSION,
   prepareTicketFile,
   type PreparedPage,
@@ -265,13 +266,6 @@ async function recordPageProgress(
   });
 }
 
-async function downloadObject(deps: ReceiptJobDeps, objectKey: string): Promise<Buffer> {
-  const res = await deps.s3.send(new GetObjectCommand({ Bucket: deps.bucket, Key: objectKey }));
-  const body = res.Body as { transformToByteArray?: () => Promise<Uint8Array> } | undefined;
-  if (!body?.transformToByteArray) throw new Error('S3 вернул пустое тело объекта');
-  return Buffer.from(await body.transformToByteArray());
-}
-
 /**
  * Точка входа задачи.
  *
@@ -292,7 +286,7 @@ export async function runReceiptRecognitionJob(
   try {
     const source = await (deps.download
       ? deps.download(scan.objectKey)
-      : downloadObject(deps, scan.objectKey));
+      : downloadBounded(deps, scan.objectKey, maxInputBytes(deps.preprocess)));
     prepared = await (deps.prepare
       ? deps.prepare(source)
       : prepareTicketFile(source, deps.preprocess));

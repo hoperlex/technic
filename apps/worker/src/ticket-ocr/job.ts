@@ -35,7 +35,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { GetObjectCommand, type S3Client } from '@aws-sdk/client-s3';
+import type { S3Client } from '@aws-sdk/client-s3';
 import {
   dateKeySpan,
   moscowDateKeyOf,
@@ -46,16 +46,12 @@ import {
   type WasteTicketField,
   type WasteTicketRecognitionResponse,
 } from '@technic/contracts';
-import { prepareTicketFile, PREPROCESSING_VERSION } from './preprocess';
+import { downloadBounded } from './download';
+import { maxInputBytes, prepareTicketFile, PREPROCESSING_VERSION } from './preprocess';
 import { TicketFileError } from './errors';
 import { markReviewStale, markReviewStaleWithNeighbors } from './review-state';
 import { attemptCacheKey, PROXY_CHOOSES_MODEL } from '../ocr-engine';
-import type {
-  AttemptMeta,
-  PageImage,
-  RecognitionEngine,
-  RecognitionFailure,
-} from '../ocr-engine';
+import type { AttemptMeta, PageImage, RecognitionEngine, RecognitionFailure } from '../ocr-engine';
 import { PROMPT_VERSION } from './prompt';
 import type { PreparedFile, PreprocessOptions } from './preprocess';
 
@@ -1178,13 +1174,6 @@ async function saveResult(
 
 // ── Задача целиком ──
 
-async function downloadObject(deps: TicketJobDeps, objectKey: string): Promise<Buffer> {
-  const res = await deps.s3.send(new GetObjectCommand({ Bucket: deps.bucket, Key: objectKey }));
-  const body = res.Body as { transformToByteArray?: () => Promise<Uint8Array> } | undefined;
-  if (!body?.transformToByteArray) throw new Error('S3 вернул пустое тело объекта');
-  return Buffer.from(await body.transformToByteArray());
-}
-
 /**
  * Точка входа задачи `recognize_waste_ticket_file`.
  *
@@ -1221,7 +1210,7 @@ export async function runTicketRecognitionJob(
   try {
     const source = await (deps.download
       ? deps.download(link.objectKey)
-      : downloadObject(deps, link.objectKey));
+      : downloadBounded(deps, link.objectKey, maxInputBytes(deps.preprocess)));
     prepared = await (deps.prepare
       ? deps.prepare(source)
       : prepareTicketFile(source, deps.preprocess));

@@ -130,11 +130,16 @@ const DEFAULT_JPEG_QUALITY = 82;
  */
 const ANALYSIS_EDGE = 800;
 
+/** The size ceiling preprocessing applies; the download is cut at the same number. */
+export function maxInputBytes(opts: Pick<PreprocessOptions, 'maxBytes'>): number {
+  return opts.maxBytes ?? DEFAULT_MAX_BYTES;
+}
+
 function resolveOptions(opts: PreprocessOptions): ResolvedOptions {
   return {
     maxPages: Math.max(1, Math.floor(opts.maxPages)),
     maxEdgePx: Math.max(256, Math.floor(opts.maxEdgePx)),
-    maxBytes: opts.maxBytes ?? DEFAULT_MAX_BYTES,
+    maxBytes: maxInputBytes(opts),
     maxPixels: opts.maxPixels ?? DEFAULT_MAX_PIXELS,
     pdfTimeoutMs: opts.pdfTimeoutMs ?? DEFAULT_PDF_TIMEOUT_MS,
     pdfMemoryMb: opts.pdfMemoryMb ?? DEFAULT_PDF_MEMORY_MB,
