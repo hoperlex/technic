@@ -39,7 +39,12 @@ function expectedHost(): string {
  */
 const CANARY_INTERVAL_MS = 3_600_000;
 
-export type CaptchaCheckResult = 'ok' | 'failed' | 'fail_open';
+/**
+ * Every outcome is listed here so the exporter can emit all of them, zeroes included, without
+ * depending on which ones have happened since the start.
+ */
+export const CAPTCHA_CHECK_RESULTS = ['ok', 'failed', 'fail_open'] as const;
+export type CaptchaCheckResult = (typeof CAPTCHA_CHECK_RESULTS)[number];
 
 /**
  * Счётчик исходов проверки. Отказ по пустому токену и по чужому `host` считается как `failed`:

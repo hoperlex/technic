@@ -309,6 +309,27 @@ describe('fail-open: проверить не удалось — пропуска
     fetchMock.mockResolvedValue(respond({ status: 'ok', host: '' }));
     await expectFailOpen();
   });
+
+  /**
+   * The counter is only half of the alert: the runbook rule reads the exported series, and that
+   * series was once lost from the exporter in a merge while the counter's tests stayed green. The
+   * fallback answer needs no database and renders the same process series as the full scrape
+   * (`metrics.db.test.ts` holds the two together).
+   */
+  it('a fail-open reaches the exported series the runbook alert reads', async () => {
+    // Same module registry as `captcha` above, so the exporter sees the same counters.
+    const metrics = await import('../src/services/metrics');
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    await expectFailOpen();
+
+    const text = metrics.collectFallbackMetrics();
+
+    expect(text).toMatch(/^# TYPE technic_captcha_checks_total counter$/mu);
+    expect(text).toMatch(/^technic_captcha_checks_total\{result="fail_open"\} 1$/mu);
+    expect(text).toMatch(/^technic_captcha_checks_total\{result="ok"\} 0$/mu);
+    expect(text).toMatch(/^technic_captcha_checks_total\{result="failed"\} 0$/mu);
+    expect(text).toMatch(/^technic_metrics_database_ok 0$/mu);
+  });
 });
 
 describe('тело запроса к /validate', () => {

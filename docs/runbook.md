@@ -1980,6 +1980,23 @@ Cloud.
 попытка была. Молчащий canary виден по возрасту отметки, плохой результат — по нулю; в одном
 значении эти сигналы неразличимы.
 
+**Missing series is an alarm of its own.** The captcha series live in the API process, not in the
+database, so `GET /metrics` returns them in every answer — the full one and the fallback it gives
+when the database part fails. A scrape without `technic_captcha_checks_total` is therefore an
+exporter defect, and the growth rule above is blind while it lasts. From 24.08 until the
+21.12.2026 security review this series was missing (lost in the merge `f72d02ed`), so the
+`fail_open` rule never fired. Keep two rules next to the growth rule:
+
+| Rule                                                             | Meaning                                                                               |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `absent(technic_captcha_checks_total{result="fail_open"})` > 10m | the exporter lost the series: the captcha alert is blind — alarm                      |
+| `technic_metrics_database_ok == 0` > 5m                          | the scrape is partial: database series are missing, check `/health/ready` and the log |
+
+`technic_metrics_database_ok` separates the two failure modes that used to look the same: a failed
+database collection (`0`, process series still present) and a series missing from a healthy scrape
+(`1`, series absent). Until both rules are in the monitoring system, watch the API log for
+`SmartCaptcha: проверка пропущена (fail-open)` as the fallback signal.
+
 ### Turning the captcha off for a while
 
 When SmartCaptcha misbehaves — the widget gives no token, people are refused on a solved check —

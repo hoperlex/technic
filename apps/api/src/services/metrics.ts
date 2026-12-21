@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { moscowDateKeyOf } from '@technic/contracts';
-import { captchaMetrics } from '../auth/captcha';
+import { CAPTCHA_CHECK_RESULTS, captchaMetrics } from '../auth/captcha';
 import { config } from '../config';
 import { db } from '../db/client';
 import { assignmentBackstopCounters, assignmentBackstopRefusals } from './assignment-backstop';
@@ -71,13 +71,98 @@ function render(samples: MetricSample[]): string {
 }
 
 /**
+ * `technic_up` says the process answers; `technic_metrics_database_ok` says whether this scrape
+ * also carries the database series. Without the second, a failed collection and a series missing
+ * from a healthy scrape looked the same from outside: both were just an absent series.
+ */
+function livenessSamples(databaseOk: boolean): MetricSample[] {
+  return [
+    {
+      name: 'technic_up',
+      help: '1 если сервис жив',
+      type: 'gauge',
+      values: [{ value: 1 }],
+    },
+    {
+      name: 'technic_metrics_database_ok',
+      help: '1 — ряды из базы в этом ответе собраны; 0 — сбор из базы упал, в ответе только ряды процесса',
+      type: 'gauge',
+      values: [{ value: databaseOk ? 1 : 0 }],
+    },
+  ];
+}
+
+/**
+ * Series kept in the API process's memory, not in the database. They are rendered by both the full
+ * collection and the fallback below, so a database outage cannot hide them: a captcha fail-open is
+ * most likely exactly when the network or the database misbehaves, and that is when its alert must
+ * still see the counter.
+ */
+function processSamples(): MetricSample[] {
+  const captcha = captchaMetrics();
+  return [
+    {
+      // In-memory because a captcha check is recorded nowhere else, and a table just for the
+      // counter would mean a write on every registration. A restart zeroes the counter; `rate()`
+      // and `increase()` recognise the reset, and the API runs as a single instance.
+      //
+      // All three outcomes are emitted from the start, zeroes included: otherwise the series would
+      // appear only after the first event, and the `fail_open` alert would have nothing to compare
+      // against until the first outage. The series was lost once in a merge (f72d02ed, 24.08.2026)
+      // while the runbook alert kept relying on it; `metrics.db.test.ts` now asserts it.
+      name: 'technic_captcha_checks_total',
+      help: 'Проверки SmartCaptcha по исходу; fail_open — проверить не удалось, запрос пропущен',
+      type: 'counter',
+      values: CAPTCHA_CHECK_RESULTS.map((result) => ({
+        labels: { result },
+        value: captcha.checks[result],
+      })),
+    },
+    {
+      // Without this series "captcha switched off by an env edit" looks from outside like "captcha
+      // on, but nobody registered": a disabled captcha has all counters at zero, and the truth is
+      // only in `GET /auth/captcha`. Production starts only with the keys (config.ts), so a zero
+      // there is either the owner's pause (`SMARTCAPTCHA_DISABLED`, logged at start) or an alarm.
+      name: 'technic_captcha_enabled',
+      help: '1 — ключи SmartCaptcha заданы и проверка работает; 0 — капча выключена (нет ключей или SMARTCAPTCHA_DISABLED=true)',
+      type: 'gauge',
+      values: [{ value: config.captcha.enabled ? 1 : 0 }],
+    },
+    {
+      // Named exactly after what is checked: a garbage token is rejected. "The captcha protects"
+      // does not follow — the same `failed` comes back for a wrong server key.
+      name: 'technic_captcha_invalid_token_rejected',
+      help: '1 — заведомо мусорный токен отвергнут; 0 — принят или проверить не удалось',
+      type: 'gauge',
+      values: [{ value: captcha.invalidTokenRejected }],
+    },
+    {
+      // Without a timestamp, a 1 could linger forever from a long-past run. It moves after every
+      // attempt, successful or not: its age tells whether the canary itself is alive, the outcome
+      // is the gauge above. The two signals must not share one value.
+      name: 'technic_captcha_canary_last_run_seconds',
+      help: 'Unix-время последней завершённой попытки canary; 0 — не отработал ни разу',
+      type: 'gauge',
+      values: [{ value: captcha.canaryLastRunSeconds }],
+    },
+  ];
+}
+
+/**
+ * The answer of `GET /metrics` when the database part of the collection failed: alive, marked
+ * partial, and still carrying the process series.
+ */
+export function collectFallbackMetrics(): string {
+  return render([...livenessSamples(false), ...processSamples()]);
+}
+
+/**
  * Расписание считается просроченным не в момент наступления времени, а спустя запас: планировщик
  * тикает раз в минуту, и мгновенная тревога срабатывала бы на каждом штатном запуске.
  */
 const OVERDUE_MINUTES = 10;
 
 export async function collectMetrics(): Promise<string> {
-  const captcha = captchaMetrics();
   const asOf = moscowDateKeyOf(new Date());
   const [
     mail,
@@ -258,12 +343,7 @@ export async function collectMetrics(): Promise<string> {
   ]);
 
   return render([
-    {
-      name: 'technic_up',
-      help: '1 если сервис жив',
-      type: 'gauge',
-      values: [{ value: 1 }],
-    },
+    ...livenessSamples(true),
     {
       // Отладочные письма исключены: проверка вёрстки не должна выглядеть сбоем доставки.
       name: 'technic_mail_messages',
@@ -560,32 +640,6 @@ export async function collectMetrics(): Promise<string> {
       type: 'gauge',
       values: [{ value: Number(overdue.rows[0]?.count ?? '0') }],
     },
-    {
-      // Without this series "captcha switched off by an env edit" looks from outside like "captcha
-      // on, but nobody registered": a disabled captcha has all counters at zero, and the truth is
-      // only in `GET /auth/captcha`. Production starts only with the keys (config.ts), so a zero
-      // there is either the owner's pause (`SMARTCAPTCHA_DISABLED`, logged at start) or an alarm.
-      name: 'technic_captcha_enabled',
-      help: '1 — ключи SmartCaptcha заданы и проверка работает; 0 — капча выключена (нет ключей или SMARTCAPTCHA_DISABLED=true)',
-      type: 'gauge',
-      values: [{ value: config.captcha.enabled ? 1 : 0 }],
-    },
-    {
-      // Имя названо ровно тем, что проверяется: мусорный токен отвергается. «Капча защищает» из
-      // этого не следует — тот же `failed` вернётся и на неверный серверный ключ.
-      name: 'technic_captcha_invalid_token_rejected',
-      help: '1 — заведомо мусорный токен отвергнут; 0 — принят или проверить не удалось',
-      type: 'gauge',
-      values: [{ value: captcha.invalidTokenRejected }],
-    },
-    {
-      // Без отметки времени единица могла бы навсегда остаться от давнего прогона. Двигается после
-      // каждой попытки — и удачной, и нет: возраст говорит о живости самого canary, исход — гаугом
-      // выше. Смешивать эти два сигнала в одном значении нельзя.
-      name: 'technic_captcha_canary_last_run_seconds',
-      help: 'Unix-время последней завершённой попытки canary; 0 — не отработал ни разу',
-      type: 'gauge',
-      values: [{ value: captcha.canaryLastRunSeconds }],
-    },
+    ...processSamples(),
   ]);
 }

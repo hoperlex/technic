@@ -6,7 +6,10 @@ import { applyMigrations } from '../src/db/migration-journal';
 // Только типы: значения берутся через `await import` после того, как выставлено окружение.
 import type { db as AppDb } from '../src/db/client';
 import type * as DbSchema from '../src/db/schema';
-import type { collectMetrics as CollectMetrics } from '../src/services/metrics';
+import type {
+  collectFallbackMetrics as CollectFallbackMetrics,
+  collectMetrics as CollectMetrics,
+} from '../src/services/metrics';
 import type * as AssignmentCommand from '../src/services/assignment-command';
 import type * as AssignmentRetry from '../src/services/assignment-retry';
 
@@ -32,6 +35,7 @@ interface Ctx {
   closeDb: () => Promise<void>;
   schema: typeof DbSchema;
   collectMetrics: typeof CollectMetrics;
+  collectFallbackMetrics: typeof CollectFallbackMetrics;
   /** Каркас команд истории — ради его счётчика исходов; грузится тем же поздним импортом. */
   command: typeof AssignmentCommand;
   /** Протокол повторов (В4) — ради его пары счётчиков; тем же поздним импортом. */
@@ -86,7 +90,7 @@ describe.skipIf(!DB_URL)('метрики почты (живая схема)', ()
 
     const { db, closeDb } = await import('../src/db/client');
     const schema = await import('../src/db/schema');
-    const { collectMetrics } = await import('../src/services/metrics');
+    const { collectMetrics, collectFallbackMetrics } = await import('../src/services/metrics');
     const command = await import('../src/services/assignment-command');
     const retry = await import('../src/services/assignment-retry');
 
@@ -125,6 +129,7 @@ describe.skipIf(!DB_URL)('метрики почты (живая схема)', ()
       closeDb,
       schema,
       collectMetrics,
+      collectFallbackMetrics,
       command,
       retry,
       scheduleId: schedule!.id,
@@ -153,6 +158,32 @@ describe.skipIf(!DB_URL)('метрики почты (живая схема)', ()
     const names = [...text.matchAll(/^([a-z_]+)(\{[^}]*\})? \d+$/gmu)].map((m) => m[1]);
     for (const name of new Set(names)) {
       expect(text).toContain(`# TYPE ${name} `);
+    }
+  });
+
+  /*
+   * The runbook alerts on `technic_captcha_checks_total{result="fail_open"}`. The series was lost
+   * from the exporter in a merge (f72d02ed, 24.08.2026) and nothing noticed: the in-memory counter
+   * kept its own tests green while the alert read an absent series. The full scrape and the
+   * fallback must carry the same process series, so a database outage cannot hide them either.
+   */
+  it('the full scrape carries every process series of the fallback, captcha outcomes included', async () => {
+    const text = await ctx.collectMetrics();
+    const fallback = ctx.collectFallbackMetrics();
+
+    expect(text).toMatch(/^technic_metrics_database_ok 1$/mu);
+    expect(fallback).toMatch(/^technic_metrics_database_ok 0$/mu);
+    expect(text).toMatch(/^# TYPE technic_captcha_checks_total counter$/mu);
+    for (const result of ['ok', 'failed', 'fail_open']) {
+      expect(text).toMatch(
+        new RegExp(`^technic_captcha_checks_total\\{result="${result}"\\} \\d+$`, 'mu'),
+      );
+    }
+    const declared = (body: string) =>
+      new Set([...body.matchAll(/^# TYPE ([a-z_]+) /gmu)].map((m) => m[1]));
+    const full = declared(text);
+    for (const name of declared(fallback)) {
+      expect(full, `${name} is missing from the full scrape`).toContain(name);
     }
   });
 

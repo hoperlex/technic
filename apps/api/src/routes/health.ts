@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pingDb } from '../db/client';
 import { noteReadiness } from '../lib/readiness-watch';
-import { collectMetrics } from '../services/metrics';
+import { collectFallbackMetrics, collectMetrics } from '../services/metrics';
 
 export default async function healthRoutes(app: FastifyInstance): Promise<void> {
   app.get('/health/live', async () => ({ status: 'ok' }));
@@ -23,11 +23,11 @@ export default async function healthRoutes(app: FastifyInstance): Promise<void> 
     try {
       return await collectMetrics();
     } catch {
-      // Недоступная база не должна ронять сам сбор метрик: «сервис жив, но не отвечает по данным»
-      // — это состояние, ради которого мониторинг и заводят. О недоступности БД скажет
-      // `/health/ready`, а здесь остаётся то, что удалось узнать без неё.
+      // An unavailable database must not fail the scrape itself: "alive but not answering with
+      // data" is the state monitoring exists for. `/health/ready` reports the database; this answer
+      // keeps what is known without it and marks itself partial (`technic_metrics_database_ok 0`).
       reply.header('content-type', 'text/plain; version=0.0.4');
-      return '# HELP technic_up 1 если сервис жив\n# TYPE technic_up gauge\ntechnic_up 1\n';
+      return collectFallbackMetrics();
     }
   });
 }
