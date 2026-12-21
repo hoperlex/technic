@@ -39,15 +39,19 @@ import { loginWithCookies, type RequestAuth } from './cookie-session';
  * Блок «Связанные заявки» — третий экран, рассказывающий о ремонтах одного аппарата, и появился он
  * рядом с лентой и реестром заявок. Три места, отвечающие на один вопрос, обязаны отвечать
  * ОДИНАКОВО — иначе новый блок становится обходным путём к чужим заявкам через справочник, который
- * открыт почти каждой роли портала. Поэтому первый случай сравнивает три множества
- * идентификаторов — блока, ВСЕХ страниц полной ленты и реестра с фильтром по этой технике — и
- * делает это для четырёх разных субъектов, у которых области считаются РАЗНЫМИ предикатами:
- * объектная роль, сквозная область модуля, заказчик и подрядчик.
+ * открыт почти каждой роли портала. So the first case compares three sets of ids — the block, ALL
+ * pages of the full feed and the registry filtered by this unit — for three subjects whose scopes
+ * are computed by DIFFERENT predicates: an object role, the module-wide scope and a requester. An
+ * external contractor is not a fourth subject any more: the office-equipment directory is
+ * `forbidden` on the counterparty axis, and since ADR 0263 (item 8) a set that grants it does not
+ * apply to an external executor, so every block answers him 403 (case 2b below).
  *
  * ЧТО ЕЩЁ ЗАКРЕПЛЕНО:
  *
  *   2. смотрящий без `serviceRequests.read` не получает блок заявок (`403`), но видит правки и
  *      перемещения, а полная лента приходит без ремонтной части;
+ *  2b. an external contractor gets `403` on every block, with or without a set granting the
+ *      directory (ADR 0263, item 8);
  *   3. пагинация: три страницы по две строки — шесть разных строк без повторов и пропусков, и это
  *      проверено на КАЖДОМ из трёх блоков (у каждого свой ключ порядка и свой курсор);
  *   4. детерминированный порядок при одинаковых отметках времени — разрыв ничьей по `id` (Н8);
@@ -56,7 +60,7 @@ import { loginWithCookies, type RequestAuth } from './cookie-session';
  *      округлённому до миллисекунды прошлой редакцией сервера;
  *   5. гарантии в строке заявки: действующие есть, истёкшие нет (Р6, К5);
  *   6. четыре разных `outcome` — нефинансовым кодом со словарной подписью (Р2, Н12);
- *   7. сумма акта: скрыта у аудитории, которой не положена, и открыта назначенному исполнителю (Р5);
+ *   7. сумма акта: скрыта у аудитории, которой не положена, и открыта ведению (Р5);
  *   8. правка без диффа приходит строкой, а не пропадает (Н5);
  *   9. чужой курсор (ленты и соседнего блока) — `422`, а не молчаливая первая страница (Р8);
  *  10. бюджет запросов (Р10, К8): страница блока заявок стоит не больше ПЯТИ выражений SQL, и число
@@ -460,11 +464,12 @@ describe.skipIf(!DB_URL)('история единицы оргтехники т�
     });
 
     /*
-     * Подрядчику справочник открывается СОБРАННЫМ набором, и это не подгонка фикстуры под ответ.
-     * Поставочный подрядчик `officeEquipment.read` не имеет вовсе (`COUNTERPARTY_TYPE_PERMISSIONS`),
-     * то есть до блоков и до ленты он не доходит — это отдельный случай ниже. Но именно поэтому
-     * область его строк никем и не проверена: открой кто-нибудь ему справочник — и вопрос «а не
-     * покажет ли блок чужие ремонты» становится настоящим. Здесь он и задаётся.
+     * A set with `officeEquipment.read` assigned to a contractor directly, bypassing the assignment
+     * form. Before ADR 0263 it opened the directory to him, and this file compared his block with
+     * the feed and the registry. Now the grant-scope matrix decides what an external executor's
+     * sets give (item 8): the directory has no counterparty predicate, so the set gives him
+     * nothing there. The set stays in the fixture to prove exactly that — a pre-matrix set does not
+     * reopen the door (case 2b).
      */
     const grant = await db.execute<{ id: string }>(sql`
       INSERT INTO grants (code, name, is_system)
@@ -780,13 +785,6 @@ describe.skipIf(!DB_URL)('история единицы оргтехники т�
         expected: () => [...ctx.requests.values()].map((r) => r.id),
         expectedOpen: () => ['awaiting', 'open'].map((tag) => ctx.requests.get(tag)!.displayNumber),
       },
-      {
-        name: 'подрядчик: только назначенные ему',
-        auth: () => ctx.contractor.auth,
-        expected: () =>
-          ['warranty', 'accepted', 'awaiting'].map((tag) => ctx.requests.get(tag)!.id),
-        expectedOpen: () => [ctx.requests.get('awaiting')!.displayNumber],
-      },
     ];
 
     for (const subject of subjects) {
@@ -888,21 +886,21 @@ describe.skipIf(!DB_URL)('история единицы оргтехники т�
       expect(card).not.toHaveProperty('serviceHistory');
     });
 
-    it('поставочный подрядчик до блоков не доходит вовсе: справочник ему закрыт', async () => {
+    it('подрядчик до блоков не доходит вовсе — ни без набора, ни с набором справочника', async () => {
       /*
-       * Строка §10.1 «для трёх ролей и подрядчика» выполнима только с оговоркой, и вот она: у
-       * подрядчика по поставке нет `officeEquipment.read` (`COUNTERPARTY_TYPE_PERMISSIONS.service`),
-       * поэтому ни один из трёх блоков и ни лента ему не открываются — сравнивать множества не с
-       * чем. Случай выше сравнивает их у подрядчика, которому справочник выдали отдельным набором:
-       * это и есть проверка того, что блок не расширяет область, когда дверь открывается.
+       * Case 2b. The §10.1 line "for three roles and a contractor" holds only with a caveat: a
+       * service contractor has no `officeEquipment.read` from his type
+       * (`COUNTERPARTY_TYPE_PERMISSIONS.service`), so neither the blocks nor the feed open to him.
+       * A set granting the right does not change that (ADR 0263, item 8): the directory's
+       * counterparty cell is `forbidden`, because nothing in the schema marks "his" units, and the
+       * right would open the whole company fleet to an outside organization. If either answer
+       * turns into 200, the restriction was lost — do not "fix" the fixture to match.
        */
-      for (const path of ['requests', 'changes', 'movements', 'history']) {
-        const res = await inject(
-          'GET',
-          `${EQUIPMENT}/${ctx.unitId}/${path}`,
-          ctx.contractorPlain.auth,
-        );
-        expect(res.statusCode, `${path}: ${res.body}`).toBe(403);
+      for (const subject of [ctx.contractorPlain, ctx.contractor]) {
+        for (const path of ['requests', 'changes', 'movements', 'history']) {
+          const res = await inject('GET', `${EQUIPMENT}/${ctx.unitId}/${path}`, subject.auth);
+          expect(res.statusCode, `${subject.email} ${path}: ${res.body}`).toBe(403);
+        }
       }
     });
   });
@@ -1179,7 +1177,7 @@ describe.skipIf(!DB_URL)('история единицы оргтехники т�
 
   // ── 7. Деньги по аудитории строки (тест 8, Р5) ──
 
-  it('сумма акта скрыта у заказчика и открыта назначенному исполнителю', async () => {
+  it('сумма акта скрыта у заказчика и открыта ведению', async () => {
     const acceptedId = ctx.requests.get('accepted')!.id;
     const amountFor = async (auth: Auth): Promise<number | null> => {
       const rows = await walkRequests(auth);
@@ -1188,8 +1186,8 @@ describe.skipIf(!DB_URL)('история единицы оргтехники т�
 
     // Заказчику деньги не положены — та же проекция, что вычистила их из карточки заявки.
     expect(await amountFor(ctx.requester.auth)).toBeNull();
-    // Подрядчику, которому заявка назначена, — положены: это его собственный счёт.
-    expect(await amountFor(ctx.contractor.auth)).toBe(ACT_AMOUNT);
+    // The assigned contractor's own amount is not checked here: the block is closed to him (case
+    // 2b). His view of the amount lives in the request card, `service-request-audience.db.test.ts`.
     // «Ведению» — правом `serviceRequests.finance`, а не назначением.
     expect(await amountFor(ctx.operator.auth)).toBe(ACT_AMOUNT);
 
