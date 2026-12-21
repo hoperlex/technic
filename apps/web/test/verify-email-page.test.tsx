@@ -135,6 +135,17 @@ describe('подтверждение адреса по ссылке', () => {
     expect(await screen.findByText('Адрес подтверждён')).toBeDefined();
   });
 
+  // New letters put the token in the fragment, which no proxy logs and no Referer quotes.
+  it('a new letter link with the token in the fragment confirms the same way', async () => {
+    const http = renderPage(`#token=${TOKEN}`);
+    fireEvent.click(await confirmButton());
+
+    await waitFor(() => expect(confirmations(http)).toBe(1));
+    expect(http.lastCall('POST /auth/verify-email')?.body as VerifyEmailInput).toEqual({
+      token: TOKEN,
+    });
+  });
+
   it('ссылка без кода ведёт к повторной отправке письма, а не в тупик', async () => {
     // Ссылку часто открывают наполовину: почтовый клиент переносит строку, и хвост с токеном
     // теряется. Показать в этом случае ошибку значит оставить человека без следующего шага —

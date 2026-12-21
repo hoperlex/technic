@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { useLocation } from 'react-router';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import {
   passwordWeakness,
@@ -92,15 +93,27 @@ function renderForgot(captchaRoute: RouteHandler = () => captchaConfig(CLIENT_KE
 }
 
 /**
- * Страница нового пароля. `search` — хвост адреса: токен берётся только оттуда, и им же
- * различаются оба состояния экрана.
+ * The new-password page. `search` is the tail of the address (query or fragment): the token comes
+ * only from there, and it tells the two states of the screen apart.
  */
 function renderReset(search: string): HttpMock {
   const http = mockHttp({
     [CONFIRM]: () => json({ ok: true, message: 'Пароль изменён' }),
   });
-  renderWithUser(<ResetPasswordPage />, { user: null, route: `/reset-password${search}` });
+  renderWithUser(
+    <>
+      <ResetPasswordPage />
+      <LocationProbe />
+    </>,
+    { user: null, route: `/reset-password${search}` },
+  );
   return http;
+}
+
+/** The router's current address, to see where the page moved the token. */
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="location">{`${location.search}|${location.hash}`}</output>;
 }
 
 /**
@@ -399,6 +412,40 @@ describe('задание нового пароля по ссылке', () => {
     // текст человек увидел бы при регистрации и получил бы с сервера.
     expect(passwordWeakness(WEAK)).toBe('Слишком распространённый пароль');
     expect(await screen.findByText('Слишком распространённый пароль')).toBeDefined();
+  });
+
+  /*
+   * A token in the query is logged by both nginx proxies and quoted in the Referer of every API
+   * call the page makes. New letters carry it in the fragment; an old letter's query token is moved
+   * there at once, so later requests stop quoting it and a reload still finds it.
+   */
+  it('takes the token from the fragment of a new letter link', async () => {
+    const http = renderReset(`#token=${TOKEN}`);
+    await screen.findByLabelText('Новый пароль');
+
+    fill('Новый пароль', STRONG);
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Сохранить пароль' })),
+    );
+
+    await waitFor(() => expect(http.countOf(CONFIRM)).toBe(1));
+    expect((http.lastCall(CONFIRM)?.body as PasswordResetConfirmInput).token).toBe(TOKEN);
+  });
+
+  it('moves an old letter query token into the fragment and still uses it', async () => {
+    const http = renderReset(`?token=${TOKEN}`);
+    await screen.findByLabelText('Новый пароль');
+
+    await waitFor(() =>
+      expect(screen.getByTestId('location').textContent).toBe(`|#token=${TOKEN}`),
+    );
+
+    fill('Новый пароль', STRONG);
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Сохранить пароль' })),
+    );
+    await waitFor(() => expect(http.countOf(CONFIRM)).toBe(1));
+    expect((http.lastCall(CONFIRM)?.body as PasswordResetConfirmInput).token).toBe(TOKEN);
   });
 
   it('отправляет токен из адреса вместе с новым паролем', async () => {

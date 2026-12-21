@@ -29,8 +29,13 @@ vi.hoisted(() => {
 });
 
 const { config } = await import('../src/config');
-const { accountCreatedContent, registrationApprovedContent, registrationRejectedContent } =
-  await import('../src/services/mail-auth');
+const {
+  accountCreatedContent,
+  passwordResetContent,
+  registrationApprovedContent,
+  registrationRejectedContent,
+  verifyEmailContent,
+} = await import('../src/services/mail-auth');
 
 describe('экранирование пользовательского текста', () => {
   it('угловые скобки и кавычки не доходят до почтового клиента разметкой', () => {
@@ -269,6 +274,27 @@ describe('письма о решении по учётной записи', () =
       expect(() => assertOwnOrigin(hrefs[0]!, config.publicOrigin)).not.toThrow();
       // Токена в ссылке нет намеренно: она ведёт на страницу входа, а не открывает доступ сама.
       expect(hrefs[0]).not.toContain('token=');
+    }
+  });
+
+  /*
+   * A token in the query is logged by both nginx proxies (the request line) and quoted in the
+   * `Referer` of every API call the page makes; a fragment never leaves the browser. The pages
+   * read both forms, so this asserts only what new letters send.
+   */
+  it('confirmation and reset links carry the token in the fragment, never in the query', () => {
+    const token = 'tok-123_abc';
+    for (const [path, content] of [
+      ['/verify-email', verifyEmailContent(token)],
+      ['/reset-password', passwordResetContent(token)],
+    ] as const) {
+      const hrefs = content.blocks.flatMap((b) => (b.kind === 'link' ? [b.href] : []));
+      expect(hrefs).toHaveLength(1);
+      const url = new URL(hrefs[0]!);
+      expect(url.pathname).toBe(path);
+      expect(url.search).toBe('');
+      expect(url.hash).toBe(`#token=${token}`);
+      expect(renderMail(content).html).not.toContain('?token=');
     }
   });
 

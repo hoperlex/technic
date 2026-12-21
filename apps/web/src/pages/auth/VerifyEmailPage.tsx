@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { App, Button, Card, Form, Input, Result, Typography } from 'antd';
-import { useSearchParams } from 'react-router';
 import { normalizeEmail } from '@technic/contracts';
 import { authApi } from '@entities/session';
 import { CaptchaField, useCaptcha } from '@features/captcha';
 import { errorFields } from '@shared/lib';
 import { sessionErrorMessage } from '@entities/session';
+import { useLinkToken } from './linkToken';
 import {
   captchaBlocksSubmit,
   CaptchaSubmitNote,
@@ -33,8 +33,7 @@ interface ResendValues {
  */
 export function VerifyEmailPage() {
   const { message } = App.useApp();
-  const [params] = useSearchParams();
-  const token = params.get('token') ?? '';
+  const token = useLinkToken();
   const [form] = Form.useForm<ResendValues>();
   const [loading, setLoading] = useState(false);
   const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle');

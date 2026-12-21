@@ -26,11 +26,17 @@ function portalLink(path = '/'): string {
 }
 
 /**
- * Ссылка с одноразовым токеном. Origin проверяется у адреса без токена: на origin токен не влияет,
- * а в текст возможной ошибки — и дальше в журнал — он бы попал.
+ * A link with a one-time token. The origin is checked on the address without the token: the token
+ * does not affect the origin, and it would otherwise end up in the text of a possible error and in
+ * the log.
+ *
+ * The token rides in the fragment, not the query: a fragment never leaves the browser, so it stays
+ * out of the request line both nginx proxies log and out of the `Referer` of the page's API calls
+ * (security review 21.12.2026). The pages still accept the old `?token=` of letters sent before
+ * (`apps/web/src/pages/auth/linkToken.ts`).
  */
 function link(path: string, token: string): string {
-  return `${portalLink(path)}?token=${encodeURIComponent(token)}`;
+  return `${portalLink(path)}#token=${encodeURIComponent(token)}`;
 }
 
 function hours(seconds: number): string {

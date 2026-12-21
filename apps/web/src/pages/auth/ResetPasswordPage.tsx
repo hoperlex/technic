@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { App, Button, Card, Form, Result, Typography } from 'antd';
-import { Link, useNavigate, useSearchParams } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { authApi } from '@entities/session';
 import { PasswordField } from '@entities/user-account';
 import { sessionErrorMessage } from '@entities/session';
+import { useLinkToken } from './linkToken';
 
 interface FormValues {
   newPassword: string;
@@ -19,8 +20,7 @@ interface FormValues {
 export function ResetPasswordPage() {
   const { message } = App.useApp();
   const navigate = useNavigate();
-  const [params] = useSearchParams();
-  const token = params.get('token') ?? '';
+  const token = useLinkToken();
   const [form] = Form.useForm<FormValues>();
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(false);
