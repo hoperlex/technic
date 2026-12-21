@@ -19,6 +19,29 @@ export interface BoundedPoolOptions {
   onIdleError: (err: Error) => void;
 }
 
+/**
+ * TLS of the worker's pool, the same rule as the API's startup check (`apps/api/src/config.ts`):
+ * in production the CA is required and the server certificate is verified. The worker used to
+ * fall back to `ssl: false` when `PGSSLROOTCERT` was absent, so an env edit that dropped the line
+ * moved its connection — the queue, mail and file jobs — to clear text without a word, while the
+ * API refused to start. Both containers read one `prod.env`, so a production API that is up already
+ * proves the variable is there. Outside production the CA stays optional: dev and the stand run a
+ * local PostgreSQL without TLS.
+ */
+export function databaseSsl(
+  env: { NODE_ENV?: string; PGSSLROOTCERT?: string },
+  readCa: (path: string) => string,
+): BoundedPoolOptions['ssl'] {
+  const caPath = env.PGSSLROOTCERT;
+  if (!caPath) {
+    if (env.NODE_ENV === 'production') {
+      throw new Error('PGSSLROOTCERT обязателен в production (TLS verify-full к PostgreSQL).');
+    }
+    return false;
+  }
+  return { ca: readCa(caPath), rejectUnauthorized: true };
+}
+
 /** pg's wording when `query_timeout` expires; the error carries no code, only this message. */
 const QUERY_TIMEOUT_MESSAGE = 'Query read timeout';
 

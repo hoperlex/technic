@@ -48,6 +48,20 @@ describe('parseTrustProxy', () => {
     expect(parseTrustProxy('true')).toBe(true);
   });
 
+  /*
+   * The default of "trust everything" is safe only outside production. In production an absent or
+   * `true` value must fail the start: the API would otherwise come up healthy with every address
+   * limit open to a forged `X-Forwarded-For`.
+   */
+  it('in production refuses an absent value and `true`, keeps hop counts and addresses', () => {
+    expect(() => parseTrustProxy(undefined, true)).toThrow(/TRUST_PROXY/);
+    expect(() => parseTrustProxy('', true)).toThrow(/TRUST_PROXY/);
+    expect(() => parseTrustProxy('true', true)).toThrow(/TRUST_PROXY/);
+    expect(parseTrustProxy('1', true)).toBe(1);
+    expect(parseTrustProxy('10.0.0.1', true)).toBe('10.0.0.1');
+    expect(parseTrustProxy('false', true)).toBe(false);
+  });
+
   it('при `false` не разбирает заголовок вовсе', () => {
     expect(parseTrustProxy('false')).toBe(false);
   });

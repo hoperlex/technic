@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DeleteObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { pino } from 'pino';
-import { createBoundedPool, watchPoolStall } from './db-pool';
+import { createBoundedPool, databaseSsl, watchPoolStall } from './db-pool';
 import { archiveUnverifiedRegistrations, purgeExpiredRegistrations } from './retention';
 import { cleanupPortalSessions } from './portal-session-cleanup';
 import { PermanentMailError } from './mail-transport';
@@ -206,8 +206,7 @@ if (mailAccounts.size === 0) {
   logger.info('Почта выключена (MAIL_ENABLED=false): задачи send_email не обрабатываются');
 }
 
-const caPath = process.env.PGSSLROOTCERT;
-const ca = caPath ? readFileSync(caPath, 'utf8') : undefined;
+const dbSsl = databaseSsl(process.env, (path) => readFileSync(path, 'utf8'));
 const dbUrl = new URL(required('DATABASE_URL'));
 dbUrl.searchParams.delete('sslmode');
 
@@ -217,7 +216,7 @@ const DB_QUERY_TIMEOUT_MS = Number(process.env.DB_QUERY_TIMEOUT_MS ?? 15_000);
 
 const pool = createBoundedPool({
   connectionString: dbUrl.toString(),
-  ssl: ca ? { ca, rejectUnauthorized: true } : false,
+  ssl: dbSsl,
   max: Number(process.env.WORKER_DB_POOL_MAX ?? 4),
   connectTimeoutMs: Number(process.env.DB_CONNECT_TIMEOUT_MS ?? 5_000),
   idleTimeoutMs: Number(process.env.DB_IDLE_TIMEOUT_MS ?? 30_000),

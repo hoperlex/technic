@@ -88,14 +88,28 @@ import releasesRoutes from './routes/releases';
 import manualsRoutes from './routes/manuals';
 
 /**
- * Разбор `TRUST_PROXY` для опции `trustProxy` Fastify. Кроме `true`/`false`, списка адресов и
- * одиночного адреса понимает целое число — сколько последних хопов в `X-Forwarded-For` считать
- * своими. Ради него правило и появилось: строка `'1'` без этой ветки ушла бы в `proxy-addr` как
- * адрес и разобралась бы как мусорная подсеть, то есть тихо превратилась бы в «никому не верим».
- * `0` осмыслен сам по себе (не доверять ни одному хопу) и потому в `false` не сводится —
- * `false` отключает разбор заголовка целиком.
+ * Parses `TRUST_PROXY` for Fastify's `trustProxy` option. Besides `true`/`false`, a list of
+ * addresses and a single address, it understands an integer — how many trailing hops of
+ * `X-Forwarded-For` are our own. That branch is why the function exists: without it the string `'1'`
+ * would go to `proxy-addr` as an address, parse as a junk subnet and silently become "trust nobody".
+ * `0` means something of its own (trust no hop) and is not folded into `false`, which turns header
+ * parsing off entirely.
  */
-export function parseTrustProxy(v: string | undefined): boolean | number | string | string[] {
+export function parseTrustProxy(
+  v: string | undefined,
+  production = false,
+): boolean | number | string | string[] {
+  // Trusting every hop lets any client choose its own `req.ip` through `X-Forwarded-For`, which
+  // defeats every address limit and the audit's client address. Compose sets `1`; an API started
+  // in production some other way must say whom it trusts instead of inheriting "everyone". The
+  // check lives here, not in `config.ts`: the `assignment-*` tools load that config in production
+  // without `TRUST_PROXY` and never serve HTTP.
+  if (production && (!v || v === 'true')) {
+    throw new Error(
+      'TRUST_PROXY в production задаётся числом хопов или адресами доверенных прокси: ' +
+        'пустое значение и `true` позволили бы клиенту назначить себе любой адрес.',
+    );
+  }
   if (!v || v === 'true') return true;
   if (v === 'false') return false;
   if (/^\d+$/.test(v)) return Number(v);
@@ -115,12 +129,13 @@ export interface BuildAppOptions {
 export async function buildApp(options: BuildAppOptions = {}) {
   const app = Fastify({
     loggerInstance: logger,
-    // trustProxy: в проде — число хопов (`TRUST_PROXY=1`), а не blanket true. Внешний nginx
-    // перезаписывает X-Forwarded-For адресом клиента, отбрасывая присланный им заголовок, а
-    // nginx веба передаёт значение дальше, себя не дописывая, — до API доходит ровно один
-    // адрес, и доверять надо ровно одному. При `true` клиент дописал бы себе любой `req.ip` и
-    // обошёл бы все лимиты по адресу (docs/smart-captcha-plan.md, §6).
-    trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
+    // In production a hop count (`TRUST_PROXY=1`), never a blanket `true`. The outer nginx
+    // overwrites X-Forwarded-For with the client address, dropping whatever the client sent, and
+    // the web nginx passes it on without appending itself — exactly one address reaches the API,
+    // and exactly one hop is trusted. With `true` a client could append any `req.ip` and bypass
+    // every address limit (docs/smart-captcha-plan.md, §6). The count does not identify the
+    // caller: a peer reaching the web listener directly is still trusted (security review 21.12).
+    trustProxy: parseTrustProxy(process.env.TRUST_PROXY, config.isProd),
     genReqId: (req) => (req.headers['x-request-id'] as string) || randomUUID(),
     bodyLimit: 1_048_576, // 1 МБ — файлы грузятся напрямую в S3, не через API
   }).withTypeProvider<ZodTypeProvider>();

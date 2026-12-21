@@ -2,7 +2,12 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import type pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { type BoundedPoolOptions, createBoundedPool, watchPoolStall } from '../src/db-pool';
+import {
+  type BoundedPoolOptions,
+  createBoundedPool,
+  databaseSsl,
+  watchPoolStall,
+} from '../src/db-pool';
 
 /**
  * The worker's copy of the bounded pool against a server that goes silent; the API's
@@ -142,5 +147,32 @@ describe('worker watchPoolStall', () => {
 
     vi.advanceTimersByTime(31_000);
     expect(onStall).toHaveBeenCalledOnce();
+  });
+});
+
+/*
+ * The production rule matches the API's startup check: without the CA the worker must not start,
+ * because the old fallback was a silent clear-text connection to the managed database.
+ */
+describe('databaseSsl', () => {
+  const readCa = (path: string) => `ca from ${path}`;
+
+  it('production without PGSSLROOTCERT refuses to start instead of dropping TLS', () => {
+    expect(() => databaseSsl({ NODE_ENV: 'production' }, readCa)).toThrow(/PGSSLROOTCERT/);
+    expect(() => databaseSsl({ NODE_ENV: 'production', PGSSLROOTCERT: '' }, readCa)).toThrow(
+      /PGSSLROOTCERT/,
+    );
+  });
+
+  it('with the CA verifies the server certificate', () => {
+    expect(databaseSsl({ NODE_ENV: 'production', PGSSLROOTCERT: '/ca.crt' }, readCa)).toEqual({
+      ca: 'ca from /ca.crt',
+      rejectUnauthorized: true,
+    });
+  });
+
+  it('outside production a missing CA means a local server without TLS', () => {
+    expect(databaseSsl({ NODE_ENV: 'development', PGSSLROOTCERT: '' }, readCa)).toBe(false);
+    expect(databaseSsl({}, readCa)).toBe(false);
   });
 });
