@@ -56,7 +56,7 @@
     },
     "waybills": {
       "source": "src/pages/waybills/WaybillsPage.tsx",
-      "gzip": 593055
+      "gzip": 593167
     },
     "garage": {
       "source": "src/pages/garage/GaragePage.tsx",
@@ -64,11 +64,11 @@
       "tabs": [
         {
           "source": "src/pages/garage/GarageVehiclesTab.tsx",
-          "gzip": 622958
+          "gzip": 623057
         },
         {
           "source": "src/pages/garage/GarageDriversTab.tsx",
-          "gzip": 594222
+          "gzip": 594454
         },
         {
           "source": "src/pages/garage/ReadingsTab.tsx",
@@ -76,7 +76,7 @@
         },
         {
           "source": "src/pages/garage/AutoPartsTab.tsx",
-          "gzip": 620407
+          "gzip": 620610
         }
       ]
     },
@@ -102,11 +102,11 @@
         },
         {
           "source": "src/pages/service/EquipmentTab.tsx",
-          "gzip": 610771
+          "gzip": 610950
         },
         {
           "source": "src/pages/service/ConsumablesTab.tsx",
-          "gzip": 591781
+          "gzip": 592342
         }
       ]
     },
@@ -124,7 +124,7 @@
         },
         {
           "source": "src/pages/directories/CounterpartiesTab.tsx",
-          "gzip": 581383
+          "gzip": 581540
         },
         {
           "source": "src/pages/directories/WarehousesTab.tsx",
@@ -140,15 +140,15 @@
         },
         {
           "source": "src/pages/directories/WasteTariffsTab.tsx",
-          "gzip": 587925
+          "gzip": 588067
         },
         {
           "source": "src/pages/directories/VehicleTypesTab.tsx",
-          "gzip": 601362
+          "gzip": 601550
         },
         {
           "source": "src/pages/directories/VehicleSpecsTab.tsx",
-          "gzip": 583698
+          "gzip": 583888
         },
         {
           "source": "src/pages/directories/VehiclesTab.tsx",
@@ -156,11 +156,11 @@
         },
         {
           "source": "src/pages/directories/TrailersTab.tsx",
-          "gzip": 586566
+          "gzip": 587324
         },
         {
           "source": "src/pages/directories/OfficeEquipmentTab.tsx",
-          "gzip": 616696
+          "gzip": 616784
         },
         {
           "source": "src/pages/directories/DriversTab.tsx",
@@ -170,36 +170,36 @@
     },
     "admin": {
       "source": "src/pages/admin/AdministrationPage.tsx",
-      "gzip": 611599,
+      "gzip": 614659,
       "tabs": [
         {
           "source": "src/pages/admin/UsersTab.tsx",
-          "gzip": 608791
+          "gzip": 611319
         },
         {
           "source": "src/pages/admin/AccessTab.tsx",
-          "gzip": 582956
+          "gzip": 584087
         },
         {
           "source": "src/pages/admin/MailingsTab.tsx",
-          "gzip": 604817
+          "gzip": 605168
         },
         {
           "source": "src/pages/admin/DirectoryTransferTab.tsx",
-          "gzip": 583059
+          "gzip": 583275
         },
         {
           "source": "src/pages/admin/ManualsTab.tsx",
-          "gzip": 577355
+          "gzip": 577535
         },
         {
           "source": "src/pages/admin/ExportsTab.tsx",
-          "gzip": 577834
+          "gzip": 578474
         },
         {
           "source": "src/widgets/user-audit/ui/UsersAuditTab.tsx",
           "with": ["src/pages/admin/UsersTab.tsx"],
-          "gzip": 611599
+          "gzip": 614659
         }
       ]
     }

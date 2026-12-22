@@ -144,7 +144,7 @@
 - Разделы портала: —
 - API-маршруты: [auth.ts](../apps/api/src/routes/auth.ts), [grants.ts](../apps/api/src/routes/grants.ts), [user-grants.ts](../apps/api/src/routes/user-grants.ts)
 - Остальной API: [auth](../apps/api/src/auth), [access.ts](../apps/api/src/lib/access.ts), [access-manifest.ts](../apps/api/src/lib/access-manifest.ts)
-- Web: [session](../apps/web/src/entities/session), [routing](../apps/web/src/app/routing)
+- Web: [session](../apps/web/src/entities/session), [routing](../apps/web/src/app/routing); вход через su10 — страницы [pages/auth](../apps/web/src/pages/auth) (`ssoLogin.ts`, `SsoLoginHead.tsx`, `NoAccessPage.tsx`, `AccessRequestedPage.tsx`, `SsoUnavailablePage.tsx`, лениво через `ssoLazy.ts`), [SsoUnavailableGate.tsx](../apps/web/src/app/SsoUnavailableGate.tsx) («Единый вход недоступен» не зацикливает загрузку)
 - Тесты: `permissions.test.ts`, `access-conditions.test.ts`, `grants-*.test.ts`, `role-migration-*.test.ts`
 - Решения: [ADR 0021](adr/0021-permissions-model.md), [ADR 0106](adr/0106-assignable-permission-grants.md), [ADR 0112](adr/0112-site-role-and-role-grants.md)
 
@@ -161,6 +161,11 @@
   [user-account-editor](../apps/web/src/features/user-account-editor),
   [user-account-lifecycle](../apps/web/src/features/user-account-lifecycle),
   [user-account](../apps/web/src/entities/user-account), [analytics](../apps/web/src/entities/analytics);
+  вкладка «Заявки на доступ» (единый вход su10) — [IdentityRequestsTab.tsx](../apps/web/src/pages/admin/IdentityRequestsTab.tsx) (композиция; бейдж — `IdentityRequestsTabLabel.tsx`),
+  [identity-request-registry](../apps/web/src/widgets/identity-request-registry),
+  [identity-request-actions](../apps/web/src/features/identity-request-actions) (создать, привязать, отклонить),
+  [identity-unlink](../apps/web/src/features/identity-unlink) (отвязка учётки; окно — `IdentityUnlinkConfirm.tsx`),
+  [identity-request](../apps/web/src/entities/identity-request), [user-identity](../apps/web/src/entities/user-identity) (связь учётки с единым входом в «Пользователях»);
   реестр выгрузок — [ExportsTab.tsx](../apps/web/src/pages/admin/ExportsTab.tsx), одна вкладка на все книги
 - Тесты: `users-*.db.test.ts`, `sso-*.db.test.ts`, `kc-admin.test.ts`, `user-audit*.db.test.ts`, `audit-*.db.test.ts`, `analytics-*.test.ts`, `analytics-facts-*.db.test.ts`, `exports-tab.test.tsx`
 - Решения: [ADR 0063](adr/0063-user-archive-lifecycle.md), [ADR 0088](adr/0088-user-audit-tab.md), [ADR 0109](adr/0109-user-audit-changes.md), [ADR 0266](adr/0266-su10-sign-in-next-to-the-portal-password.md), [ADR 0180](adr/0180-readings-admin-export.md), [ADR 0182](adr/0182-analytics-summary-export.md)
