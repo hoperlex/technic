@@ -54,6 +54,7 @@ import {
   type GrantValidationDetailsDto,
   type UserDto,
   type UserAccountDto,
+  type UserIdentityDto,
   type UserPersonRefDto,
 } from '@technic/contracts';
 import { db } from '../db/client';
@@ -122,6 +123,7 @@ import { assertEmailFree, asEmailConflict } from '../services/user-email';
 import { userAuditChanges } from '../services/user-audit-diff';
 import { changeSet } from '../services/request-diff';
 import { registerPurgeRoute } from '../services/directory-purge';
+import { identityBlocksByUserIds, releaseIdentityOfUserTx } from '../services/sso/identity-links';
 
 const idParams = z.object({ id: z.string().uuid() });
 
@@ -143,7 +145,7 @@ const driverPersonFields = {
   confirmNameMismatch: z.boolean().optional().default(false),
 };
 
-const createUserBodySchema = createUserSchema.extend(driverPersonFields);
+export const createUserBodySchema = createUserSchema.extend(driverPersonFields);
 const updateUserBodySchema = updateUserSchema.extend(driverPersonFields);
 
 /**
@@ -333,6 +335,8 @@ function toDto(
    * ролью, взять их больше неоткуда.
    */
   grants: UserAccountDto['grants'],
+  /** The su10 link block of the card; `null` — the account has no link (ADR 0266). */
+  identity: UserIdentityDto | null,
 ): UserAccountDto {
   const addons = systemAddonsOf(grantCodes);
   return {
@@ -381,6 +385,7 @@ function toDto(
     counterpartyName: r.counterpartyName,
     counterpartyType: r.counterpartyType,
     person: personRefOf(r),
+    identity,
     deletedAt: r.deletedAt?.toISOString() ?? null,
     createdAt: r.createdAt.toISOString(),
     updatedAt: r.updatedAt.toISOString(),
@@ -451,15 +456,23 @@ function usersQuery(reader: Reader = db) {
 async function fetchUserDto(id: string, reader: Reader = db): Promise<UserAccountDto | null> {
   const [row] = await usersQuery(reader).where(eq(users.id, id));
   if (!row) return null;
-  const [objects, departments, approvalDepartments, grantCodes, grantPermissions, grants] =
-    await Promise.all([
-      objectsByUserIds([id], reader),
-      departmentsByUserIds([id], reader),
-      approvalDepartmentsByUserIds([id], reader),
-      grantCodesByUserIds(reader, [id]),
-      grantPermissionsByUserIds(reader, [id]),
-      grantRefsByUserIds(reader, [id]),
-    ]);
+  const [
+    objects,
+    departments,
+    approvalDepartments,
+    grantCodes,
+    grantPermissions,
+    grants,
+    identity,
+  ] = await Promise.all([
+    objectsByUserIds([id], reader),
+    departmentsByUserIds([id], reader),
+    approvalDepartmentsByUserIds([id], reader),
+    grantCodesByUserIds(reader, [id]),
+    grantPermissionsByUserIds(reader, [id]),
+    grantRefsByUserIds(reader, [id]),
+    identityBlocksByUserIds(reader, [id]),
+  ]);
   return toDto(
     row,
     objects.get(id) ?? [],
@@ -468,6 +481,7 @@ async function fetchUserDto(id: string, reader: Reader = db): Promise<UserAccoun
     grantCodes.get(id) ?? [],
     grantPermissions.get(id) ?? [],
     grants.get(id) ?? [],
+    identity.get(id) ?? null,
   );
 }
 
@@ -1105,6 +1119,237 @@ function grantLockCandidates(
   ];
 }
 
+/**
+ * What differs when an account is created from an su10 access request instead of the plain
+ * «Добавить пользователя» (ADR 0266, owner decisions D10 and D11). Everything else — the role
+ * checks, the scopes, the grants, the person binding, the audit — is the one path of this file, and
+ * a second copy would diverge on the next change of the account form.
+ */
+export interface CreateUserHooks<T> {
+  /** Owner decision D10: the temporary password must be changed at the first password sign-in. */
+  mustChangePassword?: boolean;
+  /** Owner decision D10: the temporary password stops working then, unless it was changed. */
+  tempPasswordExpiresAt?: Date;
+  /**
+   * The person signs in through su10 and was never told a password, so the letter «Для вас заведена
+   * учётная запись» (which says the administrator will pass the password on) must not go.
+   */
+  suppressAccountCreatedMail?: boolean;
+  /** Extra metadata of the `user.create` audit row. */
+  auditExtra?: Record<string, unknown>;
+  /**
+   * Runs in the creating transaction after the account, its scopes and its grants are written and
+   * before the card is read for the answer and the audit row, so a refusal rolls the whole account
+   * back and the card already shows what the hook added.
+   */
+  afterInsert?: (
+    tx: Tx,
+    created: { id: string; email: string; role: Role; isActive: boolean },
+  ) => Promise<T>;
+}
+
+export interface CreatedUser<T> {
+  user: UserAccountDto;
+  notified: MailOutcome;
+  /** What `afterInsert` returned. */
+  extra: T;
+}
+
+/** The body of `POST /users`: the shared contract plus the driver's person fields. */
+export type CreateUserBody = z.infer<typeof createUserBodySchema>;
+
+/** `POST /users` and `POST /identity-requests/:id/create-user` both end here. */
+export async function createUserAccount<T = undefined>(
+  actor: { id: string },
+  body: CreateUserBody,
+  hooks: CreateUserHooks<T> = {},
+): Promise<CreatedUser<T>> {
+  const passwordHash = await hashPassword(body.password);
+  // Новой учётке сравнивать не с чем: любая упраздняемая роль здесь — заведение нового человека
+  // на роль, которой через релиз не станет.
+  assertRoleAssignable(body.role, null);
+  const counterpartyId = await resolveCounterpartyId(body.role, body.counterpartyId);
+  const objectIds = resolveObjectIds(body.role, body.constructionObjectIds);
+  const departmentIds = resolveDepartmentIds(body.role, body.departmentIds);
+  const approvalDepartmentIds = resolveApprovalDepartmentIds(body.role, body.approvalDepartmentIds);
+  const addons = resolveAddons(body.role, body.addons);
+  let created;
+  let extra: T | undefined;
+  let binding: PersonBinding = {
+    personId: null,
+    userFields: {},
+    filled: {},
+    nameMismatchConfirmed: false,
+  };
+  let notified: MailOutcome = 'not_requested';
+  try {
+    created = await db.transaction(async (tx) => {
+      // Архив адрес не занимает (ADR 0063) — та же проверка, что у саморегистрации.
+      await assertEmailFree(tx, body.email);
+      /*
+       * Строки наборов — **до** строки учётки (Р6), даже когда учётки ещё нет: порядок захвата
+       * один у всех операций, меняющих доступ, и заведение с полномочиями от него не освобождено.
+       *
+       * Перечитывания и повтора здесь нет, и не по недосмотру: назначений у ненаписанной строки не
+       * бывает, ссылаться на неё параллельная выдача не может — идентификатор ещё никому не
+       * известен, — и множество наборов операции задано телом целиком.
+       */
+      const locked = await lockGrants(
+        tx,
+        (body.grants ?? []).map((statement) => statement.id),
+      );
+      // Работник — до вставки и той же транзакцией: живая учётка водителя без него нарушает
+      // CHECK, и порядок «сначала завести, потом привязать» оставлял бы её невозможной.
+      binding = await resolvePersonBinding(tx, {
+        role: body.role,
+        currentPersonId: null,
+        personId: body.personId,
+        account: {
+          id: null,
+          lastName: body.lastName,
+          firstName: body.firstName,
+          middleName: body.middleName,
+          phone: body.phone,
+          email: body.email,
+        },
+        confirmNameMismatch: body.confirmNameMismatch,
+        actorId: actor.id,
+      });
+      const [row] = await tx
+        .insert(users)
+        .values({
+          email: body.email,
+          lastName: body.lastName,
+          firstName: body.firstName,
+          // Отчество и телефон — с оглядкой на карточку: пустое поле формы заполняется из неё
+          // молча (Р31), заполненное остаётся как ввели.
+          middleName: binding.userFields.middleName ?? body.middleName,
+          phone: binding.userFields.phone ?? body.phone,
+          role: body.role,
+          passwordHash,
+          isActive: body.isActive,
+          counterpartyId,
+          personId: binding.personId,
+          // Учётку завёл администратор — адрес он ввёл и проверил сам (ADR 0072). Требовать
+          // подтверждения здесь значило бы блокировать активацию до того, как человек прочтёт
+          // письмо, — а такие учётки и заводят затем, чтобы выдать доступ немедленно.
+          emailVerifiedAt: new Date(),
+          // Only an account created from an su10 access request carries these (ADR 0266, D10).
+          ...(hooks.mustChangePassword ? { mustChangePassword: true } : {}),
+          ...(hooks.tempPasswordExpiresAt
+            ? { tempPasswordExpiresAt: hooks.tempPasswordExpiresAt }
+            : {}),
+        })
+        .returning({ id: users.id });
+      await replaceUserObjects(tx, row!.id, objectIds, actor.id);
+      await replaceUserDepartments(tx, row!.id, departmentIds, actor.id);
+      await replaceUserApprovalDepartments(tx, row!.id, approvalDepartmentIds, actor.id);
+      await replaceUserAddons(tx, row!.id, addons, actor.id);
+
+      /*
+       * Полномочия заведённой учётки (§5, шаги 3–8). Назначений у новой строки нет, поэтому
+       * снимать нечего, а «роль до» — `null`: переключать сменой роли тут тоже нечего.
+       *
+       * Отсутствие поля означает «пусто» (§4.1): новой учётке нечего сохранять, и молчание здесь
+       * законно всегда — в отличие от правки, где оно упирается в границы (§4.2).
+       */
+      const plan = planGrantStatements({
+        assignments: [],
+        roleBefore: null,
+        roleAfter: body.role,
+        statements: body.grants,
+        catalog: await plannedGrantsOf(tx, locked),
+      });
+      if (plan.violations.length > 0) refuseGrantStatements(plan.violations);
+      assertGrantVersions(plan.versionsToCheck);
+      // Барьеры — по итоговому субъекту (Р5): роль, тип контрагента и наборы разом. У новой
+      // учётки левая сторона пуста, и вся дельта операции — это то, что человек получил.
+      const outcome = grantOperationOutcome({
+        before: { role: null, counterpartyType: null, grants: [] },
+        after: {
+          role: body.role,
+          counterpartyType: await counterpartyTypeOf(tx, counterpartyId),
+          grants: plan.grantsAfter,
+        },
+        assigned: plan.toAssign,
+      });
+      if (outcome.violations.length > 0) {
+        refuseGrantBarriers(outcome.violations, body.grants !== undefined);
+      }
+      assertApprovalDepartments(body.role, outcome.permissionsAfter, approvalDepartmentIds);
+      const assignmentIds = await applyGrantPlan(tx, row!.id, plan, actor.id);
+
+      // Письмо только активной учётке: звать человека в портал, который его не пустит, хуже
+      // молчания. Ключ без времени — учётку заводят один раз, различать в нём нечего.
+      notified = await queueAccessMail(tx, {
+        requested: body.notifyUser && body.isActive && !hooks.suppressAccountCreatedMail,
+        kind: 'account_created',
+        dedupeKey: `account-created:${row!.id}`,
+        to: body.email,
+        subject: ACCOUNT_CREATED_SUBJECT,
+        content: () => accountCreatedContent(body.role),
+        userId: row!.id,
+      });
+      // The su10 request flow links the account here, so the card read below already carries the link.
+      extra = await hooks.afterInsert?.(tx, {
+        id: row!.id,
+        email: body.email,
+        role: body.role,
+        isActive: body.isActive,
+      });
+
+      /*
+       * Карточка заведённой учётки и событие журнала — той же транзакцией, тем же соединением.
+       *
+       * Заведение учётки — событие доступа (§5.1): человек получил роль, область и, вместе с
+       * надстройками, полномочия. Учётка, заведённая без строки в журнале, отвечает на вопрос
+       * «кто её завёл» пустотой — а спрашивают об этом ровно тогда, когда доступ оказался
+       * лишним. Поэтому запись строгая: её сбой откатывает и саму учётку.
+       *
+       * Карточка снимается тут же и отсюда же уходит в ответ: вне транзакции она ещё не видна,
+       * а второе чтение после коммита показывало бы уже чужие правки.
+       */
+      const dto = (await fetchUserDto(row!.id, tx))!;
+      await writeAuditTx(tx, {
+        actorUserId: actor.id,
+        action: 'user.create',
+        entityType: 'user',
+        entityId: row!.id,
+        // Надстройка — выданный доступ (ADR 0086), и в журнале она стоит рядом с ролью: вопрос «кто
+        // сделал человека оператором оргтехники» задают так же, как «кто выдал ему роль».
+        // Активность записывается тут же: заведённая сразу активной учётка и заготовка «на потом» —
+        // разные события, а по одной лишь роли они неразличимы.
+        metadata: {
+          role: body.role,
+          addons,
+          isActive: body.isActive,
+          notified,
+          ...hooks.auditExtra,
+          ...bindingMetadata(binding),
+          // Состав заведённой учётки словами (ADR 0109): роль, доступ, объекты, отделы,
+          // надстройки, работник. Признаки выше остаются рядом — их читают записи, сделанные до
+          // этого перечня. Полномочия идут той же строкой перечня, а событием выдачи — ниже.
+          changes: [...userAuditChanges(null, dto), ...grantChanges(plan)],
+        },
+      });
+      // События выдачи — после `user.create` и той же транзакцией: до неё entity, на которую они
+      // ссылаются, ещё не существует, а мимо неё выдача осталась бы без строки в реестре.
+      await writeGrantEvents(tx, {
+        actorId: actor.id,
+        userId: row!.id,
+        role: body.role,
+        plan,
+        delta: outcome.delta,
+        assignmentIds,
+      });
+      return dto;
+    });
+  } catch (e) {
+    throw asPersonConflict(asEmailConflict(e));
+  }
+  return { user: created, notified, extra: extra as T };
+}
+
 export default async function usersRoutes(app: FastifyInstance): Promise<void> {
   const r = app.withTypeProvider<ZodTypeProvider>();
   const guards = { preHandler: [app.authenticate, app.requirePermission('users.manage')] };
@@ -1176,15 +1421,24 @@ export default async function usersRoutes(app: FastifyInstance): Promise<void> {
     // сверх пятого: витрина «Права» перебирает живые учётки целиком — по ним считаются держатели
     // права, группировка по фактическому набору и пометка «только у администратора», — и запрос на
     // учётку превратил бы такой перебор в сотню обращений к базе.
-    const [objects, departments, approvalDepartments, grantCodes, grantPermissions, grants] =
-      await Promise.all([
-        objectsByUserIds(ids),
-        departmentsByUserIds(ids),
-        approvalDepartmentsByUserIds(ids),
-        grantCodesByUserIds(db, ids),
-        grantPermissionsByUserIds(db, ids),
-        grantRefsByUserIds(db, ids),
-      ]);
+    const [
+      objects,
+      departments,
+      approvalDepartments,
+      grantCodes,
+      grantPermissions,
+      grants,
+      identity,
+    ] = await Promise.all([
+      objectsByUserIds(ids),
+      departmentsByUserIds(ids),
+      approvalDepartmentsByUserIds(ids),
+      grantCodesByUserIds(db, ids),
+      grantPermissionsByUserIds(db, ids),
+      grantRefsByUserIds(db, ids),
+      // One query for the page: the su10 mark of every row (ADR 0266).
+      identityBlocksByUserIds(db, ids),
+    ]);
     return {
       items: rows.map((row) =>
         toDto(
@@ -1195,6 +1449,7 @@ export default async function usersRoutes(app: FastifyInstance): Promise<void> {
           grantCodes.get(row.id) ?? [],
           grantPermissions.get(row.id) ?? [],
           grants.get(row.id) ?? [],
+          identity.get(row.id) ?? null,
         ),
       ),
       total: Number(totalRows[0]!.c),
@@ -1328,181 +1583,9 @@ export default async function usersRoutes(app: FastifyInstance): Promise<void> {
   });
 
   r.post('/', { ...guards, schema: { body: createUserBodySchema } }, async (req, reply) => {
-    const actor = requirePrincipal(req);
-    const body = req.body;
-    const passwordHash = await hashPassword(body.password);
-    // Новой учётке сравнивать не с чем: любая упраздняемая роль здесь — заведение нового человека
-    // на роль, которой через релиз не станет.
-    assertRoleAssignable(body.role, null);
-    const counterpartyId = await resolveCounterpartyId(body.role, body.counterpartyId);
-    const objectIds = resolveObjectIds(body.role, body.constructionObjectIds);
-    const departmentIds = resolveDepartmentIds(body.role, body.departmentIds);
-    const approvalDepartmentIds = resolveApprovalDepartmentIds(
-      body.role,
-      body.approvalDepartmentIds,
-    );
-    const addons = resolveAddons(body.role, body.addons);
-    let created;
-    let binding: PersonBinding = {
-      personId: null,
-      userFields: {},
-      filled: {},
-      nameMismatchConfirmed: false,
-    };
-    let notified: MailOutcome = 'not_requested';
-    try {
-      created = await db.transaction(async (tx) => {
-        // Архив адрес не занимает (ADR 0063) — та же проверка, что у саморегистрации.
-        await assertEmailFree(tx, body.email);
-        /*
-         * Строки наборов — **до** строки учётки (Р6), даже когда учётки ещё нет: порядок захвата
-         * один у всех операций, меняющих доступ, и заведение с полномочиями от него не освобождено.
-         *
-         * Перечитывания и повтора здесь нет, и не по недосмотру: назначений у ненаписанной строки не
-         * бывает, ссылаться на неё параллельная выдача не может — идентификатор ещё никому не
-         * известен, — и множество наборов операции задано телом целиком.
-         */
-        const locked = await lockGrants(
-          tx,
-          (body.grants ?? []).map((statement) => statement.id),
-        );
-        // Работник — до вставки и той же транзакцией: живая учётка водителя без него нарушает
-        // CHECK, и порядок «сначала завести, потом привязать» оставлял бы её невозможной.
-        binding = await resolvePersonBinding(tx, {
-          role: body.role,
-          currentPersonId: null,
-          personId: body.personId,
-          account: {
-            id: null,
-            lastName: body.lastName,
-            firstName: body.firstName,
-            middleName: body.middleName,
-            phone: body.phone,
-            email: body.email,
-          },
-          confirmNameMismatch: body.confirmNameMismatch,
-          actorId: actor.id,
-        });
-        const [row] = await tx
-          .insert(users)
-          .values({
-            email: body.email,
-            lastName: body.lastName,
-            firstName: body.firstName,
-            // Отчество и телефон — с оглядкой на карточку: пустое поле формы заполняется из неё
-            // молча (Р31), заполненное остаётся как ввели.
-            middleName: binding.userFields.middleName ?? body.middleName,
-            phone: binding.userFields.phone ?? body.phone,
-            role: body.role,
-            passwordHash,
-            isActive: body.isActive,
-            counterpartyId,
-            personId: binding.personId,
-            // Учётку завёл администратор — адрес он ввёл и проверил сам (ADR 0072). Требовать
-            // подтверждения здесь значило бы блокировать активацию до того, как человек прочтёт
-            // письмо, — а такие учётки и заводят затем, чтобы выдать доступ немедленно.
-            emailVerifiedAt: new Date(),
-          })
-          .returning({ id: users.id });
-        await replaceUserObjects(tx, row!.id, objectIds, actor.id);
-        await replaceUserDepartments(tx, row!.id, departmentIds, actor.id);
-        await replaceUserApprovalDepartments(tx, row!.id, approvalDepartmentIds, actor.id);
-        await replaceUserAddons(tx, row!.id, addons, actor.id);
-
-        /*
-         * Полномочия заведённой учётки (§5, шаги 3–8). Назначений у новой строки нет, поэтому
-         * снимать нечего, а «роль до» — `null`: переключать сменой роли тут тоже нечего.
-         *
-         * Отсутствие поля означает «пусто» (§4.1): новой учётке нечего сохранять, и молчание здесь
-         * законно всегда — в отличие от правки, где оно упирается в границы (§4.2).
-         */
-        const plan = planGrantStatements({
-          assignments: [],
-          roleBefore: null,
-          roleAfter: body.role,
-          statements: body.grants,
-          catalog: await plannedGrantsOf(tx, locked),
-        });
-        if (plan.violations.length > 0) refuseGrantStatements(plan.violations);
-        assertGrantVersions(plan.versionsToCheck);
-        // Барьеры — по итоговому субъекту (Р5): роль, тип контрагента и наборы разом. У новой
-        // учётки левая сторона пуста, и вся дельта операции — это то, что человек получил.
-        const outcome = grantOperationOutcome({
-          before: { role: null, counterpartyType: null, grants: [] },
-          after: {
-            role: body.role,
-            counterpartyType: await counterpartyTypeOf(tx, counterpartyId),
-            grants: plan.grantsAfter,
-          },
-          assigned: plan.toAssign,
-        });
-        if (outcome.violations.length > 0) {
-          refuseGrantBarriers(outcome.violations, body.grants !== undefined);
-        }
-        assertApprovalDepartments(body.role, outcome.permissionsAfter, approvalDepartmentIds);
-        const assignmentIds = await applyGrantPlan(tx, row!.id, plan, actor.id);
-
-        // Письмо только активной учётке: звать человека в портал, который его не пустит, хуже
-        // молчания. Ключ без времени — учётку заводят один раз, различать в нём нечего.
-        notified = await queueAccessMail(tx, {
-          requested: body.notifyUser && body.isActive,
-          kind: 'account_created',
-          dedupeKey: `account-created:${row!.id}`,
-          to: body.email,
-          subject: ACCOUNT_CREATED_SUBJECT,
-          content: () => accountCreatedContent(body.role),
-          userId: row!.id,
-        });
-        /*
-         * Карточка заведённой учётки и событие журнала — той же транзакцией, тем же соединением.
-         *
-         * Заведение учётки — событие доступа (§5.1): человек получил роль, область и, вместе с
-         * надстройками, полномочия. Учётка, заведённая без строки в журнале, отвечает на вопрос
-         * «кто её завёл» пустотой — а спрашивают об этом ровно тогда, когда доступ оказался
-         * лишним. Поэтому запись строгая: её сбой откатывает и саму учётку.
-         *
-         * Карточка снимается тут же и отсюда же уходит в ответ: вне транзакции она ещё не видна,
-         * а второе чтение после коммита показывало бы уже чужие правки.
-         */
-        const dto = (await fetchUserDto(row!.id, tx))!;
-        await writeAuditTx(tx, {
-          actorUserId: actor.id,
-          action: 'user.create',
-          entityType: 'user',
-          entityId: row!.id,
-          // Надстройка — выданный доступ (ADR 0086), и в журнале она стоит рядом с ролью: вопрос «кто
-          // сделал человека оператором оргтехники» задают так же, как «кто выдал ему роль».
-          // Активность записывается тут же: заведённая сразу активной учётка и заготовка «на потом» —
-          // разные события, а по одной лишь роли они неразличимы.
-          metadata: {
-            role: body.role,
-            addons,
-            isActive: body.isActive,
-            notified,
-            ...bindingMetadata(binding),
-            // Состав заведённой учётки словами (ADR 0109): роль, доступ, объекты, отделы,
-            // надстройки, работник. Признаки выше остаются рядом — их читают записи, сделанные до
-            // этого перечня. Полномочия идут той же строкой перечня, а событием выдачи — ниже.
-            changes: [...userAuditChanges(null, dto), ...grantChanges(plan)],
-          },
-        });
-        // События выдачи — после `user.create` и той же транзакцией: до неё entity, на которую они
-        // ссылаются, ещё не существует, а мимо неё выдача осталась бы без строки в реестре.
-        await writeGrantEvents(tx, {
-          actorId: actor.id,
-          userId: row!.id,
-          role: body.role,
-          plan,
-          delta: outcome.delta,
-          assignmentIds,
-        });
-        return dto;
-      });
-    } catch (e) {
-      throw asPersonConflict(asEmailConflict(e));
-    }
+    const { user, notified } = await createUserAccount(requirePrincipal(req), req.body);
     reply.code(201);
-    return { user: created, notified };
+    return { user, notified };
   });
 
   r.patch(
@@ -1980,6 +2063,9 @@ export default async function usersRoutes(app: FastifyInstance): Promise<void> {
         .set({
           passwordHash,
           mustChangePassword: true,
+          // A password the administrator sets does not expire (ADR 0266); it also ends the
+          // 14-day clock of the temporary password of an account created from an su10 request.
+          tempPasswordExpiresAt: null,
           authVersion: existing.authVersion + 1,
           updatedAt: new Date(),
         })
@@ -2233,6 +2319,9 @@ export default async function usersRoutes(app: FastifyInstance): Promise<void> {
             updatedAt: rejectedAt,
           })
           .where(eq(users.id, id));
+        // A registrant the administrator linked by hand (plan A6) leaves the live set like an
+        // archived account does: the link goes and its request returns to «Ожидают» (ADR 0266).
+        await releaseIdentityOfUserTx(tx, id, 'reject_registration', actor.id);
         // Время отказа в ключе: восстановленную из архива заявку (ADR 0063) могут отклонить снова,
         // и это новое событие с новым письмом. От одновременных запросов защищает блокировка выше.
         const mailed = await queueAccessMail(tx, {
@@ -2272,15 +2361,22 @@ export default async function usersRoutes(app: FastifyInstance): Promise<void> {
     if (actor.id === id) throw err.badRequest('Нельзя удалить собственный аккаунт');
     const [existing] = await db.select().from(users).where(eq(users.id, id));
     if (!existing || existing.deletedAt) throw err.notFound('Пользователь не найден');
-    await db
-      .update(users)
-      .set({
-        isActive: false,
-        deletedAt: new Date(),
-        authVersion: existing.authVersion + 1,
-        updatedAt: new Date(),
-      })
-      .where(eq(users.id, id));
+    // The su10 link goes with the archive, in the same transaction (ADR 0266): «a link to an
+    // archived account counts as absent everywhere», and its request returns to «Ожидают», ready to
+    // link a new account with the same address. The row is updated first, so the order is the lock
+    // order (`users`, then the identity tables).
+    await db.transaction(async (tx) => {
+      await tx
+        .update(users)
+        .set({
+          isActive: false,
+          deletedAt: new Date(),
+          authVersion: existing.authVersion + 1,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, id));
+      await releaseIdentityOfUserTx(tx, id, 'archive', actor.id);
+    });
     await revokeAllForUser(id);
     await writeAudit({
       actorUserId: actor.id,
@@ -2407,6 +2503,9 @@ export default async function usersRoutes(app: FastifyInstance): Promise<void> {
     },
     isDown: (row) => !!row.deletedAt,
     remove: async (tx, row) => {
+      // An archived account has no link (archive removed it); this is for a stray one, so that its
+      // request goes back to «Ожидают» before the cascade deletes the link (ADR 0266).
+      await releaseIdentityOfUserTx(tx, row.id, 'purge', null);
       await tx.delete(users).where(eq(users.id, row.id));
     },
     notFound: 'Пользователь не найден',

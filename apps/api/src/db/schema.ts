@@ -210,6 +210,11 @@ export const mailKindEnum = pgEnum('mail_kind', [
    */
   'service_request_requester_comment',
   'service_request_requester_status',
+  /**
+   * «Доступ открыт» (ADR 0266, D11, миграция 0447): письмо человеку, чью заявку на вход через su10
+   * администратор закрыл учёткой или привязкой. Свой вид — по правилу очереди `(kind, dedupe_key)`.
+   */
+  'sso_access_granted',
 ]);
 export const mailStatusEnum = pgEnum('mail_status', ['pending', 'sent', 'failed']);
 /** Расписания рассылок (ADR 0075, миграция 0099). */
@@ -1121,6 +1126,13 @@ export const users = pgTable(
      * Учёткам, заведённым администратором, ставится сразу — адрес ввёл и проверил он сам.
      */
     emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
+    /**
+     * When the temporary password of an account created from an su10 access request stops working
+     * (ADR 0266, migration 0446). NULL — no expiry: every other account, and the administrator's
+     * password reset. Written only at creation from a request and cleared by any password change, so
+     * a column the old release never reads or writes.
+     */
+    tempPasswordExpiresAt: timestamp('temp_password_expires_at', { withTimezone: true }),
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -1589,6 +1601,125 @@ export const portalSessions = pgTable(
     userIdx: index('portal_sessions_user_idx').on(t.userId),
     refreshFamilyIdx: index('portal_sessions_refresh_family_idx').on(t.refreshFamilyId),
     methodCheck: check('portal_sessions_method_check', sql`${t.method} in ('password', 'sso')`),
+  }),
+);
+
+// ── su10 single sign-on: links, access requests, the revocation brake (ADR 0266, migration 0446) ──
+//
+// The tables are new and nothing of the old release names them. Their vocabularies are texts with
+// a CHECK rather than enums, like `portal_sessions.method`: a new source or state then needs no
+// type change.
+
+/**
+ * A portal account tied to an su10 identity. `(issuer, subject)` is the key of the identity (the
+ * `sub` claim is the immutable id of the su10 account), `(issuer, user_id)` keeps it one identity
+ * per account. `access_revoked_at` carries owner decision D7 and `kc_*` the su10 view of the person
+ * that the account card shows when it differs from the portal's own (D5).
+ *
+ * A link to an archived account must not exist: archive and purge remove it (`services/sso/identity-links.ts`),
+ * because «a link to an archived account counts as absent everywhere» is cheaper to keep true by
+ * deleting the row than by a filter in every reader.
+ */
+export const identityLinks = pgTable(
+  'identity_links',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    issuer: text('issuer').notNull(),
+    subject: uuid('subject').notNull(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** `email` — the sync's auto-link; `request` — created from a request; `admin` — «Привязать». */
+    source: text('source').notNull().$type<'email' | 'request' | 'admin'>(),
+    linkedBy: uuid('linked_by').references(() => users.id, { onDelete: 'set null' }),
+    linkedAt: timestamp('linked_at', { withTimezone: true }).notNull().defaultNow(),
+    lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+    /** D7: set while the person is outside the access group; password sign-in refuses while it is. */
+    accessRevokedAt: timestamp('access_revoked_at', { withTimezone: true }),
+    kcEmail: text('kc_email'),
+    kcFullName: text('kc_full_name'),
+    kcEnabled: boolean('kc_enabled'),
+    kcSeenAt: timestamp('kc_seen_at', { withTimezone: true }),
+  },
+  (t) => ({
+    issuerSubjectUnique: uniqueIndex('identity_links_issuer_subject_unique').on(
+      t.issuer,
+      t.subject,
+    ),
+    issuerUserUnique: uniqueIndex('identity_links_issuer_user_unique').on(t.issuer, t.userId),
+    userIdx: index('identity_links_user_idx').on(t.userId),
+    sourceCheck: check(
+      'identity_links_source_check',
+      sql`${t.source} in ('email', 'request', 'admin')`,
+    ),
+  }),
+);
+
+/**
+ * What the tab «Заявки на доступ» lists: a person su10 let in that no account is tied to yet.
+ * `decided_by` is `auto:email` or an administrator's id as text; `first_seen_at` is NULL until the
+ * first sign-in; `auto_link_blocked_at` and `in_group` are explained in the migration.
+ */
+export const identityRequests = pgTable(
+  'identity_requests',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    issuer: text('issuer').notNull(),
+    subject: uuid('subject').notNull(),
+    email: text('email').notNull().default(''),
+    fullName: text('full_name').notNull().default(''),
+    status: text('status').notNull().default('pending').$type<'pending' | 'linked' | 'rejected'>(),
+    origin: text('origin').notNull().$type<'login' | 'kc_sync'>(),
+    createdAt: createdAt(),
+    firstSeenAt: timestamp('first_seen_at', { withTimezone: true }),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+    decidedBy: text('decided_by'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    linkedUserId: uuid('linked_user_id').references(() => users.id, { onDelete: 'set null' }),
+    autoLinkBlockedAt: timestamp('auto_link_blocked_at', { withTimezone: true }),
+    inGroup: boolean('in_group').notNull().default(true),
+  },
+  (t) => ({
+    issuerSubjectUnique: uniqueIndex('identity_requests_issuer_subject_unique').on(
+      t.issuer,
+      t.subject,
+    ),
+    statusIdx: index('identity_requests_status_idx').on(t.status, t.inGroup),
+    linkedUserIdx: index('identity_requests_linked_user_idx').on(t.linkedUserId),
+    statusCheck: check(
+      'identity_requests_status_check',
+      sql`${t.status} in ('pending', 'linked', 'rejected')`,
+    ),
+    originCheck: check('identity_requests_origin_check', sql`${t.origin} in ('login', 'kc_sync')`),
+  }),
+);
+
+/**
+ * The held set of the revocation brake (plan section 5, «D7 has a brake»): links a pass of the
+ * group sync refused to revoke on its own. `held` waits for the administrator, `dismissed` keeps the
+ * link unrevoked until its membership changes again (the row is then deleted).
+ */
+export const identityRevocationHolds = pgTable(
+  'identity_revocation_holds',
+  {
+    linkId: uuid('link_id')
+      .primaryKey()
+      .references(() => identityLinks.id, { onDelete: 'cascade' }),
+    reason: text('reason').notNull().$type<'mass' | 'empty_group'>(),
+    state: text('state').notNull().default('held').$type<'held' | 'dismissed'>(),
+    heldAt: timestamp('held_at', { withTimezone: true }).notNull().defaultNow(),
+    decidedBy: uuid('decided_by').references(() => users.id, { onDelete: 'set null' }),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+  },
+  (t) => ({
+    reasonCheck: check(
+      'identity_revocation_holds_reason_check',
+      sql`${t.reason} in ('mass', 'empty_group')`,
+    ),
+    stateCheck: check(
+      'identity_revocation_holds_state_check',
+      sql`${t.state} in ('held', 'dismissed')`,
+    ),
   }),
 );
 

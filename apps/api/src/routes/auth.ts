@@ -14,12 +14,14 @@ import {
   passwordResetRequestSchema,
   registerSchema,
   resendVerificationSchema,
+  TEMPORARY_PASSWORD_EXPIRED_ERROR_CODE,
+  TEMPORARY_PASSWORD_EXPIRED_MESSAGE,
   verifyEmailSchema,
 } from '@technic/contracts';
 import { config } from '../config';
 import { db } from '../db/client';
 import { counterparties, persons, users } from '../db/schema';
-import { err } from '../lib/errors';
+import { AppError, err } from '../lib/errors';
 import { writeAudit } from '../lib/audit';
 import {
   assertCookieOrigin,
@@ -60,6 +62,7 @@ import {
   systemAddonsOf,
 } from '../services/user-scopes';
 import { enabledFeatures } from '../services/feature-flags';
+import { assertPasswordSignInAllowedTx } from '../services/sso/identity-links';
 import { assertEmailFree, asEmailConflict } from '../services/user-email';
 import { assertMailEnabled, queueMail } from '../services/mail';
 import {
@@ -472,6 +475,8 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
             passwordHash,
             // Смена пароля снимает и требование сменить его: человек это только что сделал.
             mustChangePassword: false,
+            // And the expiry of a temporary password (ADR 0266): the person chose a new one.
+            tempPasswordExpiresAt: null,
             // Версия растёт — выданные access-токены перестают действовать сразу, не дожидаясь
             // истечения: если пароль меняют из-за угона, ждать четверть часа нечего.
             authVersion: user.authVersion + 1,
@@ -562,6 +567,18 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
       );
     }
 
+    // The temporary password of an account created from an su10 access request stops working after
+    // 14 days if nobody changed it (ADR 0266, owner decision D10): the person signs in through su10
+    // and was never asked to change it. After the password check, so a wrong password still reads as
+    // one and the state of an account is not offered to whoever guesses its address.
+    if (u.tempPasswordExpiresAt && u.tempPasswordExpiresAt.getTime() < Date.now()) {
+      throw new AppError(
+        403,
+        TEMPORARY_PASSWORD_EXPIRED_ERROR_CODE,
+        TEMPORARY_PASSWORD_EXPIRED_MESSAGE,
+      );
+    }
+
     // One portal session and no refresh token (ADR 0261, decision 10): no access token in the answer
     // and no refresh row. The session cookie the browser already holds is ended in the same
     // transaction: it is about to be overwritten, and its row would otherwise live on as an orphan.
@@ -571,11 +588,17 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     // over it, and when B's session later ends without a logout the web's re-check exchanges the
     // refresh cookie and lands in A's account with no password. A token of this very account is also
     // consumed (in `issuePortalSession`); a foreign one only loses its cookie.
+    //
+    // Owner decision D7 (ADR 0266): an account whose su10 access was revoked does not sign in by
+    // password either. The check runs INSIDE the sign-in transaction, after the account row is taken
+    // `FOR SHARE`, so a revocation racing this sign-in either waited for it (and revokes its session)
+    // or came first (and refuses it).
     const portal = await issuePortalSession(
       u.id,
       ctx(req),
       readPortalSessionCookie(req),
       readRefreshCookie(req),
+      (tx) => assertPasswordSignInAllowedTx(tx, u.id),
     );
     clearRefreshCookie(reply);
     setPortalSessionCookies(reply, portal);
@@ -765,6 +788,8 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
         .set({
           passwordHash,
           mustChangePassword: false,
+          // The person chose a password: the temporary one's 14-day clock ends (ADR 0266).
+          tempPasswordExpiresAt: null,
           authVersion: newAuthVersion,
           updatedAt: new Date(),
         })
@@ -777,7 +802,11 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
       // no access token and no refresh token since stage 1b. The refresh cookie is cleared for the
       // reason given at login: the revoke above ended this account's refresh rows, and a cookie of
       // ANOTHER account that the browser still holds must not outlive the sign-in.
-      const portal = await issuePortalSession(u.id, ctx(req));
+      // The same D7 gate as the sign-in, under the same lock (ADR 0266): an account whose su10 access
+      // was revoked while this request ran must not get a fresh session from the password change.
+      const portal = await issuePortalSession(u.id, ctx(req), undefined, undefined, (tx) =>
+        assertPasswordSignInAllowedTx(tx, u.id),
+      );
       clearRefreshCookie(reply);
       setPortalSessionCookies(reply, portal);
       await writeAudit({

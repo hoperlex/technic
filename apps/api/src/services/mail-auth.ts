@@ -245,3 +245,38 @@ export function accountCreatedContent(role: Role): MailContent {
     footer: 'Письмо отправлено автоматически, отвечать на него не нужно.',
   };
 }
+
+export const SSO_ACCESS_GRANTED_SUBJECT = 'Доступ к «АВТО» открыт';
+
+/**
+ * «Доступ открыт» (owner decision D11, ADR 0266): the administrator turned a person's su10 access
+ * request into an account or tied it to an existing one, and the person learns that they can sign
+ * in.
+ *
+ * The link is the explicit su10 entry, `/api/auth/oidc/login?returnUrl=/`, and not the portal's
+ * `/login`: a person who has never signed in through su10 on this browser would land on the form
+ * that asks for a portal password they do not have (a request-created account never told them one).
+ * The entry goes to su10 and comes back signed in.
+ *
+ * Short on purpose, and the portal is «АВТО» here — the name on its su10 tile and in its title (owner
+ * answer of 21.12.2026) — where the older letters of this file say «Техник». No password and no role
+ * in the text: the role is the administrator's business, and a letter that named one would be stale
+ * after the next edit.
+ */
+export function ssoAccessGrantedContent(): MailContent {
+  return {
+    title: 'Доступ открыт',
+    blocks: [
+      {
+        kind: 'paragraph',
+        text: 'Вам открыт доступ к «АВТО». Войдите через единый вход su10 по ссылке ниже.',
+      },
+      {
+        kind: 'link',
+        href: portalLink('/api/auth/oidc/login?returnUrl=/'),
+        label: 'Войти через su10',
+      },
+    ],
+    footer: 'Письмо отправлено автоматически, отвечать на него не нужно.',
+  };
+}

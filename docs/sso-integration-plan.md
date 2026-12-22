@@ -509,6 +509,12 @@ need a password reset first. Nothing to roll back on the SSO side.
 6. Smoke 3 in a fresh browser on `/login` is one click on «Войти через su10» (no password); the
    letter «Доступ открыт» links straight into su10. Smoke 4 passes without a click only if the
    vitrine sends its origin as the referrer (A13); otherwise it is the same one click.
+7. Auto-link by e-mail only when su10 reports the e-mail as verified (`emailVerified` of the Admin
+   API, `email_verified` of the token), and never to a portal account that holds `users.manage`;
+   otherwise the person lands in «Заявки на доступ» with the hint «совпала почта» and the
+   administrator links in one click. Accounts created in su10 should be created with the e-mail
+   marked verified; acceptance smoke 2 needs a test account with a verified e-mail. Owner's
+   decision 21.12.2026 (ADR 0266, decision 5).
 
 ## 9. Risks
 

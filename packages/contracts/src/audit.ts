@@ -75,6 +75,21 @@ export const USER_AUDIT_ACTIONS = [
   'auth.password_reset_requested',
   'auth.password_reset',
   'auth.password_change',
+  // su10 single sign-on (ADR 0266). They sit in the account registry, and not in a registry of their
+  // own, because six of the nine name an account as their target (link, conflict, unlink, revoke,
+  // restore, and the decision when it ends in an account) and the question the subtab answers is
+  // «what happened to this person». The request-level events (`request.create`, `request.withdraw`)
+  // target an access request and carry no account: the row's target columns are empty for them, as
+  // for any event whose entity is not a user.
+  'sso.link',
+  'sso.link_conflict',
+  'sso.request.create',
+  'sso.request.withdraw',
+  'sso.request.decide',
+  'sso.unlink',
+  'sso.revoke',
+  'sso.restore',
+  'sso.hold_dismiss',
 ] as const;
 export type UserAuditAction = (typeof USER_AUDIT_ACTIONS)[number];
 
@@ -102,6 +117,16 @@ export const userAuditActionLabels: Record<UserAuditAction, string> = {
   'auth.password_reset_requested': 'Запрошено восстановление пароля',
   'auth.password_reset': 'Пароль восстановлен по ссылке из письма',
   'auth.password_change': 'Пароль изменён владельцем учётной записи',
+  'sso.link': 'Учётная запись связана с единым входом',
+  'sso.link_conflict':
+    'Связь с единым входом не создана: адрес уже связан с другой учётной записью',
+  'sso.request.create': 'Заявка на доступ через единый вход создана',
+  'sso.request.withdraw': 'Заявка на доступ снята: доступ в едином входе отозван до разбора',
+  'sso.request.decide': 'Решение по заявке на доступ через единый вход',
+  'sso.unlink': 'Связь с единым входом снята',
+  'sso.revoke': 'Доступ отозван в едином входе',
+  'sso.restore': 'Доступ в едином входе восстановлен',
+  'sso.hold_dismiss': 'Отзыв доступа в едином входе отклонён администратором',
 };
 
 // ── Действия по назначаемым полномочиям (ADR 0106, этап 3) ──

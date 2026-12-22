@@ -17,6 +17,7 @@ import authPlugin from './auth/plugin';
 import healthRoutes from './routes/health';
 import authRoutes from './routes/auth';
 import usersRoutes from './routes/users';
+import identityRequestsRoutes from './routes/identity-requests';
 import userGrantsRoutes from './routes/user-grants';
 import grantsRoutes from './routes/grants';
 import objectsRoutes from './routes/objects';
@@ -194,6 +195,11 @@ export async function buildApp(options: BuildAppOptions = {}) {
   // строка набора, потом строка учётки (ADR 0106, решение 7). Тем же приёмом на один префикс
   // зарегистрированы три файла почтового контура.
   await app.register(userGrantsRoutes, { prefix: '/api/v1/users' });
+  // su10 single sign-on, admin side (ADR 0266): the requests for access and the unlink of an account.
+  // Registered under `/api/v1` with full paths, because it owns two prefixes — `/identity-requests`
+  // and `/users/:id/identity` — and the second belongs to the accounts' address space but not to
+  // their file.
+  await app.register(identityRequestsRoutes, { prefix: '/api/v1' });
   // Каталог назначаемых полномочий (ADR 0106, этап 3) — свой префикс, а не ветка `/users`: учётками
   // ведают одни ручки, составом наборов другие, и права у них хоть и совпадают (`users.manage`
   // невыдаваемое), но предмет разный — здесь правят каталог, а не человека.

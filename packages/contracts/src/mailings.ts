@@ -86,6 +86,9 @@ export const MAIL_TEST_KINDS = [
   'registration_rejected',
   'registration_approved',
   'account_created',
+  // «Доступ открыт» (ADR 0266): a letter about an account, so it needs no sample request, date or
+  // person; the administrator checks the layout and the su10 entry link in it.
+  'sso_access_granted',
 ] as const;
 export type MailTestKind = (typeof MAIL_TEST_KINDS)[number];
 
@@ -134,6 +137,7 @@ export const mailTestKindNeedsRequest: Record<MailTestKind, boolean> = {
   registration_rejected: false,
   registration_approved: false,
   account_created: false,
+  sso_access_granted: false,
 };
 
 export const mailTestKindNeedsDate: Record<MailTestKind, boolean> = {
@@ -162,6 +166,7 @@ export const mailTestKindNeedsDate: Record<MailTestKind, boolean> = {
   registration_rejected: false,
   registration_approved: false,
   account_created: false,
+  sso_access_granted: false,
 };
 
 /**
@@ -191,6 +196,7 @@ export const mailTestKindNeedsDriver: Record<MailTestKind, boolean> = {
   registration_rejected: false,
   registration_approved: false,
   account_created: false,
+  sso_access_granted: false,
 };
 
 /**
@@ -223,6 +229,7 @@ export const mailTestKindNeedsSampleUser: Record<MailTestKind, boolean> = {
   registration_rejected: false,
   registration_approved: false,
   account_created: false,
+  sso_access_granted: false,
 };
 
 export const mailTestSchema = z

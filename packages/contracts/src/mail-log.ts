@@ -56,6 +56,8 @@ export const MAIL_KINDS = [
   // order still reads against the database.
   'service_request_requester_comment',
   'service_request_requester_status',
+  // «Доступ открыт» (ADR 0266, D11): appended last, as the enum value is (migration 0447).
+  'sso_access_granted',
 ] as const;
 export type MailKind = (typeof MAIL_KINDS)[number];
 
@@ -89,6 +91,7 @@ export const mailKindLabels: Record<MailKind, string> = {
   service_request_bulk_summary: 'Сводка: массовое действие над заявками',
   service_request_requester_comment: 'Оргтехника: заявителю — сообщение в обсуждении',
   service_request_requester_status: 'Оргтехника: заявителю — смена состояния заявки',
+  sso_access_granted: 'Доступ открыт: вход через единый вход su10',
 };
 
 /** Исход доставки: письмо составлено и ждёт, отправлено или отвергнуто. */

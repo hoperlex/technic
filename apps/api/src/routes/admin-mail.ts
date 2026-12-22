@@ -50,6 +50,8 @@ import {
   registrationApprovedContent,
   registrationRejectedContent,
   RESET_SUBJECT,
+  SSO_ACCESS_GRANTED_SUBJECT,
+  ssoAccessGrantedContent,
   VERIFY_SUBJECT,
   verifyEmailContent,
 } from '../services/mail-auth';
@@ -255,6 +257,8 @@ async function contentFor(
       };
     case 'account_created':
       return { subject: ACCOUNT_CREATED_SUBJECT, content: accountCreatedContent(SAMPLE_ROLE) };
+    case 'sso_access_granted':
+      return { subject: SSO_ACCESS_GRANTED_SUBJECT, content: ssoAccessGrantedContent() };
     case 'driver_routes': {
       // Окно считается от выбранного дня тем же кодом, что у настоящего запуска: умолчание
       // «сегодняшний, на день» оставляет прежнее поведение отладки — рейсы ровно этой даты.

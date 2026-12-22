@@ -1,0 +1,21 @@
+-- The mail kind of the letter «Доступ открыт» (owner decision D11, stage 2 of
+-- `docs/sso-integration-plan.md`; ADR 0266) — ONLY the `mail_kind` value.
+--
+-- WHY A FILE WITH ONE VALUE ALONE. The runner applies each migration file in ONE transaction
+-- (`apps/api/src/db/migration-journal.ts`), and PostgreSQL does not allow using a new enum value
+-- before that transaction commits. Nothing here uses it, but the pair is kept apart by the rollback
+-- boundary as well: an enum value can never be removed, while the tables of the previous file can be
+-- dropped. The same split as `0372_service_request_requester_mail_kinds.sql`.
+--
+-- WHY A KIND OF ITS OWN. The queue is unique on `(kind, dedupe_key)`. The letter anchors on the
+-- account like `account_created` and `registration_approved` do, so a shared kind would let
+-- `ON CONFLICT DO NOTHING` swallow one of the two letters of a person who is created and linked in
+-- the same minute without a trace.
+--
+-- DEPLOY WINDOW. Migrations run while the previous server still serves: it never writes this value
+-- (it does not know it) and reads `mail_messages.kind` only as text for the mail log, so the value is
+-- inert until the new server starts.
+--
+-- REVERSIBILITY: additive. An enum value cannot be dropped; a code rollback simply stops writing it.
+
+ALTER TYPE mail_kind ADD VALUE IF NOT EXISTS 'sso_access_granted';

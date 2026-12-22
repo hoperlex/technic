@@ -417,6 +417,35 @@ const rawSchema = z.object({
    */
   AUTH_EPOCH_SINCE: z.coerce.number().int().min(0).default(0),
 
+  // ── su10 single sign-on (ADR 0266; plan `docs/sso-integration-plan.md`, section 6) ──
+  //
+  // Two groups, each all-or-nothing, and no mode switch (plan A2): su10 sign-in is on when every
+  // `OIDC_*` is set, the group sync when `OIDC_ISSUER` and every `KC_*` is set. Turning either off is
+  // unsetting its variables; password sign-in never depends on Keycloak. Stage 2 reads only the sync
+  // group; the sign-in group is declared here so that one `prod.env` names every variable, and stage
+  // 3 validates and uses it. A blank value counts as unset (`loadConfig` trims it).
+  OIDC_ISSUER: z.string().optional(),
+  OIDC_CLIENT_ID: z.string().optional(),
+  OIDC_CLIENT_SECRET: z.string().optional(),
+  OIDC_REDIRECT_URI: z.string().optional(),
+  OIDC_POST_LOGOUT_REDIRECT_URI: z.string().optional(),
+  OIDC_SCOPES: emptyAsDefault(z.string().default('openid email profile')),
+  /** The client role in `resource_access.<client>.roles` that means «has access to the portal». */
+  OIDC_ACCESS_ROLE: emptyAsDefault(z.string().default('access')),
+  OIDC_RECHECK_SEC: emptyAsDefault(z.coerce.number().int().positive().default(300)),
+  OIDC_ACTIVITY_WINDOW_SEC: emptyAsDefault(z.coerce.number().int().positive().default(1800)),
+  OIDC_MAX_OFFLINE_SEC: emptyAsDefault(z.coerce.number().int().positive().default(3600)),
+  /** 32 bytes, base64: encrypts the state cookies and the tokens stored on an su10 session (stage 3). */
+  SSO_ENCRYPTION_KEY: z.string().optional(),
+  /** Comma-separated origins whose referrer sends `/login` to su10 at once; default the issuer's origin. */
+  SSO_ENTRY_ORIGINS: z.string().optional(),
+  KC_ADMIN_API: z.string().optional(),
+  KC_ADMIN_CLIENT_ID: z.string().optional(),
+  KC_ADMIN_CLIENT_SECRET: z.string().optional(),
+  KC_ACCESS_GROUP: z.string().optional(),
+  /** Seconds between group syncs. Floor 10: the on-demand endpoint throttles at 15 s on its own. */
+  KC_ACCESS_SYNC_INTERVAL_SEC: emptyAsDefault(z.coerce.number().int().min(10).default(300)),
+
   SENTRY_DSN: z.string().optional(),
   // Yandex SmartCaptcha (план `docs/smart-captcha-plan.md`, §8). Обе переменные серверные, включая
   // клиентский ключ: портал отдаёт его рантайм-ручкой `GET /auth/captcha`, а не вшивает в бандл, —
@@ -456,6 +485,9 @@ const SECRET_KEYS = [
   'INTERNAL_API_TOKEN',
   'SMARTCAPTCHA_SERVER_KEY',
   'PROXY_LLM_TOKEN',
+  'OIDC_CLIENT_SECRET',
+  'KC_ADMIN_CLIENT_SECRET',
+  'SSO_ENCRYPTION_KEY',
 ] as const;
 
 /** PEM может быть задан inline или путём к файлу. */
@@ -464,6 +496,113 @@ function resolvePem(value: string | undefined): string | undefined {
   if (value.includes('BEGIN')) return value.replace(/\\n/g, '\n');
   // иначе — путь к файлу
   return readFileSync(value, 'utf8');
+}
+
+const trimmed = (value: string | undefined): string => value?.trim() ?? '';
+
+/** An absolute URL, https in production: Keycloak's address is where a secret is sent. */
+function assertUrl(name: string, value: string, isProd: boolean): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`${name} должен быть абсолютным адресом (https://…), получено «${value}».`);
+  }
+  if (isProd && parsed.protocol !== 'https:') {
+    throw new Error(`${name} в production должен начинаться с https://, получено «${value}».`);
+  }
+}
+
+/**
+ * The su10 variables (ADR 0266): the group sync of stage 2, and the sign-in group of stage 3 as raw
+ * values plus whether all of it is set.
+ *
+ * **The sync group is `OIDC_ISSUER` + `KC_ADMIN_API` + `KC_ADMIN_CLIENT_ID` + `KC_ADMIN_CLIENT_SECRET`
+ * + `KC_ACCESS_GROUP`, all or nothing.** `OIDC_ISSUER` belongs to both groups (the sync finds the
+ * token endpoint through its discovery), so the «partial» test starts from the `KC_*` names: none of
+ * them set means the sync is off whatever else is, which keeps a portal with su10 sign-in and no
+ * sync — or the reverse of stage 2 alone — from failing on the other group's variables. Any `KC_*`
+ * set demands all five, and the error names what is missing, like the SMTP group above: half a
+ * configuration would run a sync that never reads, and nobody would hear about it until the first
+ * person granted access did not appear in the tab.
+ */
+function resolveSso(env: z.infer<typeof rawSchema>, isProd: boolean) {
+  // One trailing slash is stripped: the discovery document of Keycloak names the issuer without it,
+  // and the `iss` of every token is compared with this string, so a configured «…/realms/su10/»
+  // would fail that comparison forever — and the issuer is also the key of every link and request.
+  const issuer = trimmed(env.OIDC_ISSUER).replace(/\/$/, '');
+  const adminApi = trimmed(env.KC_ADMIN_API);
+  const adminClientId = trimmed(env.KC_ADMIN_CLIENT_ID);
+  const adminClientSecret = trimmed(env.KC_ADMIN_CLIENT_SECRET);
+  const group = trimmed(env.KC_ACCESS_GROUP);
+
+  const kcAny = adminApi || adminClientId || adminClientSecret || group;
+  let syncEnabled = false;
+  if (kcAny) {
+    const missing = (
+      [
+        ['OIDC_ISSUER', issuer],
+        ['KC_ADMIN_API', adminApi],
+        ['KC_ADMIN_CLIENT_ID', adminClientId],
+        ['KC_ADMIN_CLIENT_SECRET', adminClientSecret],
+        ['KC_ACCESS_GROUP', group],
+      ] as const
+    )
+      .filter(([, value]) => !value)
+      .map(([key]) => key);
+    if (missing.length > 0) {
+      throw new Error(
+        `Сверка группы доступа su10 включается целиком или не включается вовсе: заполните ${missing.join(', ')}.`,
+      );
+    }
+    assertUrl('OIDC_ISSUER', issuer, isProd);
+    assertUrl('KC_ADMIN_API', adminApi, isProd);
+    syncEnabled = true;
+  }
+
+  const oidc = {
+    issuer,
+    clientId: trimmed(env.OIDC_CLIENT_ID),
+    clientSecret: trimmed(env.OIDC_CLIENT_SECRET),
+    redirectUri: trimmed(env.OIDC_REDIRECT_URI),
+    postLogoutRedirectUri: trimmed(env.OIDC_POST_LOGOUT_REDIRECT_URI),
+    scopes: env.OIDC_SCOPES,
+    accessRole: env.OIDC_ACCESS_ROLE,
+    recheckSec: env.OIDC_RECHECK_SEC,
+    activityWindowSec: env.OIDC_ACTIVITY_WINDOW_SEC,
+    maxOfflineSec: env.OIDC_MAX_OFFLINE_SEC,
+    encryptionKey: trimmed(env.SSO_ENCRYPTION_KEY),
+    entryOrigins: trimmed(env.SSO_ENTRY_ORIGINS)
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+  };
+  // Stage 3 validates the group (the redirect URI against `PUBLIC_ORIGIN`, the key length) and fails
+  // a partial one at start. Here it is only «is everything there», which is what the letter «Доступ
+  // открыт» asks before it promises a button that works.
+  const oidcConfigured = !!(
+    oidc.issuer &&
+    oidc.clientId &&
+    oidc.clientSecret &&
+    oidc.redirectUri &&
+    oidc.postLogoutRedirectUri &&
+    oidc.encryptionKey
+  );
+
+  return {
+    /** Raw sign-in variables for stage 3; `configured` — every required one is set. */
+    oidc: { ...oidc, configured: oidcConfigured },
+    /** The group sync of stage 2. `enabled` is false when no `KC_*` is set. */
+    sync: {
+      enabled: syncEnabled,
+      issuer,
+      adminApi,
+      clientId: adminClientId,
+      clientSecret: adminClientSecret,
+      group,
+      intervalSec: env.KC_ACCESS_SYNC_INTERVAL_SEC,
+    },
+  };
 }
 
 function loadConfig() {
@@ -619,6 +758,8 @@ function loadConfig() {
       );
     }
   }
+
+  const sso = resolveSso(env, isProd);
 
   const sslCa = env.PGSSLROOTCERT ? readFileSync(env.PGSSLROOTCERT, 'utf8') : undefined;
 
@@ -816,6 +957,7 @@ function loadConfig() {
        */
       until: maintenanceUntil,
     },
+    sso,
     sentryDsn: env.SENTRY_DSN,
   };
 }

@@ -363,6 +363,22 @@ export const ACCESS_MANIFEST = {
   'POST /api/v1/users/:id/restore': { kind: 'permissions', allOf: ['archive.restore'] },
   'GET /api/v1/users/pending-count': { kind: 'permissions', allOf: ['users.manage'] },
   'GET /api/v1/users/person-candidates': { kind: 'permissions', allOf: ['users.manage'] },
+  // su10 single sign-on, admin side (ADR 0266): the same non-grantable `users.manage` as the
+  // accounts themselves — the requests are a queue of people to give accounts to, and the unlink
+  // changes how an account signs in. No right of its own: it would be a second key to one lock.
+  'GET /api/v1/identity-requests': { kind: 'permissions', allOf: ['users.manage'] },
+  'GET /api/v1/identity-requests/pending-count': { kind: 'permissions', allOf: ['users.manage'] },
+  'POST /api/v1/identity-requests/sync': { kind: 'permissions', allOf: ['users.manage'] },
+  'POST /api/v1/identity-requests/:id/create-user': {
+    kind: 'permissions',
+    allOf: ['users.manage'],
+  },
+  'POST /api/v1/identity-requests/:id/link': { kind: 'permissions', allOf: ['users.manage'] },
+  'POST /api/v1/identity-requests/:id/reject': { kind: 'permissions', allOf: ['users.manage'] },
+  'POST /api/v1/identity-requests/:id/reopen': { kind: 'permissions', allOf: ['users.manage'] },
+  'POST /api/v1/identity-requests/holds/apply': { kind: 'permissions', allOf: ['users.manage'] },
+  'POST /api/v1/identity-requests/holds/dismiss': { kind: 'permissions', allOf: ['users.manage'] },
+  'DELETE /api/v1/users/:id/identity': { kind: 'permissions', allOf: ['users.manage'] },
   // Выдача и отзыв полномочия учётке (ADR 0106, этап 3) — префикс учёток, потому что цель операции
   // человек, но право то же невыдаваемое: собранный набор, дающий право выдавать наборы, замкнул бы
   // модель саму на себя (решение 6, инвариант 1).

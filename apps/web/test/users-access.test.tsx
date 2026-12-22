@@ -93,6 +93,7 @@ function user(over: Partial<UserAccountDto> = {}): UserAccountDto {
     counterpartyName: null,
     counterpartyType: null,
     person: null,
+    identity: null,
     deletedAt: null,
     createdAt: '2026-08-01T10:00:00.000Z',
     updatedAt: '2026-08-01T10:00:00.000Z',

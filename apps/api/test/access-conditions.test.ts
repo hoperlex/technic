@@ -393,6 +393,18 @@ const FIXTURES: Partial<Record<ManifestRouteKey, RouteFixture>> = {
   'POST /api/v1/users/:id/reject': {
     payload: { reason: 'учётка не подтверждена', notifyApplicant: false },
   },
+  // su10 requests (ADR 0266): the schema stands before the guard, so the two routes with a body
+  // need a valid one, or the sweep would measure validation instead of the right.
+  'POST /api/v1/identity-requests/:id/create-user': {
+    payload: {
+      email: 'from-request@test.local',
+      lastName: 'Тестовый',
+      firstName: 'Пользователь',
+      role: 'manager',
+      password: PASSWORD,
+    },
+  },
+  'POST /api/v1/identity-requests/:id/link': { payload: { userId: RECORD_ID } },
 
   // ── Каталог назначаемых полномочий (ADR 0106) ──
   // Тела валидные, потому что схема стоит до стража: без кода и названия негативный случай получил

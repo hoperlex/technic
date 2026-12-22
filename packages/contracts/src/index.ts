@@ -25,6 +25,8 @@ export * from './auth';
  * server and the portal. */
 export * from './portal-session';
 export * from './users';
+// su10 single sign-on: links, access requests, the revocation brake (ADR 0266).
+export * from './sso';
 export * from './objects';
 export * from './departments';
 export * from './counterparties';

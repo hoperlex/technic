@@ -16,6 +16,7 @@ import {
 } from './role-addons';
 import { grantStatementListSchema, type GrantOrigin } from './grants';
 import type { CounterpartyType } from './counterparties';
+import type { UserIdentityDto } from './sso';
 import type { Permission } from './permissions';
 import {
   baseListQuery,
@@ -586,6 +587,11 @@ export interface UserGrantRefDto {
 
 export interface UserAccountDto extends UserDto {
   person: UserPersonRefDto | null;
+  /**
+   * The su10 single sign-on block (ADR 0266): `null` — the account has no link. A link that su10
+   * revoked carries `accessRevokedAt`, and the card then offers «Снять блокировку единого входа».
+   */
+  identity: UserIdentityDto | null;
   /**
    * **Все** живые назначения учётки, включая несовместимые с её нынешней ролью, — порядок по коду,
    * как у `grantCodes`.

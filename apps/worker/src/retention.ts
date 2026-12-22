@@ -24,6 +24,33 @@ export interface RetentionResult {
 }
 
 /**
+ * The data-modifying CTEs that release the su10 identity of the accounts listed by `source` (a CTE
+ * with a column `id`): delete their links, return the requests to `pending` with the decision
+ * cleared (the request is created if the link had none), and write `sso.unlink` — the same effect as
+ * `unlinkAccountTx` in the API with `block: false`. `via` is the reason recorded in the audit row.
+ */
+function releaseIdentityCtes(source: string, via: 'archive' | 'purge'): string {
+  return `unlinked AS (
+       DELETE FROM identity_links WHERE user_id IN (SELECT id FROM ${source})
+       RETURNING issuer, subject, user_id, source, kc_email, kc_full_name, access_revoked_at
+     ), reopened AS (
+       INSERT INTO identity_requests (issuer, subject, email, full_name, origin)
+       SELECT issuer, subject, coalesce(kc_email, ''), coalesce(kc_full_name, ''), 'kc_sync'
+         FROM unlinked
+       ON CONFLICT (issuer, subject) DO UPDATE
+         SET status = 'pending', linked_user_id = NULL, decided_by = NULL, decided_at = NULL
+       RETURNING id
+     ), unlink_audit AS (
+       INSERT INTO audit_log (action, entity_type, entity_id, metadata)
+       SELECT 'sso.unlink', 'user', user_id::text,
+              jsonb_build_object('via', '${via}', 'source', source, 'subject', subject,
+                                 'wasRevoked', access_revoked_at IS NOT NULL)
+         FROM unlinked
+       RETURNING id
+     )`;
+}
+
+/**
  * Заявки, так и не подтвердившие адрес (ADR 0072).
  *
  * Уходят в архив, а не удаляются: архив освобождает email (частичный уникальный индекс, ADR 0063),
@@ -38,19 +65,28 @@ export async function archiveUnverifiedRegistrations(
   opts: { expiryDays: number; limit?: number },
 ): Promise<ExpiredRegistration[]> {
   if (!Number.isFinite(opts.expiryDays) || opts.expiryDays <= 0) return [];
+  // One statement: the archive, the removal of the su10 link of an archived registrant and the return
+  // of its request to `pending` commit together or not at all. A registrant the administrator linked
+  // by hand (plan A6) would otherwise leave its request `linked` for good — the sync skips requests
+  // that are not pending, and no route acts on one (ADR 0266, decision 9). It is what the archive
+  // route does in the API (`releaseIdentityOfUserTx`), written out in SQL because the worker imports
+  // no API code.
   const res = await client.query<ExpiredRegistration>(
-    `UPDATE users SET deleted_at = now(), updated_at = now()
-      WHERE id IN (
-        SELECT id FROM users
-         WHERE deleted_at IS NULL
-           AND role IS NULL
-           AND is_active = false
-           AND email_verified_at IS NULL
-           AND created_at < now() - ($1 || ' days')::interval
-         ORDER BY created_at
-         LIMIT $2
-      )
-      RETURNING id, email`,
+    `WITH archived AS (
+       UPDATE users SET deleted_at = now(), updated_at = now()
+        WHERE id IN (
+          SELECT id FROM users
+           WHERE deleted_at IS NULL
+             AND role IS NULL
+             AND is_active = false
+             AND email_verified_at IS NULL
+             AND created_at < now() - ($1 || ' days')::interval
+           ORDER BY created_at
+           LIMIT $2
+        )
+        RETURNING id, email
+     ), ${releaseIdentityCtes('archived', 'archive')}
+     SELECT id, email FROM archived`,
     [String(opts.expiryDays), opts.limit ?? 200],
   );
   for (const row of res.rows) {
@@ -94,6 +130,13 @@ export async function purgeExpiredRegistrations(
     for (const row of candidates.rows) {
       await client.query('SAVEPOINT purge_user');
       try {
+        // An archived account holds no link, except one archived before the worker learned to
+        // release it: the request goes back to `pending` before the cascade deletes the link.
+        await client.query(
+          `WITH target AS (SELECT $1::uuid AS id), ${releaseIdentityCtes('target', 'purge')}
+           SELECT 1`,
+          [row.id],
+        );
         await client.query('DELETE FROM users WHERE id = $1', [row.id]);
         // Журнал — единственное, что останется от строки: `audit_log.actor_user_id` объявлен
         // ON DELETE SET NULL, и события самой учётки после удаления остаются без актора.

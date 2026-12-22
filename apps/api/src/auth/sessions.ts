@@ -220,11 +220,19 @@ export async function issuePortalSession(
   ctx: { ip?: string; userAgent?: string } = {},
   replacesSessionToken?: string | null,
   refreshToken?: string | null,
+  /**
+   * A refusal that must be decided under the lock on the account row (ADR 0266, owner decision D7:
+   * password sign-in of an account whose su10 access was revoked). It runs right after `users FOR
+   * SHARE` and before anything is inserted, so it reads the state a revocation changes under
+   * `FOR UPDATE` on the same row: the two are serialized and neither can slip past the other.
+   */
+  beforeIssue?: (tx: Tx) => Promise<void>,
 ): Promise<IssuedPortalSession> {
   const { issued, otherAccountSessionId } = await db.transaction(async (tx) => {
     const locked = await lockUserShared(tx, userId);
     // The caller has just read the account, so only a deletion in between can get here.
     if (!locked) throw err.unauthorized('Сессия недействительна');
+    if (beforeIssue) await beforeIssue(tx);
     const own = refreshToken ? await lockOwnRefreshRow(tx, refreshToken, userId) : null;
     const portal = await createPortalSession(tx, locked, ctx);
     if (own && !own.revokedAt && own.expiresAt.getTime() >= Date.now()) {

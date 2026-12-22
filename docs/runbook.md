@@ -378,6 +378,108 @@ The session cookie is a credential worth the account's password for as long as t
 never paste a value into a document, a ticket, a chat or the repository. Signing out in that browser
 ends the session and the copied value with it.
 
+### su10 group sync (ADR 0266)
+
+**What switches it on.** Five variables in `prod.env`, all or none: `OIDC_ISSUER`, `KC_ADMIN_API`,
+`KC_ADMIN_CLIENT_ID`, `KC_ADMIN_CLIENT_SECRET`, `KC_ACCESS_GROUP` (and optionally
+`KC_ACCESS_SYNC_INTERVAL_SEC`, default 300, floor 10). `.env.example` lists the names without values;
+the secret lives only in `prod.env`. With none of the four `KC_*` set the sync is off and the portal
+behaves as before. With some but not all set, `technic-api` **does not start** and says which names
+are missing («Сверка группы доступа su10 включается целиком или не включается вовсе: заполните …»):
+half a configuration would run a sync that reads nothing and tell nobody. The migrations `0446` and
+`0447` ship ahead of the use and are additive; the previous release keeps working on them.
+
+**What it does.** At API start and every `KC_ACCESS_SYNC_INTERVAL_SEC` the API reads the whole access
+group through the Admin API, then applies it: people nobody has seen become requests in the tab
+«Заявки на доступ», a member whose address matches exactly one active account is linked to it, links
+of people who left the group (or were disabled) are revoked together with their sessions and their
+password sign-in, and unseen requests of people who left are withdrawn. The tab's button «Проверить
+доступы» runs the same pass at once. The pass is skipped while maintenance mode is on.
+
+**Log lines** (`docker compose -p technic logs technic-api`):
+
+- «Сверка группы доступа su10» with the counts `created`, `linked`, `updated`, `withdrawn`, `revoked`,
+  `restored`, `conflicts`, `held` — one per pass, every five minutes. A quiet group is all zeros.
+- «Сверка группы доступа su10 выключена: KC_* не заданы» — once at start, when the sync is off.
+- «Сверка группы доступа su10 не выполнена» (warning) with the error's `code` and `message` — the read
+  failed and the pass changed nothing; the next turn tries again. The text names the step and the HTTP
+  status and never a body.
+- «Сверка su10: отзыв доступа придержан до решения администратора» (warning) with `held`, `live` and
+  `reason` — the brake held a pass (below).
+- «Сверка su10: сбой на одной записи, проход продолжается» (warning) with `phase`, the ids and the
+  database's `code` and `constraint` — one account or one phase failed and the pass went on; a line
+  that repeats every pass names a row to look at.
+- «Сверка su10: участники группы без UUID пропущены» (warning) — Keycloak returned members whose id is
+  not a UUID; they cannot be linked.
+
+**The two answers of «Проверить доступы».**
+
+| Answer                          | Meaning and what to do                                                                                                                                                                                                                                                  |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 409 `kc_sync_unavailable`       | The sync group is not configured on this server. Nothing is wrong with the portal: the tab still lists what is there.                                                                                                                                                  |
+| 503 `kc_sync_failed` + a text   | Keycloak could not be read, and nothing was changed. «HTTP 401/403» — the secret is wrong, or the service client lost `view-users`; «группа не найдена» — `KC_ACCESS_GROUP` is not the exact name of a group; «адрес выдачи токенов» — discovery failed (the network, the `edge` network of ADR 0266 stage 3). |
+
+While any link of the issuer is held, the cleanup of requests is suspended on every pass, not only
+on the one that held.
+
+Two more things can go wrong, and neither is Keycloak's fault:
+
+- 503 `kc_sync_failed` with «Проход выполнен не полностью: сбоев N (…)» — Keycloak was read, the pass
+  ran, but N accounts or phases failed (the text names the phases); everything else WAS applied. The
+  log has one «Сверка su10: сбой на одной записи, проход продолжается» line per failure, with the
+  ids and the database's `code` and `constraint`. Such a pass is not remembered as successful, so
+  pressing the button again runs it again; the loop reports it as «Сверка группы доступа su10 не
+  выполнена».
+- A plain 500 on the button, or «Сверка группы доступа su10 не выполнена» with a PostgreSQL `code`
+  and no `HTTP …` in it — a database problem (the portal's own), not a Keycloak one. Look at the
+  database, not at the realm.
+
+A second call within 15 s, and a call made while a run is in flight, are answered from that run
+without a second round to Keycloak; the same goes for a failure.
+
+**The brake banner.** A pass that would newly revoke more than five links and more than 20 % of the
+live ones, or that reads a group with no enabled member while links exist, revokes nothing: it holds
+those links, and the tab «Заявки на доступ» shows a banner naming them. This is what a re-created or
+emptied group looks like, and applying it would close every linked employee's password at once.
+
+- **Check the group in su10 first** (`/manage` → «Пользователи и доступы»). Was it re-created, or did
+  somebody remove the people on purpose?
+- «Применить отзыв» first reads the group again, then revokes the held links whose person is still
+  absent from it, with their sessions (audit `sso.revoke`, `via` `hold_apply`), and releases the rest
+  of the hold. A failed read applies nothing and answers 503 `kc_sync_failed`; a pass running at that
+  moment answers 409 `kc_sync_busy` — press again in a minute. «Отклонить» keeps the links unrevoked
+  until their membership changes again (audit `sso.hold_dismiss`). Either way later passes already
+  act on everybody outside the held set.
+- Not in the tab? `psql "$DATABASE_URL" -c "select l.user_id, h.reason, h.state, h.held_at from identity_revocation_holds h join identity_links l on l.id = h.link_id order by h.held_at;"`.
+
+**A person cannot sign in by password.** Two refusals are this feature's:
+
+- 403 `sso_access_revoked` — «Доступ отозван в едином входе — обратитесь к администратору». The person
+  is linked and su10 revoked their access. Get them back into the group (the next pass lifts the
+  mark), or press «Снять блокировку единого входа» on their card (below).
+- 403 `temporary_password_expired` — «Временный пароль истёк …». The account was created from a request
+  and nobody changed the 14-day temporary password. «Сбросить пароль» in «Пользователи» issues one
+  that does not expire.
+
+**Unlinking** (also «Снять блокировку единого входа», owner decision D13): the button «Отвязать» on the
+card, or `DELETE /api/v1/users/<id>/identity` (users.manage, with CSRF). It removes the link, ends the
+account's sessions and returns the request to «Ожидают» with a block, so the sync does not link it by
+e-mail again; the account is password-only afterwards and cannot be revoked again. It is audited as
+`sso.unlink`, and `wasRevoked: true` in its metadata marks the case that the SSO administrator must
+be told about — a person su10 revoked got their password back.
+
+```bash
+# Links, requests and holds at a glance
+psql "$DATABASE_URL" -c "select (select count(*) from identity_links) as links, (select count(*) from identity_links where access_revoked_at is not null) as revoked, (select count(*) from identity_requests where status = 'pending' and in_group) as pending, (select count(*) from identity_revocation_holds where state = 'held') as held;"
+# Who was unlinked after being revoked, and when
+psql "$DATABASE_URL" -c "select created_at, entity_id from audit_log where action = 'sso.unlink' and metadata->>'wasRevoked' = 'true' order by created_at desc limit 20;"
+```
+
+**Turning it off** (the rollback of su10, plan section 7): unset the `KC_*` variables and recreate
+`technic-api`. The revocation marks then stop counting — password sign-in ignores them and the card
+hides them — so linked employees sign in by password again. People created from a request need a
+password reset first if their temporary password expired. Nothing to roll back on the su10 side.
+
 ### A migration fails with `canceling statement due to lock timeout`
 
 A migration that takes a strong lock on a live table (ACCESS EXCLUSIVE or SHARE ROW EXCLUSIVE; in

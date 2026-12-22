@@ -7,6 +7,7 @@ import { assertMigrationsApplied } from './db/migration-check';
 import { assertStockFrozenEmpty } from './db/stock-frozen';
 import { armReadinessWatch, readinessStreak } from './lib/readiness-watch';
 import { logger } from './logger';
+import { startAccessSyncLoop, stopAccessSyncLoop } from './services/sso/sync-runner';
 
 /**
  * Three failed checks over at least a minute: with Docker's 30-second interval that is the third
@@ -98,9 +99,15 @@ async function main(): Promise<void> {
     );
   }
 
+  // The su10 group sync (ADR 0266): a first run at once and then every KC_ACCESS_SYNC_INTERVAL_SEC,
+  // when the KC_* group is configured. Not awaited — an open port must not depend on Keycloak — and
+  // its timer is unref'd and guarded against a second start, like the canary above.
+  startAccessSyncLoop();
+
   const shutdown = async (signal: string): Promise<void> => {
     logger.info({ signal }, 'Плавная остановка');
     stopCaptchaCanary();
+    stopAccessSyncLoop();
     try {
       await app.close();
       await closeDb();

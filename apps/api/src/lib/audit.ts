@@ -181,6 +181,12 @@ export async function writeAudit(entry: AuditEntry): Promise<void> {
  * stopped being asked for without a word. The door that sets and removes a mark by hand writes after
  * commit like every other card door.
  *
+ * 6. **su10 single sign-on events** — `sso.*` (`services/sso/`, ADR 0266). A link grants access and a
+ *    revocation takes it away, the same reason as item 1: an access change with no row cannot be
+ *    explained when it is asked about, and a row that outlived a rolled-back change would explain a
+ *    link that never was. They are written in the transaction of the change, by the sync and by the
+ *    administrator's actions alike.
+ *
  * Перевод всего портального журнала — своя работа со своими рисками, и делать её попутно нельзя
  * (§2 «Граница»). Молча расширять перечень тоже нельзя — на то он и перечислен.
  */
