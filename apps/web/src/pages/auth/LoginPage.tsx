@@ -1,9 +1,21 @@
-import { useState } from 'react';
-import { App, Button, Card, Form, Input, Typography } from 'antd';
+import { Suspense, useState } from 'react';
+import { App, Button, Card, Form, Input, Spin, Typography } from 'antd';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { normalizeEmail } from '@technic/contracts';
-import { useAuth } from '@entities/session';
+import { foreignReferrerOrigin, hasSsoMarker, useAuth } from '@entities/session';
 import { sessionErrorMessage } from '@entities/session';
+import { SsoLoginHead } from './ssoLazy';
+
+/**
+ * Whether this visit MIGHT leave for su10 on its own, guessed without the server's word: the marker
+ * of a previous su10 sign-in or a foreign referrer, and none of the addresses that always show the
+ * form. Only a visit that might leave waits behind a spinner; everybody else sees the form at once.
+ * The su10 head (lazy) settles the guess with the server's configuration and the rest of the guards.
+ */
+function mightLeaveForSso(search: string): boolean {
+  if (/[?&](sso_error|password)=/.test(search)) return false;
+  return hasSsoMarker() || foreignReferrerOrigin() !== null;
+}
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -11,6 +23,7 @@ export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [loading, setLoading] = useState(false);
+  const [leaving, setLeaving] = useState(() => mightLeaveForSso(location.search));
 
   const onFinish = async (values: { email: string; password: string }) => {
     setLoading(true);
@@ -28,6 +41,19 @@ export function LoginPage() {
     }
   };
 
+  // Nothing is drawn while a visit that might leave is being decided: a form that flashes and is then
+  // left is worse than a spinner.
+  if (leaving) {
+    return (
+      <>
+        <Spin size="large" style={{ margin: '40vh auto', display: 'block' }} />
+        <Suspense fallback={null}>
+          <SsoLoginHead leaving onStay={() => setLeaving(false)} />
+        </Suspense>
+      </>
+    );
+  }
+
   return (
     <div
       style={{
@@ -43,6 +69,9 @@ export function LoginPage() {
         <Typography.Title level={3} style={{ textAlign: 'center' }}>
           Вход в портал
         </Typography.Title>
+        <Suspense fallback={null}>
+          <SsoLoginHead leaving={false} onStay={() => setLeaving(false)} />
+        </Suspense>
         <Form layout="vertical" onFinish={onFinish} requiredMark={false}>
           {/* Логин вставляют из письма — вместе с пробелом на конце (`normalizeEmail`). */}
           <Form.Item

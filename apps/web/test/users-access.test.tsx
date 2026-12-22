@@ -265,6 +265,7 @@ describe('Вкладка «Права»', () => {
     mockHttp({
       'GET /users': () => json(list([SHTAB])),
       'GET /users/pending-count': () => json({ count: 0 }),
+      'GET /identity-requests/pending-count': () => json({ count: 0, held: 0 }),
       // Справочники области витрине не нужны — их спрашивает соседняя вкладка учёток.
       'GET /objects': () => json(emptyList()),
       'GET /departments': () => json(emptyList()),

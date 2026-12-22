@@ -57,7 +57,7 @@ const SECTION_ICONS: Record<PortalShellSectionId, ReactNode> = {
 };
 
 export function AppLayout() {
-  const { user, logout, can, canUse } = useAuth();
+  const { user, logout, logoutAll, can, canUse } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const isMobile = useIsMobile();
@@ -237,9 +237,11 @@ export function AppLayout() {
       ...(isMobile ? [{ type: 'divider' as const }, ...utility.menuItems] : []),
       { type: 'divider' },
       { key: 'logout', icon: <LogoutOutlined />, label: 'Выйти', danger: true },
+      { key: 'logout-all', icon: <LogoutOutlined />, label: 'Выйти везде', danger: true },
     ],
     onClick: ({ key }) => {
       if (key === 'logout') void logout().then(() => navigate('/login'));
+      if (key === 'logout-all') void logoutAll().then(() => navigate('/login'));
       if (key === 'change-password') navigate('/change-password');
       utility.openUtility(key);
     },

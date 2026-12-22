@@ -101,6 +101,8 @@ const WITH_LIVE_FOCUS: Record<string, string[]> = {
     'GET /service-requests/waiting-count',
   ],
   'Администрирование, администратор (№12)': [
+    // The badge of «Заявки на доступ» (ADR 0266, D8) is a SIGNAL read, like the registrations one.
+    'GET /identity-requests/pending-count',
     'GET /service-requests/unread-count',
     'GET /service-requests/waiting-count',
     'GET /users',
@@ -124,6 +126,7 @@ const CURRENT: Record<string, string[]> = {
     'GET /service-requests/waiting-count',
   ],
   'Администрирование, администратор (№12)': [
+    'GET /identity-requests/pending-count',
     'GET /service-requests/unread-count',
     'GET /service-requests/waiting-count',
     'GET /users/pending-count',

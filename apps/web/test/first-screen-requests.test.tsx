@@ -118,9 +118,12 @@ describe('первый экран раздела: запросы до перво
     ]);
   });
 
-  it('№12 Администрирование «Пользователи», администратор — 2', async () => {
+  it('№12 Администрирование «Пользователи», администратор — 3', async () => {
     const admin = authUser({ role: 'admin' });
     expect(await firstScreen(<AdministrationPage />, 'admin', admin)).toEqual([
+      // The badge of the tab «Заявки на доступ» (ADR 0266, D8, owner decision of 07.12.2026): a
+      // number the administrator must see before the tab is opened, so it is a first-screen read.
+      'GET /identity-requests/pending-count',
       'GET /users',
       'GET /users/pending-count',
     ]);

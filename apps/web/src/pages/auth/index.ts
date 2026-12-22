@@ -12,12 +12,18 @@ export const ChangePasswordPage = lazy(() =>
 export const ForgotPasswordPage = lazy(() =>
   import('./ForgotPasswordPage').then((module) => ({ default: module.ForgotPasswordPage })),
 );
-export const RegisterPage = lazy(() =>
-  import('./RegisterPage').then((module) => ({ default: module.RegisterPage })),
-);
 export const ResetPasswordPage = lazy(() =>
   import('./ResetPasswordPage').then((module) => ({ default: module.ResetPasswordPage })),
 );
 export const VerifyEmailPage = lazy(() =>
   import('./VerifyEmailPage').then((module) => ({ default: module.VerifyEmailPage })),
 );
+
+// su10's pages and the words of `?sso_error=`: lazy, in one chunk (see `ssoLazy.ts`).
+export {
+  AccessRequestedPage,
+  NoAccessPage,
+  RegisterPage,
+  SsoLoginHead,
+  SsoUnavailablePage,
+} from './ssoLazy';

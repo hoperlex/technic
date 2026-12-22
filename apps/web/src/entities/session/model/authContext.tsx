@@ -10,49 +10,25 @@ import {
   type ReactNode,
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { canUse as scopedCanUse, type AuthUser, type Permission } from '@technic/contracts';
+import { canUse as scopedCanUse, type AuthUser } from '@technic/contracts';
 import { accessFingerprint } from './accessFingerprint';
+import type { AuthContextValue, AuthStatus } from './authContextValue';
 import { authApi } from '../api/authApi';
 import {
   checkSession,
   clear as clearSession,
   onExpired,
+  onNoAccess,
   onRefreshedUser,
   rememberUser,
   watchSession,
 } from '@shared/api';
-
-type Status = 'loading' | 'authenticated' | 'unauthenticated';
-
-interface AuthContextValue {
-  user: AuthUser | null;
-  status: Status;
-  login: (email: string, password: string) => Promise<AuthUser>;
-  logout: () => Promise<void>;
-  setUser: (u: AuthUser) => void;
-  refreshUser: () => Promise<void>;
-  /**
-   * Есть ли у текущего пользователя право — по списку, который посчитал и отдал сервер
-   * (`AuthUser.permissions`, ADR 0106).
-   *
-   * Раньше здесь стояла общая матрица (ADR 0021): пока набор прав задавала роль, портал выводил
-   * права сам, и оба ответа — свой и серверный — совпадали по построению. Со свободной сборкой
-   * полномочий это перестало быть верным: состав набора живёт в базе (`grant_permissions`) и
-   * заводится в проде, матрица его не знает и знать не должна — иначе она перестала бы быть данными
-   * и начала зависеть от таблиц. Вывести права из роли клиент больше **не может**, поэтому он их
-   * спрашивает: список приходит во всех четырёх ответах сессии.
-   *
-   * Интерфейс по-прежнему только скрывает недоступное: решение по запросу принимает сервер, на своём
-   * субъекте. Список управляет ровно тем, что человек видит.
-   */
-  can: (permission: Permission) => boolean;
-  /**
-   * Открыт ли раздел (ADR 0062): право **и** непустая область, в которой оно применимо. Спрашивают
-   * там, где решается «показывать ли раздел» — меню, маршруты, стартовая страница; действия внутри
-   * раздела спрашивают `can`, потому что пустой область к тому моменту уже не бывает.
-   */
-  canUse: (permission: Permission) => boolean;
-}
+import {
+  __resetSsoEntryForTests,
+  forgetSsoSignIn,
+  leaveThroughEndSession,
+  rememberSsoSignIn,
+} from './ssoEntry';
 
 /**
  * Проверки прав текущего пользователя. Отдельной функцией, а не двумя строками в провайдере: тем же
@@ -189,6 +165,7 @@ async function retryBootstrap(isCurrent: () => boolean): Promise<AuthUser | null
 
 /** Тестам: вернуть модуль в состояние «на вкладку ещё никто не входил». */
 export function __resetAuthForTests(): void {
+  __resetSsoEntryForTests();
   resetAuthBootstrap();
   setBootstrapWait(null);
   cachedUserId = null;
@@ -211,7 +188,7 @@ function bootstrapAuth(): Promise<AuthUser | null> {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUserState] = useState<AuthUser | null>(null);
-  const [status, setStatus] = useState<Status>('loading');
+  const [status, setStatus] = useState<AuthStatus>('loading');
   const queryClient = useQueryClient();
 
   /*
@@ -233,6 +210,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // The transport judges the answers of `/auth/me` against this account, so it is told in the
     // same step that hands the account to React: no path changes the account without it.
     rememberUser(next?.id ?? null);
+    // The marker follows what the server says the session is, wherever the account arrives (D3).
+    if (next?.sessionMethod === 'sso') rememberSsoSignIn();
     setUserState(next);
   }, []);
 
@@ -312,6 +291,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return onExpired(signOutScreen);
   }, [signOutScreen]);
 
+  // The su10 session lost its access role: the same end as an expiry; the route guard then sends the
+  // person to /no-access (`endedForNoAccess`), not to the form that leads back to su10.
+  useEffect(() => onNoAccess(signOutScreen), [signOutScreen]);
+
   // The tabs share one session: another account signing in, or out, in another tab changes whose
   // requests this tab sends. `watchSession` reacts: a reload, or `onExpired` above for a sign-out.
   useEffect(() => watchSession(), []);
@@ -359,12 +342,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // change is what opened the gap.
   }, [adoptSession, setUser]);
 
+  /**
+   * The one body of both sign-outs. The marker goes in every case: the person asked to leave, and
+   * the login form must not carry them straight back into su10. With `endSessionUrl` the tab does
+   * NOT run `signOutScreen`: that would mount the login form, which spends the waiver that is
+   * about to be needed after the round trip through su10.
+   */
+  const leave = useCallback(
+    async (call: () => Promise<{ endSessionUrl?: string } | undefined>) => {
+      const result = await call().catch(() => undefined);
+      forgetSsoSignIn();
+      if (leaveThroughEndSession(result?.endSessionUrl)) return new Promise<void>(() => undefined);
+      signOutScreen();
+    },
+    [signOutScreen],
+  );
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
       status,
       async login(email, password) {
         const res = await authApi.login({ email, password });
+        // A password sign-in ends the habit of the su10 button (D3): the next visit shows the form.
+        forgetSsoSignIn();
         bootstrapPromise = Promise.resolve(res.user);
         // Вошли под другой учёткой — кэш предыдущей выбрасывается. Сравнение идёт с
         // `cachedUserId`, а не с `user`: после истечения сессии тот уже пуст.
@@ -373,10 +374,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setStatus('authenticated');
         return res.user;
       },
-      async logout() {
-        await authApi.logout().catch(() => {});
-        signOutScreen();
-      },
+      logout: () => leave(() => authApi.logout()),
+      logoutAll: () => leave(() => authApi.logoutAll()),
       setUser,
       async refreshUser() {
         const me = await authApi.me();
@@ -387,7 +386,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       ...permissionChecks(user),
     }),
-    [user, status, adoptSession, setUser, signOutScreen],
+    [user, status, adoptSession, setUser, leave],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -9,7 +9,12 @@
  * unmocked request.
  */
 import { vi, type Mock } from 'vitest';
-import { PORTAL_CSRF_COOKIE_NAMES, type AuthUser } from '@technic/contracts';
+import {
+  PORTAL_CSRF_COOKIE_NAMES,
+  SSO_LOGIN_PATH,
+  type AuthUser,
+  type SsoConfigDto,
+} from '@technic/contracts';
 import { onExpired, onRefreshedUser, startSession } from '@shared/api';
 import { apiError, json, type MockResponse, type RouteMap } from './http';
 
@@ -29,10 +34,28 @@ export const signedInRoutes = (user: AuthUser): RouteMap => ({
   'GET /auth/me': () => json(user),
 });
 
-/** The tab opens with no session: `/auth/me` refuses and the exchange has nothing to swap. */
+/** What the server says about su10; off unless a test turns it on. */
+export const ssoConfig = (overrides: Partial<SsoConfigDto> = {}): SsoConfigDto => ({
+  enabled: false,
+  loginPath: SSO_LOGIN_PATH,
+  entryOrigins: [],
+  accountUrl: null,
+  ...overrides,
+});
+
+/** `GET /auth/sso`, the public answer the login page asks for. */
+export const ssoRoute = (overrides: Partial<SsoConfigDto> = {}): RouteMap => ({
+  'GET /auth/sso': () => json(ssoConfig(overrides)),
+});
+
+/**
+ * The tab opens with no session: `/auth/me` refuses and the exchange has nothing to swap. The login
+ * page also asks whether su10 is on; here it is off, a test that needs it on adds `ssoRoute`.
+ */
 export const signedOutRoutes = (): RouteMap => ({
   'GET /auth/me': unauthorized,
   'POST /auth/session': noSession,
+  ...ssoRoute(),
 });
 
 /**
@@ -50,6 +73,7 @@ export function clearCsrfCookie(): void {
 
 let restoreLocation: (() => void) | null = null;
 let replaceSpy: Mock | null = null;
+let assignSpy: Mock | null = null;
 
 /**
  * Replace `window.location` with a copy whose `reload` and `replace` are spies. jsdom does not let
@@ -61,6 +85,7 @@ export function stubPageReload(): () => void {
   const original = window.location;
   const reload = vi.fn();
   replaceSpy = vi.fn();
+  assignSpy = vi.fn();
   Object.defineProperty(window, 'location', {
     configurable: true,
     value: {
@@ -69,12 +94,14 @@ export function stubPageReload(): () => void {
       href: original.href,
       reload,
       replace: replaceSpy,
+      assign: assignSpy,
     },
   });
   restoreLocation = () => {
     Object.defineProperty(window, 'location', { configurable: true, value: original });
     restoreLocation = null;
     replaceSpy = null;
+    assignSpy = null;
   };
   return reload;
 }
@@ -82,6 +109,11 @@ export function stubPageReload(): () => void {
 /** The `replace` spy of the current `stubPageReload()`: the reload for an older server goes there. */
 export function pageReplace(): Mock {
   return replaceSpy!;
+}
+
+/** The `assign` spy of the current `stubPageReload()`: leaving for su10 goes there. */
+export function pageAssign(): Mock {
+  return assignSpy!;
 }
 
 /** Called after each test by `setup.ts`: a stubbed location must not outlive the test that stubbed it. */

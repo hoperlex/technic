@@ -1,4 +1,5 @@
-import type { ROLES } from '@technic/contracts';
+import type { CreateUserBody, MailOutcome, ROLES } from '@technic/contracts';
+import type { DriverPersonBody } from '@entities/user-account';
 
 /** Editable account fields; access scope remains mutually exclusive by the selected role. */
 export interface UserFormValues {
@@ -34,4 +35,24 @@ export interface UserFormValues {
   isActive: boolean;
   /** Whether to email the person about the granted access. Not always asked — see asksAboutMail. */
   notifyUser: boolean;
+}
+
+/**
+ * A request-bound create (ADR 0266): the access-requests tab opens the ordinary account form to
+ * make an account FOR a request. The editor knows nothing of requests — the tab supplies what is
+ * specific to them, as a port, the way the archive purge is supplied to its shared dialog:
+ *
+ * — the person's e-mail and name that prefill the form (the administrator checks the split);
+ * — the command that sends the form's body to the request's endpoint instead of `POST /users`;
+ * — a look at the refusal first: `true` means the tab handled it (a taken address becomes an offer
+ *   to link) and the form closes, `false` leaves the ordinary message.
+ *
+ * Importing the request slice here instead would put it into the first download of the accounts tab,
+ * which the bundle budget does not allow.
+ */
+export interface RequestCreateSource {
+  email: string;
+  fullName: string;
+  submit: (body: CreateUserBody & DriverPersonBody) => Promise<{ notified: MailOutcome }>;
+  handleRefusal: (error: unknown) => boolean;
 }

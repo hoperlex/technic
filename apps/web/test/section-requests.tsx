@@ -116,13 +116,16 @@ export function sectionRoutes(user: AuthUser): RouteMap {
 
     'GET /users': () => json(list([account()])),
     'GET /users/pending-count': () => json({ count: 0 }),
+    // The badge of the tab «Заявки на доступ» (ADR 0266, D8): the page asks it before the tab opens.
+    'GET /identity-requests/pending-count': () => json({ count: 0, held: 0 }),
   };
 }
 
 /**
  * What the shell asks on its own: the release notes for everyone (ADR 0077) and the two office
  * equipment badges for those with a step in a request (ADR 0085, ADR 0141). The registration
- * badge (`/users/pending-count`) is among the section routes: Administration asks it too.
+ * badge (`/users/pending-count`) is among the section routes: Administration asks it too, and
+ * so it asks the badge of the access requests tab.
  */
 const SHELL_ROUTES: RouteMap = {
   'GET /releases': () => json([]),

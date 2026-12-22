@@ -12,6 +12,7 @@ import {
   needsApprovalDepartments,
   ROLES,
   roleLabels,
+  type MailOutcome,
   type UserAccountDto,
 } from '@technic/contracts';
 import { counterpartyActiveOptionsQuery } from '@entities/counterparty';
@@ -32,12 +33,14 @@ import { isApiError } from '@shared/api';
 import { useDeferredOptions } from '@shared/lib';
 import { UserAccountEditorModal } from '../ui/UserAccountEditorModal';
 import { useUserGrantsField } from '../ui/UserGrantsField';
-import type { UserFormValues } from './types';
+import type { RequestCreateSource, UserFormValues } from './types';
 import { useActivationDefaults } from './useActivationDefaults';
 
 export interface UserAccountEditorController {
   actions: {
     create: () => void;
+    /** «Создать пользователя» on an access request: the same form, the request's endpoint. */
+    createFromRequest: (source: RequestCreateSource) => void;
     edit: (record: UserAccountDto) => void;
   };
   node: ReactNode;
@@ -50,6 +53,9 @@ export function useUserAccountEditor(): UserAccountEditorController {
   const { user: currentUser } = useAuth();
   const [open, setOpen] = useState(false);
   const [record, setRecord] = useState<UserAccountDto | null>(null);
+  // Set only while the form creates an account FROM an access request: the body then goes to the
+  // request's endpoint, which links the new account to the person su10 let in.
+  const [fromRequest, setFromRequest] = useState<RequestCreateSource | null>(null);
   const [form] = Form.useForm<UserFormValues>();
 
   const {
@@ -144,10 +150,11 @@ export function useUserAccountEditor(): UserAccountEditorController {
     label: isRetiringRole(role) ? `${roleLabels[role]} (упраздняется)` : roleLabels[role],
   }));
 
-  const create = () => {
+  const openNew = (prefill: Partial<UserFormValues>) => {
     setRecord(null);
     form.resetFields();
     form.setFieldsValue({
+      ...prefill,
       isActive: true,
       constructionObjectIds: [],
       departmentIds: [],
@@ -159,7 +166,20 @@ export function useUserAccountEditor(): UserAccountEditorController {
     });
     setOpen(true);
   };
+  const create = () => {
+    setFromRequest(null);
+    openNew({});
+  };
+  const createFromRequest = (source: RequestCreateSource) => {
+    setFromRequest(source);
+    // The administrator checks the split: su10 keeps one name string, the portal wants three parts.
+    // The same rule as `splitFullName` of the contracts, written out: importing it would add it to
+    // the shared chunk of that module, which the first screen downloads.
+    const [lastName = '', firstName = '', ...rest] = source.fullName.trim().split(/\s+/u);
+    openNew({ email: source.email, lastName, firstName, middleName: rest.join(' ') });
+  };
   const edit = (account: UserAccountDto) => {
+    setFromRequest(null);
     setRecord(account);
     form.resetFields();
     form.setFieldsValue({
@@ -188,8 +208,11 @@ export function useUserAccountEditor(): UserAccountEditorController {
     setOpen(true);
   };
 
+  // cache-write: delegated — a request-bound create is supplied by the access-requests tab, which
+  // drops its own caches around the command.
   const save = useMutation({
-    mutationFn: (values: UserFormValues) => {
+    // Only the mail outcome is read from any of the three answers: the cards come back by refetch.
+    mutationFn: (values: UserFormValues): Promise<{ notified: MailOutcome }> => {
       // personId is taken out of the common set: for a non-driver role it must be absent from the
       // body altogether, not empty — an empty value would be a request to unlink (R6).
       const { notifyUser, personId, confirmNameMismatch, approvalDepartmentIds, ...fields } =
@@ -265,7 +288,7 @@ export function useUserAccountEditor(): UserAccountEditorController {
           ...(approving ? { approveRegistration: true } : {}),
         });
       }
-      return usersApi.create({
+      const body = {
         ...(payload as Required<Omit<UserFormValues, 'notifyUser' | 'approvalDepartmentIds'>>),
         // The statement does not survive the cast: UserFormValues knows nothing about it — grants
         // are collected outside the form (§6) — and without the repeat the field would drop out
@@ -274,10 +297,19 @@ export function useUserAccountEditor(): UserAccountEditorController {
         ...(grantStatements ? { grants: grantStatements } : {}),
         ...(visaDepartments ? { approvalDepartmentIds: visaDepartments } : {}),
         ...(notifying ? { notifyUser } : {}),
-      });
+      };
+      return fromRequest ? fromRequest.submit(body) : usersApi.create(body);
     },
     onSuccess: ({ notified }) => {
-      message.success(withMailOutcome('Сохранено', notified, 'пользователю отправлено письмо'));
+      message.success(
+        fromRequest
+          ? withMailOutcome(
+              'Пользователь создан и связан с единым входом',
+              notified,
+              'человеку отправлено письмо «Доступ открыт»',
+            )
+          : withMailOutcome('Сохранено', notified, 'пользователю отправлено письмо'),
+      );
       void qc.invalidateQueries({ queryKey: userAccountKeys.root });
       // Departments are the same link that carries the head flag (migration 0149): a department
       // removed from the set takes its headship with it. The department directory shows the same
@@ -296,6 +328,13 @@ export function useUserAccountEditor(): UserAccountEditorController {
        * silence is the fault of a stale screen, not of a checkbox, and there is nothing to mark.
        */
       if (grants.handleError(error)) return;
+      if (fromRequest) {
+        // The refusals of the request flow (address taken, already decided, link conflict) name
+        // their own reason; the «another administrator reviewed it» text below is the registration's.
+        if (fromRequest.handleRefusal(error)) setOpen(false);
+        else message.error(errorMessage(error));
+        return;
+      }
       // Any other 409 means one thing: another administrator has already reviewed the
       // registration, and the server refused to overwrite that decision. There is nothing to
       // retry until the other decision is seen, so the list is refetched right away.
@@ -309,7 +348,7 @@ export function useUserAccountEditor(): UserAccountEditorController {
   });
 
   return {
-    actions: { create, edit },
+    actions: { create, createFromRequest, edit },
     node: (
       <UserAccountEditorModal
         activation={activation}
@@ -321,6 +360,7 @@ export function useUserAccountEditor(): UserAccountEditorController {
         executorsLoading={executorsLoading}
         form={form}
         formRoleOptions={formRoleOptions}
+        fromRequest={fromRequest}
         grants={grants}
         notifyShown={notifyShown}
         objectOptions={objectOptions}

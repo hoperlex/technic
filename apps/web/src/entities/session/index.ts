@@ -78,3 +78,16 @@ export { accessFingerprint } from './model/accessFingerprint';
 export { useDepartmentScope } from './model/useDepartmentScope';
 export { useObjectScope } from './model/useObjectScope';
 export { usePlaceObjectScope } from './model/usePlaceObjectScope';
+/*
+ * The su10 sign-in's memory in the browser, for the login page's lazy half (`pages/auth/ssoLogin.ts`):
+ * the marker, the referrer and the storage primitives. The rule itself lives with the page.
+ */
+export {
+  foreignReferrerOrigin,
+  hasSsoMarker,
+  readSsoStorage,
+  SSO_REDIRECT_STAMP_KEY,
+  SSO_SUPPRESS_ONCE_KEY,
+  ssoSession,
+  writeSsoStorage,
+} from './model/ssoEntry';

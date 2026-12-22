@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 720" width="960" height="720" role="img" aria-labelledby="t d">
+  <title id="t">АВТО</title>
+  <desc id="d">Заявки на технику, вывоз мусора, механизацию и оргтехнику</desc>
+  <!-- Light field; the content keeps to the left 60%, the right side is quiet geometry so a cropped or
+       scaled-down banner still reads. No people, addresses or internal data. -->
+  <rect width="960" height="720" fill="#f3f7fd"/>
+  <circle cx="800" cy="170" r="240" fill="#1677ff" opacity="0.08"/>
+  <circle cx="900" cy="560" r="130" fill="#1677ff" opacity="0.07"/>
+  <g stroke="#1677ff" stroke-width="10" opacity="0.07" stroke-linecap="round">
+    <path d="M690 40 L930 280"/>
+    <path d="M740 20 L960 240"/>
+    <path d="M790 0 L960 170"/>
+  </g>
+
+  <!-- Mark: the portal's own logo -->
+  <circle cx="106" cy="104" r="46" fill="#1677ff"/>
+  <path d="M91 125 L106 85 L121 125 M95 112 H117" fill="none" stroke="#fff" stroke-width="11"
+        stroke-linecap="round" stroke-linejoin="round"/>
+
+  <g font-family="Arial, 'Liberation Sans', 'DejaVu Sans', Helvetica, sans-serif" fill="#0f2a4a">
+    <text x="56" y="300" font-size="172" font-weight="800" letter-spacing="2">АВТО</text>
+    <rect x="62" y="318" width="120" height="10" rx="5" fill="#1677ff"/>
+    <text x="60" y="382" font-size="40" font-weight="500">Заявки на технику,</text>
+    <text x="60" y="428" font-size="40" font-weight="500">вывоз мусора, механизацию</text>
+    <text x="60" y="474" font-size="40" font-weight="500">и оргтехнику</text>
+  </g>
+
+  <g transform="translate(0 50)">
+    <!-- Ground -->
+    <rect x="0" y="650" width="960" height="14" fill="#dbe6f4"/>
+    <path d="M0 651 H960" stroke="#b9c9de" stroke-width="3"/>
+
+    <!-- Excavator -->
+    <g>
+      <rect x="64" y="596" width="206" height="54" rx="27" fill="#1d3557"/>
+      <circle cx="91" cy="623" r="13" fill="#9fb2cc"/>
+      <circle cx="167" cy="623" r="11" fill="#9fb2cc"/>
+      <circle cx="243" cy="623" r="13" fill="#9fb2cc"/>
+      <rect x="86" y="556" width="164" height="42" rx="8" fill="#1677ff"/>
+      <path d="M146 556 V500 H216 L246 530 V556 Z" fill="#3b8bff"/>
+      <path d="M158 510 H208 L230 532 H158 Z" fill="#d6e8ff"/>
+      <path d="M214 540 L296 452 L372 512" fill="none" stroke="#1677ff" stroke-width="16"
+            stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M372 512 L394 590" fill="none" stroke="#1d3557" stroke-width="13" stroke-linecap="round"/>
+      <path d="M372 586 L418 586 L408 630 L368 622 Z" fill="#1d3557" stroke="#1d3557"
+            stroke-width="6" stroke-linejoin="round"/>
+      <circle cx="296" cy="452" r="8" fill="#f3f7fd"/>
+      <circle cx="372" cy="512" r="8" fill="#f3f7fd"/>
+    </g>
+
+    <!-- Dump truck -->
+    <g>
+      <rect x="452" y="606" width="258" height="24" rx="6" fill="#1d3557"/>
+      <g transform="rotate(-7 458 606)">
+        <path d="M456 548 H628 L610 606 H470 Z" fill="#3b8bff"/>
+        <path d="M456 548 H628" stroke="#1677ff" stroke-width="10" stroke-linecap="round"/>
+        <path d="M512 556 L504 604 M568 556 L560 604" stroke="#1677ff" stroke-width="8"
+              stroke-linecap="round" opacity="0.7"/>
+      </g>
+      <path d="M634 606 V546 H682 L716 586 V606 Z" fill="#1677ff"/>
+      <path d="M646 556 H676 L700 584 H646 Z" fill="#d6e8ff"/>
+      <g fill="#14253f">
+        <circle cx="500" cy="636" r="27"/>
+        <circle cx="568" cy="636" r="27"/>
+        <circle cx="672" cy="636" r="27"/>
+      </g>
+      <g fill="#9fb2cc">
+        <circle cx="500" cy="636" r="11"/>
+        <circle cx="568" cy="636" r="11"/>
+        <circle cx="672" cy="636" r="11"/>
+      </g>
+    </g>
+  </g>
+</svg>

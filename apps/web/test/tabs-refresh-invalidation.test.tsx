@@ -73,6 +73,7 @@ describe('section tab switches refresh only open data', () => {
     const http = mockHttp({
       'GET /users': () => json(emptyList()),
       'GET /users/pending-count': () => json({ count: 0 }),
+      'GET /identity-requests/pending-count': () => json({ count: 0, held: 0 }),
       'GET /objects': () => json(emptyList()),
       'GET /counterparties': () => json(emptyList()),
       'GET /departments': () => json(emptyList()),

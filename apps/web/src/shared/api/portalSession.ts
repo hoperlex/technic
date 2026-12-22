@@ -16,5 +16,8 @@ export {
   EXPECTED_USER_HEADER,
   PORTAL_CSRF_COOKIE_NAMES,
   PORTAL_SESSION_ERROR_CODES,
+  SSO_IDLE_ERROR_CODE,
+  SSO_NO_ACCESS_ERROR_CODE,
+  SSO_UNAVAILABLE_ERROR_CODE,
 } from '@technic/contracts';
 /* eslint-enable no-restricted-imports */

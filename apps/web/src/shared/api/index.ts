@@ -10,6 +10,7 @@ export * from './http';
 export * from './maintenance';
 export * from './resource';
 export * from './session';
+export { isSsoUnavailable, setSsoUnavailable, subscribeSsoUnavailable } from './ssoState';
 export * from './dadata';
 // Not `export *`: the transport and the check keep their internals (`sendRequest`, `readMe`) to
 // themselves.

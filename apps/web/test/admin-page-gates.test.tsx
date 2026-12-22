@@ -41,6 +41,8 @@ const holder = (permission: Permission): AuthUser =>
 const TAB_ROUTES = {
   'GET /users': () => json(emptyList()),
   'GET /users/pending-count': () => json({ count: 0 }),
+  // The badge of «Заявки на доступ» is asked by the tab label, whichever tab is open (ADR 0266).
+  'GET /identity-requests/pending-count': () => json({ count: 0, held: 0 }),
   'GET /objects': () => json(emptyList()),
   'GET /departments': () => json(emptyList()),
   'GET /counterparties': () => json(emptyList()),

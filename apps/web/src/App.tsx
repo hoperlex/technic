@@ -11,11 +11,14 @@ import { AppUpdateBanner } from '@widgets/app-update-banner';
 import { AsyncContent } from '@shared/ui';
 import { HomeRedirect, ProtectedRoute, RequirePermission, RequireSection } from '@app/routing';
 import { RouteModalProvider } from '@app/route-windows';
+import { SsoUnavailableGate } from '@app/SsoUnavailableGate';
 import { AdministrationPage } from '@pages/admin';
 import {
+  AccessRequestedPage,
   ChangePasswordPage,
   ForgotPasswordPage,
   LoginPage,
+  NoAccessPage,
   RegisterPage,
   ResetPasswordPage,
   VerifyEmailPage,
@@ -84,8 +87,28 @@ export default function App() {
   return (
     <>
       <AppUpdateBanner />
+      <SsoUnavailableGate />
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        {/* Where the server sends a browser that su10 let in and the portal did not (ADR 0266):
+            public on purpose — the visitor has no portal session — and never a bounce to /login,
+            which would lead straight back to su10. */}
+        <Route
+          path="/no-access"
+          element={
+            <AuthPage>
+              <NoAccessPage />
+            </AuthPage>
+          }
+        />
+        <Route
+          path="/access-requested"
+          element={
+            <AuthPage>
+              <AccessRequestedPage />
+            </AuthPage>
+          }
+        />
         <Route
           path="/register"
           element={

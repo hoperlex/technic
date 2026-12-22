@@ -42,6 +42,8 @@ export type SessionCheck =
   | { status: 'unavailable' }
   /** The portal is closed for maintenance; it has its own screen and its own reset of the bootstrap. */
   | { status: 'maintenance' }
+  /** An su10 session refused a background look for inactivity: nothing is revoked, nothing is known. */
+  | { status: 'idle' }
   /** The server is older than this client; the page is reloading. */
   | { status: 'serverOlder' }
   /** The answer came to another session: it may be neither applied nor announced. */

@@ -5,6 +5,7 @@ import { SHELL_SECTIONS, type AuthUser } from '@technic/contracts';
 import { json, mockHttp } from './http';
 import { renderWithUser } from './render';
 import { authUser, loginResponse } from './factories/auth';
+import { ssoRoute } from './session-routes';
 import { AppLayout } from '../src/app/layout';
 import { HomeRedirect, ProtectedRoute, RequireSection } from '../src/app/routing/ProtectedRoute';
 import { LoginPage } from '../src/pages/auth';
@@ -59,6 +60,8 @@ function portalRoutes(user: AuthUser) {
     // Смена пароля отвечает тем же, чем вход: новая пара «токен + учётка». Пользователь остаётся
     // прежним — проверяется, куда портал ведёт после успеха, а не что сервер вернул.
     [CHANGE_PASSWORD]: () => json(loginResponse(user)),
+    // The login page asks whether su10 is on (stage 3 of the single sign-on).
+    ...ssoRoute(),
   };
 }
 

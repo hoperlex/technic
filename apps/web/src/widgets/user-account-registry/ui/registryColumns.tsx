@@ -9,6 +9,7 @@ import {
   type UserAccountDto,
 } from '@technic/contracts';
 import { emailCell, isPendingRegistration, PhoneLink, roleTags } from '@entities/user-account';
+import { IdentityMarks } from '@entities/user-identity';
 import {
   actionsColumn,
   boolBadgeColumn,
@@ -45,8 +46,18 @@ export function userAccountRegistryColumns({ actionsFor, archivedActionsFor }: O
       searchable: false,
       width: 220,
       // The foreign-domain mark sits next to the address rather than in its own column: it appears
-      // on one row in ten, and a column for it would stand empty.
-      render: (_value, record) => emailCell(record),
+      // on one row in ten, and a column for it would stand empty. The su10 marks (ADR 0266) sit
+      // under it for the same reason.
+      render: (_value, record) => (
+        <>
+          {emailCell(record)}
+          {record.identity ? (
+            <div>
+              <IdentityMarks account={record} />
+            </div>
+          ) : null}
+        </>
+      ),
     }),
     textColumn<UserAccountDto>({
       key: 'fullName',

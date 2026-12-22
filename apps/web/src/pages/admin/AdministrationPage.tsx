@@ -5,8 +5,12 @@ import { useIsMobile } from '@shared/lib';
 import { shouldRefreshSectionTabQuery } from '@shared/config';
 import { useAuth } from '@entities/session';
 import { ADMIN_PAGE_PERMISSIONS } from '@technic/contracts';
+import { IdentityRequestsTabLabel } from './IdentityRequestsTabLabel';
 
 const UsersTab = lazy(() => import('./UsersTab').then((module) => ({ default: module.UsersTab })));
+const IdentityRequestsTab = lazy(() =>
+  import('./IdentityRequestsTab').then((module) => ({ default: module.IdentityRequestsTab })),
+);
 const AccessTab = lazy(() =>
   import('./AccessTab').then((module) => ({ default: module.AccessTab })),
 );
@@ -43,6 +47,17 @@ export function AdministrationPage() {
   const items = [
     ...(can('users.manage')
       ? [{ key: 'users', label: 'Пользователи', children: <UsersTab /> }]
+      : []),
+    // su10 access requests (ADR 0266, D8) have their own tab and badge: password registrations stay
+    // in «Пользователи». The same grant as the accounts: the decision creates or links an account.
+    ...(can('users.manage')
+      ? [
+          {
+            key: 'identity-requests',
+            label: <IdentityRequestsTabLabel />,
+            children: <IdentityRequestsTab />,
+          },
+        ]
       : []),
     // The access display (docs/permissions-tab-plan.md) shares the account-management grant:
     // users issue access next door and inspect its result here. With no actions of its own,

@@ -6,6 +6,7 @@ import {
   type UserAccountDto,
 } from '@technic/contracts';
 import { emailCell, isPendingRegistration, PhoneLink, roleTags } from '@entities/user-account';
+import { IdentityMarks } from '@entities/user-identity';
 import { UserAvatar, type ActionSheetItem, type CardConfig } from '@shared/ui';
 import type { ArchivedRowAction } from './registryColumns';
 
@@ -45,6 +46,7 @@ export function userAccountRegistryCard({
     primary: (record) => roleTags(record),
     lines: [
       (record) => emailCell(record),
+      (record) => (record.identity ? <IdentityMarks account={record} /> : null),
       // The number is tappable: the card is read on a phone, and a call is why the number is kept.
       (record) => (record.phone ? <PhoneLink phone={record.phone} /> : null),
       (record) => {

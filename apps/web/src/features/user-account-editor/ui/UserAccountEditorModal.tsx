@@ -1,4 +1,4 @@
-import { Checkbox, Form, Input, Select, Switch, type FormInstance } from 'antd';
+import { Alert, Checkbox, Form, Input, Select, Switch, type FormInstance } from 'antd';
 import {
   isCounterpartyScopedRole,
   isDepartmentScopedRole,
@@ -16,9 +16,10 @@ import {
   PhoneField,
   roleNote,
 } from '@entities/user-account';
+import { IdentityMarks } from '@entities/user-identity';
 import { AutoSelect, FormModal } from '@shared/ui';
 import { roleIssue, type ActivationControl } from '../model/useActivationDefaults';
-import type { UserFormValues } from '../model/types';
+import type { RequestCreateSource, UserFormValues } from '../model/types';
 import { DriverPersonField, personFactsOf } from './DriverPersonField';
 import { UserApprovalDepartmentsField } from './UserApprovalDepartmentsField';
 import { UserDepartmentsField } from './UserDepartmentsField';
@@ -44,6 +45,8 @@ interface Props {
   executorsLoading: boolean;
   form: FormInstance<UserFormValues>;
   formRoleOptions: Option[];
+  /** The su10 access request the account is created from; `null` for an ordinary form. */
+  fromRequest: RequestCreateSource | null;
   grants: UserGrantsControl;
   notifyShown: boolean;
   objectOptions: Option[];
@@ -70,6 +73,7 @@ export function UserAccountEditorModal({
   executorsLoading,
   form,
   formRoleOptions,
+  fromRequest,
   grants,
   notifyShown,
   objectOptions,
@@ -85,7 +89,13 @@ export function UserAccountEditorModal({
 }: Props) {
   return (
     <FormModal
-      title={record ? 'Редактирование пользователя' : 'Новый пользователь'}
+      title={
+        record
+          ? 'Редактирование пользователя'
+          : fromRequest
+            ? 'Создать пользователя по заявке'
+            : 'Новый пользователь'
+      }
       open={open}
       onCancel={onCancel}
       onSubmit={() => form.submit()}
@@ -104,6 +114,22 @@ export function UserAccountEditorModal({
        * not by the screen.
        */}
       <Form form={form} layout="vertical" className="form-dense" onFinish={onFinish}>
+        {/* The su10 link of the account being edited (ADR 0266): who it is in su10, and whether
+            su10 closed the password. Unlinking is in the row menu, next to the other commands. */}
+        {record?.identity ? (
+          <div style={{ marginBottom: 12 }}>
+            <IdentityMarks account={record} />
+          </div>
+        ) : null}
+        {fromRequest ? (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 12 }}
+            title="Человек войдёт через единый вход su10"
+            description="Временный пароль нужен только на случай входа по паролю и перестанет действовать через 14 дней, если его не сменить. Проверьте, как разобрано ФИО."
+          />
+        ) : null}
         <Form.Item
           name="email"
           label="Email"
@@ -272,9 +298,15 @@ export function UserAccountEditorModal({
           <Form.Item
             name="notifyUser"
             valuePropName="checked"
-            extra="Письмо с адресом портала и назначенной ролью. Пароль в письме не отправляется"
+            extra={
+              fromRequest
+                ? 'Письмо «Доступ открыт» со ссылкой на вход через su10. Пароль в письме не отправляется'
+                : 'Письмо с адресом портала и назначенной ролью. Пароль в письме не отправляется'
+            }
           >
-            <Checkbox>Сообщить пользователю по почте</Checkbox>
+            <Checkbox>
+              {fromRequest ? 'Отправить письмо «Доступ открыт»' : 'Сообщить пользователю по почте'}
+            </Checkbox>
           </Form.Item>
         ) : null}
       </Form>

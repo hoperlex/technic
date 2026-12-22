@@ -32,8 +32,11 @@ import {
   BACKGROUND_HEADER,
   CSRF_HEADER,
   EXPECTED_USER_HEADER,
+  SSO_IDLE_ERROR_CODE,
+  SSO_UNAVAILABLE_ERROR_CODE,
 } from './portalSession';
 import { adoptUser, currentGeneration, currentUserId, readCsrfToken, userIdOf } from './session';
+import { __resetSsoStateForTests, isIdlePaused, pauseForIdle, setSsoUnavailable } from './ssoState';
 
 /** The tab could not reach the server; the session is intact and the action may be repeated. */
 export const SERVER_UNREACHABLE_CODE = 'server_unreachable';
@@ -184,7 +187,25 @@ function refuseWhileClosed(path: string, method: string): void {
   } as ApiError;
 }
 
-/** The refusal in the portal's shape, with the side effects of the two gates that speak through it. */
+/**
+ * A background request of an su10 session that the server has refused for inactivity (401 `idle`)
+ * is NOT sent again until the person acts: the refusal is built on the spot, in the server's shape,
+ * so every caller reads the same answer whether it came from the wire or from here.
+ *
+ * Only requests nobody waits for and that are not about the session itself (`identity`): the look
+ * at `/auth/me` and the exchange must always reach the server, or a paused tab could not tell a
+ * live session from a dead one.
+ */
+function refuseWhileIdle(options: RequestOptions): void {
+  if (!options.background || options.identity || !isIdlePaused()) return;
+  throw {
+    code: SSO_IDLE_ERROR_CODE,
+    message: 'Обновление приостановлено до первого действия',
+    status: 401,
+  } as ApiError;
+}
+
+/** The refusal in the portal's shape, with the side effects of the gates that speak through it. */
 async function readRefusal(res: Response): Promise<ApiError> {
   let body: Partial<ApiError> = {};
   try {
@@ -208,6 +229,14 @@ async function readRefusal(res: Response): Promise<ApiError> {
   if (isMaintenanceModeResponse(res.status, body.code)) {
     enterMaintenanceMode(readMaintenanceModeNotice(body.details));
   }
+  /*
+   * The su10 session's two answers that must not be read as «the session is over» (plan §6 «Web»):
+   * `idle` pauses the background requests until the first action, `sso_unavailable` raises the
+   * notice with the password sign-in. Raised here, like the gates above, because the request that
+   * met them is any request.
+   */
+  if (res.status === 401 && body.code === SSO_IDLE_ERROR_CODE) pauseForIdle();
+  if (res.status === 503 && body.code === SSO_UNAVAILABLE_ERROR_CODE) setSsoUnavailable(true);
   return {
     code: body.code ?? 'error',
     message: body.message ?? 'Ошибка запроса',
@@ -224,6 +253,7 @@ async function roundTrip(
   options: RequestOptions,
 ): Promise<{ res: Response; refusal: ApiError | null }> {
   refuseWhileClosed(path, options.method ?? 'GET');
+  refuseWhileIdle(options);
   const res = await doFetch(buildUrl(path, options.query), options);
   return { res, refusal: res.ok ? null : await readRefusal(res) };
 }
@@ -264,6 +294,12 @@ export function failureKind(error: unknown): FailureKind {
   if (error instanceof TypeError) return 'unavailable';
   if (!isApiError(error)) return 'other';
   if (isMaintenanceModeResponse(error.status, error.code)) return 'maintenance';
+  /*
+   * Keycloak being unreachable for too long is also a 503, but waiting is exactly what the server
+   * has already done for the whole `OIDC_MAX_OFFLINE_SEC`: a bootstrap that retried would loop
+   * forever behind a screen that offers the way out (the password). It is read as a refusal.
+   */
+  if (error.status === 503 && error.code === SSO_UNAVAILABLE_ERROR_CODE) return 'other';
   return WAIT_STATUSES.includes(error.status) ? 'unavailable' : 'other';
 }
 
@@ -274,6 +310,8 @@ export type MeAnswer =
   | { status: 'denied'; error: ApiError }
   | { status: 'maintenance' }
   | { status: 'unavailable' }
+  /** 401 `idle`: nobody used the tab for a while; nothing is revoked, and the session is not over. */
+  | { status: 'idle' }
   | { status: 'failed' };
 
 /**
@@ -296,10 +334,15 @@ export async function readMe(): Promise<MeAnswer> {
     if (refusal) throw refusal;
     const user: unknown = await res.json();
     const id = userIdOf(user);
+    // The session is known to the server and its su10 part answers again.
+    if (id !== null) setSsoUnavailable(false);
     return id === null ? { status: 'failed' } : { status: 'user', user, id };
   } catch (error) {
     const kind = failureKind(error);
     if (kind !== 'other') return { status: kind };
+    if (isApiError(error) && error.status === 401 && error.code === SSO_IDLE_ERROR_CODE) {
+      return { status: 'idle' };
+    }
     return isApiError(error) && error.status === 401
       ? { status: 'denied', error }
       : { status: 'failed' };
@@ -341,6 +384,7 @@ async function rereadUser(): Promise<void> {
 
 /** For tests: no re-read left pending from the previous test. */
 export function __resetTransportForTests(): void {
+  __resetSsoStateForTests();
   if (rereadTimer !== null) clearTimeout(rereadTimer);
   rereadTimer = null;
 }

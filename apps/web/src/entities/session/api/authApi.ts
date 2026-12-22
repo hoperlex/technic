@@ -4,6 +4,7 @@ import type {
   ChangePasswordInput,
   LoginInput,
   LoginResult,
+  LogoutResultDto,
   PasswordResetConfirmInput,
   PasswordResetRequestInput,
   RegisterInput,
@@ -15,6 +16,7 @@ import {
   apiFetch,
   clear as clearSession,
   confirmSignIn,
+  setSsoUnavailable,
   startSession,
 } from '@shared/api';
 
@@ -22,6 +24,21 @@ import {
  * A POST of someone who has no session to re-check (registration, the letters, the reset of a
  * password): a refusal there is an answer.
  */
+/**
+ * The sign-out family: the CSRF header goes with the POST like with every unsafe method, and there is
+ * no re-check — a 401 here means the session is already gone, which is what the person asked for.
+ * The answer carries `endSessionUrl` when the session was an su10 one.
+ */
+const LEAVE = { method: 'POST', noRecheck: true, identity: true } as const;
+
+function afterLeave(result: LogoutResultDto | undefined): LogoutResultDto | undefined {
+  clearSession();
+  // Only after the server has revoked the session: other tabs end theirs on this word, and a
+  // sign-out that did not reach the server would end them while the cookie is still good.
+  announceAccount(null);
+  return result;
+}
+
 const postOpen = <T>(path: string, body: unknown): Promise<T> =>
   apiFetch<T>(path, { method: 'POST', body, noRecheck: true });
 
@@ -56,6 +73,8 @@ export const authApi = {
     });
     // A sign-in is a new session: its number devalues a re-check begun by the previous one.
     startSession(result.user.id);
+    // The password does not depend on Keycloak, and this session replaces the su10 one.
+    setSsoUnavailable(false);
     // No verdict from the server (`null`): the browser IS signed in, so the account the sign-in
     // itself returned stands.
     const user = ((await confirmSignIn(result.user.id)) ?? result.user) as AuthUser;
@@ -94,16 +113,17 @@ export const authApi = {
     return apiFetch('/auth/me', { identity: true });
   },
 
+  /** The ordinary sign-out (see `leave`). */
+  async logout(): Promise<LogoutResultDto | undefined> {
+    return afterLeave(await apiFetch<LogoutResultDto | undefined>('/auth/logout', LEAVE));
+  },
+
   /**
-   * The CSRF header goes with the POST like with every unsafe method. No re-check: a 401 here means
-   * the session is already gone, which is what the person asked for.
+   * «Выйти везде»: every session of the account ends, not only this browser's. Answers like the
+   * ordinary sign-out; for an su10 session it names the end-session page to leave through.
    */
-  async logout(): Promise<void> {
-    await apiFetch('/auth/logout', { method: 'POST', noRecheck: true, identity: true });
-    clearSession();
-    // Only after the server has revoked the session: other tabs end theirs on this word, and a
-    // sign-out that did not reach the server would end them while the cookie is still good.
-    announceAccount(null);
+  async logoutAll(): Promise<LogoutResultDto | undefined> {
+    return afterLeave(await apiFetch<LogoutResultDto | undefined>('/auth/logout-all', LEAVE));
   },
 
   /**

@@ -105,6 +105,7 @@ export function renderWithUser(
     status: user ? ('authenticated' as const) : ('unauthenticated' as const),
     login: async () => user!,
     logout: async () => {},
+    logoutAll: async () => {},
     setUser: () => {},
     refreshUser: async () => {},
     // Права считаются той же функцией, что в приложении: по списку учётки, а не по её роли

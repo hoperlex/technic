@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { RejectUserBody, UserAccountDto } from '@technic/contracts';
 import { useAuth } from '@entities/session';
 import { departmentKeys } from '@entities/department';
+import { identityRequestKeys } from '@entities/identity-request';
 import {
   isPendingRegistration,
   PasswordField,
@@ -32,6 +33,12 @@ interface Options {
    * 0033 §6).
    */
   showHistory?: (record: UserAccountDto) => void;
+  /**
+   * Unlink the account from the su10 single sign-on (ADR 0266, D13). A port, like `purge`: the
+   * confirmation and the request belong to `@features/identity-unlink`, which a feature may not
+   * import, and the same action serves the access-requests tab.
+   */
+  unlinkIdentity: (record: UserAccountDto) => void;
   needsRestoreForm: (record: UserAccountDto) => boolean;
   renderRestoreModal: (port: RestoreModalPort) => ReactNode;
   purge: {
@@ -57,6 +64,7 @@ export interface UserAccountLifecycleController {
 export function useUserAccountLifecycle({
   edit,
   showHistory,
+  unlinkIdentity,
   needsRestoreForm,
   renderRestoreModal,
   purge,
@@ -72,6 +80,11 @@ export function useUserAccountLifecycle({
   const invalidateAccounts = () => void qc.invalidateQueries({ queryKey: userAccountKeys.root });
   const invalidateDepartmentHeads = () =>
     void qc.invalidateQueries({ queryKey: departmentKeys.root });
+  // Archiving or deleting an account, and rejecting a registration, remove its su10 link on the
+  // server and put the person's request back in the queue (ADR 0266), so the requests tab and its
+  // badge read stale rows until this root is invalidated.
+  const invalidateIdentityRequests = () =>
+    void qc.invalidateQueries({ queryKey: identityRequestKeys.root });
 
   const toggleActive = useMutation({
     mutationFn: (record: UserAccountDto) =>
@@ -91,6 +104,7 @@ export function useUserAccountLifecycle({
       message.success('Пользователь удалён');
       invalidateAccounts();
       invalidateDepartmentHeads();
+      invalidateIdentityRequests();
     },
     onError: (error) => message.error(errorMessage(error)),
   });
@@ -116,6 +130,7 @@ export function useUserAccountLifecycle({
       message.success(withMailOutcome('Заявка отклонена', notified, 'заявителю отправлено письмо'));
       setRejecting(null);
       invalidateAccounts();
+      invalidateIdentityRequests();
     },
     onError: (error) => message.error(errorMessage(error)),
   });
@@ -209,6 +224,19 @@ export function useUserAccountLifecycle({
       // shared log: finding a person there by hand is exactly the work this screen saves.
       ...(showHistory
         ? [{ key: 'history', label: 'История', onClick: () => showHistory(record) }]
+        : []),
+      // A linked account can be unlinked (D13). For one whose access su10 revoked this is the only
+      // way back to password sign-in, so the item is named for that case.
+      ...(record.identity
+        ? [
+            {
+              key: 'unlink',
+              label: record.identity.accessRevokedAt
+                ? 'Снять блокировку единого входа'
+                : 'Отвязать от единого входа',
+              onClick: () => unlinkIdentity(record),
+            },
+          ]
         : []),
       // Rejecting a pending registration and deleting an employee are different events: the audit
       // keeps the rejection reason, and neither the administrator nor a later review should mix

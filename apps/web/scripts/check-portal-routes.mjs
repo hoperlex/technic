@@ -49,6 +49,8 @@ const ALLOWED = {
   '/forgot-password': 'запрос ссылки на сброс — тем, кто войти как раз не может',
   '/reset-password': 'сброс пароля по ссылке из письма',
   '*': 'неизвестный адрес уводится на корень; это не раздел, а хвост таблицы маршрутов',
+  '/no-access': 'su10 let the person in, the portal did not (ADR 0266): a visitor with no session',
+  '/access-requested': 'an su10 access request is pending (ADR 0266): a visitor with no session',
   '/change-password':
     'служебная страница вне каркаса: разделом не является, в меню не показывается',
   // `/driver` остаётся литералом осознанно: у кабинета свой каркас и своя index-страница (ADR 0102),

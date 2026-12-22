@@ -5,6 +5,7 @@ import { installMatchMedia, resetViewport } from './viewport';
 import { restoreContentHeights } from './clamp';
 import { restoreHttpMock } from './http';
 import { resetCaptcha } from './captcha';
+import { __resetSsoConfigForTests } from '../src/pages/auth/ssoLogin';
 import { clearCsrfCookie, restorePageReload } from './session-routes';
 import { __resetAuthForTests } from '@entities/session';
 import {
@@ -118,6 +119,8 @@ afterEach(() => {
    * (см. ./captcha).
    */
   resetCaptcha();
+  // What the server said about su10 is kept for the life of a document; a test is a new one.
+  __resetSsoConfigForTests();
   // Подменённый сетью тест не должен утаскивать за собой следующие: снимаем мок здесь, а не в
   // самом `mockHttp` — хук, зарегистрированный изнутри `it`, до следующего теста не доживает.
   restoreHttpMock();

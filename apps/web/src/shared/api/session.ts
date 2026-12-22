@@ -22,6 +22,14 @@ let generation = 0;
 let accountId: string | null = null;
 const expiredHandlers = new Set<() => void>();
 const userHandlers = new Set<(user: unknown) => void>();
+const noAccessHandlers = new Set<() => void>();
+/**
+ * Why the last session of the tab ended, when the person should go somewhere else than the login
+ * form. Read by the route guard (`ProtectedRoute`) in the render that follows the end: a session
+ * that ends while the route is a protected one is sent to sign in, and for the su10 session that
+ * lost its role the login form is the wrong place — it leads back to su10 and the same refusal.
+ */
+let endedForNoAccessFlag = false;
 
 /** The number of the current session; asked before a request so that its answer can be compared. */
 export function currentGeneration(): number {
@@ -41,6 +49,7 @@ export function currentUserId(): string | null {
 export function startSession(userId: string): void {
   generation += 1;
   accountId = userId;
+  endedForNoAccessFlag = false;
 }
 
 /**
@@ -50,6 +59,7 @@ export function startSession(userId: string): void {
  */
 export function rememberUser(userId: string | null): void {
   accountId = userId;
+  if (userId !== null) endedForNoAccessFlag = false;
 }
 
 /**
@@ -71,6 +81,30 @@ export function expireIfCurrent(expected: number): boolean {
   accountId = null;
   for (const handler of expiredHandlers) handler();
   return true;
+}
+
+/**
+ * The su10 session lost its access role (403 `no_access`): the server has revoked it, so for the tab
+ * this is an end too, but the person goes to a page that explains what to ask for, not to the login
+ * form. Same guard as `expireIfCurrent`: an answer that belongs to another session is not ours.
+ */
+export function endForNoAccess(expected: number): boolean {
+  if (expected !== generation) return false;
+  accountId = null;
+  endedForNoAccessFlag = true;
+  for (const handler of noAccessHandlers) handler();
+  return true;
+}
+
+/** The session of the tab has just ended for lack of access (403 `no_access`): see above. */
+export function endedForNoAccess(): boolean {
+  return endedForNoAccessFlag;
+}
+
+/** Subscribe to the loss of access; returns the unsubscribe function. */
+export function onNoAccess(handler: () => void): () => void {
+  noAccessHandlers.add(handler);
+  return () => noAccessHandlers.delete(handler);
 }
 
 /** Subscribe to the end of the session; returns the unsubscribe function. */
@@ -284,4 +318,6 @@ export function __resetSessionForTests(): void {
   document.removeEventListener('visibilitychange', resumeAccountSwitch);
   expiredHandlers.clear();
   userHandlers.clear();
+  noAccessHandlers.clear();
+  endedForNoAccessFlag = false;
 }

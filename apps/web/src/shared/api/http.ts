@@ -7,9 +7,18 @@
  * it in `sessionCheck.ts`, and the single request with no judgement in `transport.ts`. This module
  * only decides what a 401 and a 403 `csrf_failed` mean for the request that met them.
  */
-import { PORTAL_SESSION_ERROR_CODES } from './portalSession';
+import {
+  PORTAL_SESSION_ERROR_CODES,
+  SSO_IDLE_ERROR_CODE,
+  SSO_NO_ACCESS_ERROR_CODE,
+} from './portalSession';
 import { checkSession, settleCheck } from './sessionCheck';
-import { currentGeneration, currentUserId, reloadForAccountSwitch } from './session';
+import {
+  currentGeneration,
+  currentUserId,
+  endForNoAccess,
+  reloadForAccountSwitch,
+} from './session';
 import {
   isApiError,
   readMe,
@@ -40,6 +49,10 @@ async function request(path: string, options: RequestOptions): Promise<Response>
   } catch (error) {
     // A tab with no account has no session to confirm or to end: the refusal is the answer.
     if (!isApiError(error) || expectedUser === null) throw error;
+    // An su10 session refusing a background request for inactivity is not an ended session: nothing
+    // was revoked, and the transport has already paused the background requests until the person
+    // acts (`readRefusal`). The re-check below would be a background request itself.
+    if (error.status === 401 && error.code === SSO_IDLE_ERROR_CODE) throw error;
     if (error.status === 401 && !options.noRecheck) {
       /*
        * Before the session is declared over, the browser's current cookies are asked once, with the
@@ -70,6 +83,10 @@ async function request(path: string, options: RequestOptions): Promise<Response>
       // The session is over, another account took the browser, or the check could not tell: the
       // refusal stands (`settleCheck` has ended the session or started the reload where that is
       // due).
+    } else if (error.status === 403 && error.code === SSO_NO_ACCESS_ERROR_CODE) {
+      // The su10 session lost its access role and the server has revoked it: nothing to re-check.
+      // Only for the session the request was sent in, like the refusals below.
+      endForNoAccess(startedAt);
     } else if (error.status === 403 && error.code === PORTAL_SESSION_ERROR_CODES.accountMismatch) {
       /*
        * The request named the account this tab shows (`X-Expected-User`), and the session of the

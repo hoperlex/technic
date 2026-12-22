@@ -8,6 +8,7 @@ import {
   restoreNeedsPerson,
   useUserAccountEditor,
 } from '@features/user-account-editor';
+import { useIdentityUnlink } from '@features/identity-unlink';
 import { useUserAccountLifecycle } from '@features/user-account-lifecycle';
 import { usePurgeAction } from '@features/purge-record';
 import { useAuth } from '@entities/session';
@@ -17,6 +18,11 @@ import { departmentKeys } from '@entities/department';
 import { driverKeys } from '@entities/driver';
 import { UserAccountRegistry } from '@widgets/user-account-registry';
 import { UserAuditPathDrawer, UsersAuditTab, type AuditTarget } from '@widgets/user-audit';
+
+// The requests tab opens its «Создать пользователя» through this module, which keeps the editor in
+// this tab's chunk (see `RequestAccountCreator`); the same goes for its «Отвязать».
+export { RequestAccountCreator } from './RequestAccountCreator';
+export { IdentityUnlinkConfirm } from './IdentityUnlinkConfirm';
 
 /**
  * "Users" tab: the account registry and the audit log of actions on accounts (ADR 0088).
@@ -53,8 +59,16 @@ export function UsersTab() {
   const showHistory = (record: UserAccountDto) =>
     setPathUser({ id: record.id, name: record.fullName });
 
+  const identityUnlink = useIdentityUnlink();
+
   const lifecycle = useUserAccountLifecycle({
     edit: editor.actions.edit,
+    unlinkIdentity: (record) =>
+      identityUnlink.confirm({
+        id: record.id,
+        name: record.fullName,
+        accessRevoked: !!record.identity?.accessRevokedAt,
+      }),
     // Without audit.read there is no "History" item at all: the portal does not show unavailable
     // actions even disabled (ADR 0033 §6).
     showHistory: canReadAudit ? showHistory : undefined,

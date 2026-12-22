@@ -240,11 +240,10 @@ function pendingLabel(nearest: string, count: number): string {
 }
 
 export function DriverLayout({ children }: { children?: ReactNode }) {
-  const { user, logout } = useAuth();
+  const { user, logout, logoutAll } = useAuth();
   const navigate = useNavigate();
   const { date, today, min, max, setDate } = useDriverDate();
   const { pathname } = useLocation();
-
   // Уборка по TTL — при входе в кабинет: фонового процесса у портала нет, а неделю пролежавшие
   // чужие показания на общем телефоне не должны дожидаться следующего открытия того же дня.
   // Чистятся оба формата черновика: прежняя сборка про ключи нынешнего не знает вовсе (Р11б).
@@ -255,15 +254,16 @@ export function DriverLayout({ children }: { children?: ReactNode }) {
       { key: 'change-password', icon: <KeyOutlined />, label: 'Сменить пароль' },
       { type: 'divider' },
       { key: 'logout', icon: <LogoutOutlined />, label: 'Выйти', danger: true },
+      { key: 'logout-all', icon: <LogoutOutlined />, label: 'Выйти везде', danger: true },
     ],
     onClick: ({ key }) => {
       if (key === 'change-password') navigate('/change-password');
-      if (key === 'logout') {
+      if (key === 'logout' || key === 'logout-all') {
         // Черновики принадлежат учётке: телефон в бригаде общий, и следующий вошедший не должен
         // получить ни чужих показаний, ни ссылок на чужие файлы (Р14) — и это одно из трёх мест,
         // где черновик вообще удаляется: успешная отправка, TTL и выход (Р10).
         if (user) clearUserDrafts(user.id);
-        void logout().then(() => navigate('/login'));
+        void (key === 'logout' ? logout() : logoutAll()).then(() => navigate('/login'));
       }
     },
   };

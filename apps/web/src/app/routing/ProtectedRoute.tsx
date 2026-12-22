@@ -8,6 +8,7 @@ import {
   type PortalSectionId,
   type SectionAccess,
 } from '@technic/contracts';
+import { endedForNoAccess } from '@shared/api';
 import { useAuth, useBootstrapWait } from '@entities/session';
 // Экран «разделов нет» — из `pages`: стартовая страница его рисует, а не уводит на него, и своего
 // адреса у него нет вовсе.
@@ -48,11 +49,27 @@ export function ProtectedRoute() {
   // in: the session is intact, and signing in would hit the same unavailable server (ADR 0233).
   if (status === 'loading') return <FullScreenSpin note={wait ? WAIT_NOTES[wait] : undefined} />;
   if (status === 'unauthenticated') {
-    return <Navigate to="/login" replace state={{ from: location }} />;
+    // An su10 session that lost its access role goes to the page that says so, not to the form that
+    // would send it straight back to su10 (`endedForNoAccess`).
+    return (
+      <Navigate
+        to={endedForNoAccess() ? '/no-access' : '/login'}
+        replace
+        state={{ from: location }}
+      />
+    );
   }
   // Единственный законный редирект на смену пароля: пароль действительно требуют сменить. Всё
   // остальное, что приводило человека на эту форму, было промахом стартовой страницы.
-  if (user?.mustChangePassword && location.pathname !== '/change-password') {
+  //
+  // Не для сессии единого входа (A7 плана su10): человек не выбирал пароль портала и не нуждается в
+  // нём, чтобы работать. Сервер для такой сессии и так отдаёт `mustChangePassword: false`; проверка
+  // здесь — второй замок на случай устаревшего ответа.
+  if (
+    user?.mustChangePassword &&
+    user.sessionMethod !== 'sso' &&
+    location.pathname !== '/change-password'
+  ) {
     return <Navigate to="/change-password" replace />;
   }
   return <Outlet />;

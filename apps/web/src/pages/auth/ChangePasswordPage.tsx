@@ -3,6 +3,7 @@ import { App, Button, Card, Form, Input, Typography } from 'antd';
 import { useNavigate } from 'react-router';
 import { PASSWORD_MIN } from '@technic/contracts';
 import { authApi, useAuth } from '@entities/session';
+import { useSsoConfig } from './ssoLogin';
 import { sessionErrorMessage } from '@entities/session';
 
 export function ChangePasswordPage() {
@@ -10,6 +11,13 @@ export function ChangePasswordPage() {
   const { message } = App.useApp();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
+  // The su10 password is changed at su10, not here (D1: the portal's own password stays too).
+  const viaSso = user?.sessionMethod === 'sso';
+  const { config } = useSsoConfig(viaSso);
+  const accountUrl =
+    viaSso && config?.accountUrl && /^https:\/\//i.test(config.accountUrl)
+      ? config.accountUrl
+      : null;
 
   const onFinish = async (values: { currentPassword: string; newPassword: string }) => {
     setLoading(true);
@@ -45,6 +53,14 @@ export function ChangePasswordPage() {
         {user?.mustChangePassword ? (
           <Typography.Paragraph type="warning" style={{ textAlign: 'center' }}>
             Требуется сменить пароль перед продолжением работы.
+          </Typography.Paragraph>
+        ) : null}
+        {accountUrl ? (
+          <Typography.Paragraph style={{ textAlign: 'center' }}>
+            <a href={accountUrl} target="_blank" rel="noopener noreferrer">
+              Пароль единого входа
+            </a>
+            {' — меняется в su10. Ниже — пароль самого портала.'}
           </Typography.Paragraph>
         ) : null}
         <Form layout="vertical" onFinish={onFinish} requiredMark={false}>
