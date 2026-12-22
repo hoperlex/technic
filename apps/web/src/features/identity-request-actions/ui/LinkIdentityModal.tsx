@@ -3,6 +3,7 @@ import { Form, Select, Space, Tag, Typography } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { roleLabels, type IdentityRequestDto, type UserAccountDto } from '@technic/contracts';
 import { userAccountKeys, usersApi } from '@entities/user-account';
+import { PAGE_SIZE_OPTIONS } from '@shared/config';
 import { FormModal } from '@shared/ui';
 import { IdentityUserHint } from './IdentityUserHint';
 
@@ -65,14 +66,20 @@ export function LinkIdentityModal({
   const term = search.trim();
   // The accounts matching the typed term, read through the account list with its own filter: a
   // picker cannot hold the whole directory, and two characters are the least that narrows it.
+  // The page is the smallest size the list contract accepts: any other number is refused with a
+  // 400, and the picker then said «Никого не найдено» for every term.
   const searchParams = {
     page: 1,
-    pageSize: 20,
+    pageSize: PAGE_SIZE_OPTIONS[0],
     search: term,
     sortBy: 'fullName',
     sortOrder: 'asc',
   };
-  const { data: found, isFetching } = useQuery({
+  const {
+    data: found,
+    isFetching,
+    isError,
+  } = useQuery({
     queryKey: userAccountKeys.list(searchParams),
     queryFn: () => usersApi.list(searchParams),
     enabled: term.length >= 2,
@@ -128,7 +135,15 @@ export function LinkIdentityModal({
             optionLabelProp="title"
             loading={term.length >= 2 && isFetching}
             placeholder="Имя или адрес почты"
-            notFoundContent={term.length >= 2 ? 'Никого не найдено' : 'Похожих нет — введите имя'}
+            // A failed search must not read as «nobody»: that is how a refused page size hid
+            // every account from the administrator.
+            notFoundContent={
+              term.length < 2
+                ? 'Похожих нет — введите имя'
+                : isError
+                  ? 'Поиск не удался — попробуйте ещё раз'
+                  : 'Никого не найдено'
+            }
           />
         </Form.Item>
       </Form>

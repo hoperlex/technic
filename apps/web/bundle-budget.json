@@ -102,11 +102,11 @@
         },
         {
           "source": "src/pages/service/EquipmentTab.tsx",
-          "gzip": 610950
+          "gzip": 610964
         },
         {
           "source": "src/pages/service/ConsumablesTab.tsx",
-          "gzip": 592342
+          "gzip": 592344
         }
       ]
     },

@@ -1,16 +1,19 @@
-import { QUERY_PROFILE, queryProfileOptions } from '@shared/config';
+import { PAGE_SIZE_OPTIONS, QUERY_PROFILE, queryProfileOptions } from '@shared/config';
 import { queryOptions } from '@tanstack/react-query';
 import { officeEquipmentCandidatesApi } from './officeEquipmentCandidatesApi';
 import { officeEquipmentCandidateKeys } from './keys';
 
 /**
- * The pending badge uses the list total from a one-row page, so it follows exactly the same
+ * The pending badge uses the list total from the smallest page, so it follows exactly the same
  * visibility rule as the review queue. Candidate decisions invalidate the list root and refresh
  * both views together; a separate count endpoint or key could leave the badge stale.
+ *
+ * The page is the smallest size the list contract accepts, not one row: a one-row page was refused
+ * with a 400 and the badge never showed.
  */
 const PENDING_COUNT_PARAMS = {
   page: 1,
-  pageSize: 1,
+  pageSize: PAGE_SIZE_OPTIONS[0],
   status: 'pending',
   sortBy: 'createdAt',
   sortOrder: 'asc',

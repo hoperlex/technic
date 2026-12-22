@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { IDENTITY_EMAIL_TAKEN_ERROR_CODE } from '@technic/contracts';
+import { IDENTITY_EMAIL_TAKEN_ERROR_CODE, userListQuerySchema } from '@technic/contracts';
 import { apiError, json, mockHttp, type HttpMock, type RouteMap } from './http';
 import { renderWithUser } from './render';
 import { MOBILE_VIEWPORT } from './viewport';
@@ -285,8 +285,12 @@ describe('decisions', () => {
       email: 'free@example.test',
     });
     const http = renderTab({
+      // The server's own query schema answers, not a stub that takes anything: the picker once sent
+      // a page size the contract refuses, and every search silently came back empty.
       'GET /users': ({ query }) =>
-        json(query.get('search') === 'сво' ? list([linked, free]) : emptyList()),
+        userListQuerySchema.safeParse(Object.fromEntries(query)).success
+          ? json(query.get('search') === 'сво' ? list([linked, free]) : emptyList())
+          : apiError(400, { code: 'VALIDATION_ERROR', message: 'Ошибка валидации' }),
     });
     const row = await rowOf('petrov@su10.ru');
     fireEvent.click(row.getByRole('button', { name: 'Привязать к существующему' }));
@@ -295,6 +299,9 @@ describe('decisions', () => {
     const input = within(dialog).getByRole('combobox');
     fireEvent.change(input, { target: { value: 'сво' } });
     await waitFor(() => expect(http.lastCall('GET /users')?.query.get('search')).toBe('сво'));
+    expect(
+      userListQuerySchema.safeParse(Object.fromEntries(http.lastCall('GET /users')!.query)).success,
+    ).toBe(true);
 
     const options = await waitFor(() => {
       const found = [...document.querySelectorAll('.ant-select-item-option')];
@@ -307,6 +314,19 @@ describe('decisions', () => {
     expect(
       options.find((o) => o.textContent?.includes('Свободов'))?.getAttribute('aria-disabled'),
     ).not.toBe('true');
+  });
+
+  it('says the search failed instead of «nobody found» when the list is refused', async () => {
+    renderTab({
+      'GET /users': () => apiError(500, { code: 'INTERNAL', message: 'Внутренняя ошибка' }),
+    });
+    const row = await rowOf('petrov@su10.ru');
+    fireEvent.click(row.getByRole('button', { name: 'Привязать к существующему' }));
+    const dialog = await screen.findByRole('dialog');
+
+    fireEvent.change(within(dialog).getByRole('combobox'), { target: { value: 'eugsu' } });
+    expect(await screen.findByText('Поиск не удался — попробуйте ещё раз')).toBeTruthy();
+    expect(screen.queryByText('Никого не найдено')).toBeNull();
   });
 });
 
