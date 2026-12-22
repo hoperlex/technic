@@ -18,6 +18,10 @@ import { vi } from 'vitest';
 export interface RealmUser {
   sub: string;
   email: string;
+  /**
+   * The `email_verified` claim of both tokens. The portal does not read it (ADR 0266 decision 5); the
+   * default `false` is what su10 sends, having no SMTP to confirm an address with.
+   */
   emailVerified: boolean;
   givenName: string;
   familyName: string;
@@ -80,7 +84,7 @@ export function realmUser(overrides: Partial<RealmUser> = {}): RealmUser {
   return {
     sub,
     email: `su10-${sub.slice(0, 8)}@example.test`,
-    emailVerified: true,
+    emailVerified: false,
     givenName: 'Иван',
     familyName: 'Тестов',
     roles: ['access'],

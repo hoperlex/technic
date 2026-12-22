@@ -499,6 +499,25 @@ production), a redirect URI outside `PUBLIC_ORIGIN`, a key that is not 32 bytes:
 not start** and names the variables. The group sync of stage 2 is a group of its own (above); either
 works without the other.
 
+**Before the variables: the shared nginx must not log the query.** The callback carries the
+authorization `code`, `state` and `session_state` in its query, and the logout sends the `id_token`
+as `id_token_hint` to `auth.su10.ru`. `infra-nginx` writes the image's `main` format, whose `$request`
+keeps the query, until the format the su10 auth team prepared in their repository (their answer A6,
+`.local/sso/auth-answers-a1-a9-2026-10-20.md`) is applied on the host; it covers every site behind
+it. Whether it is applied is not recorded (22.12.2026), so look before writing `OIDC_*` into
+`prod.env`:
+
+```bash
+# The effective main format. A line with "$request" (or $request_uri / $args) means: not applied yet.
+docker exec infra-nginx nginx -T 2>/dev/null | grep -A3 -E 'log_format +main'
+```
+
+Not applied: apply the auth team's `nginx.conf` change, `docker exec infra-nginx nginx -t`, then
+`docker exec infra-nginx nginx -s reload`. Never add a `log_format main` to `technic.conf`: it is a
+fragment of the shared `http` block, and a second `main` stops nginx for every site. After the first
+su10 sign-in, `docker logs infra-nginx --since 15m 2>&1 | grep -c 'oidc/callback?'` must print `0`.
+The web container's own nginx still logs the query — an accepted debt (ADR 0266 decision 24).
+
 **The preflight.** `deploy-auto` asks the candidate image for the same verdict before it changes
 anything, next to the client-floor preflight, and stops the deploy on a refusal:
 

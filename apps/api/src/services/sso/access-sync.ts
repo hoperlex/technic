@@ -193,7 +193,6 @@ interface NormalizedMember {
   email: string;
   fullName: string;
   enabled: boolean;
-  emailVerified: boolean;
 }
 
 function normalizeMembers(members: readonly KcMember[]): NormalizedMember[] {
@@ -210,7 +209,6 @@ function normalizeMembers(members: readonly KcMember[]): NormalizedMember[] {
       email: normalizeEmail(member.email),
       fullName: memberFullName(member),
       enabled: member.enabled,
-      emailVerified: member.emailVerified,
     });
   }
   if (skipped > 0) logger.warn({ skipped }, 'Сверка su10: участники группы без UUID пропущены');
@@ -468,7 +466,7 @@ async function processUnlinkedMember(
     !request || (request.decidedBy === null && request.autoLinkBlockedAt === null);
   let conflictUserId: string | null = null;
   if (mayAutoLink) {
-    const target = await findAutoLinkTarget(db, issuer, member.email, member.emailVerified);
+    const target = await findAutoLinkTarget(db, issuer, member.email);
     if (target.kind === 'link') {
       const result = await db.transaction((tx) =>
         linkAccountTx(tx, {

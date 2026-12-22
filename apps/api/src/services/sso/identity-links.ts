@@ -121,32 +121,32 @@ export type AutoLinkTarget =
   | { kind: 'link'; userId: string }
   /** Active, but already linked to another `sub`: no link, `sso.link_conflict`. */
   | { kind: 'conflict'; userId: string }
-  | { kind: 'none'; reason: 'no_address' | 'unverified' | 'no_match' | 'privileged' };
+  | { kind: 'none'; reason: 'no_address' | 'no_match' | 'privileged' };
 
 /**
- * THE rule of the e-mail auto-link, in one place: the sync calls it, and the sign-in callback of
- * stage 3 calls it with the `email_verified` claim of its token. Whom an address points at, when
- * nobody decided:
+ * THE rule of the e-mail auto-link, in one place: the sync and the sign-in callback both call it.
+ * Whom an address points at, when nobody decided:
  *
- *  - **the address must be verified in su10** (`emailVerified`). An unverified address is a string
- *    somebody typed, and linking by it would hand the account of whoever owns that address in the
- *    portal to whoever can create an su10 account with it. The standard says not to REFUSE a sign-in
- *    on `email_verified`; this does not refuse anything — the person gets a pending request and the
- *    administrator decides (ADR 0266, a deliberate deviation);
  *  - exactly one ACTIVE non-archived account with the same `lower(trim(email))`. An account that is
  *    not active (a pending password registration) is a hint, never a link (plan A6);
  *  - **never an account that holds `users.manage`**, whatever the address says: such a match is a
  *    hint for the administrator and nothing more (`isPrivilegedAccount`);
  *  - an active account already linked to another `sub` is a conflict, not a second link.
+ *
+ * **su10's `email_verified` is deliberately not asked** (owner's decision 22.12.2026, ADR 0266
+ * decision 5). In su10 only an administrator sets or changes an address, there is no
+ * self-registration, and an address is unique in the realm; the flag is `false` merely because su10
+ * has no SMTP and never sent a confirmation letter (the auth team's answer A1). Requiring it made
+ * nobody safer and sent almost every person to «Заявки на доступ» instead of linking them. The
+ * address is trusted exactly as far as su10's administrators are, so the `users.manage` exclusion
+ * above stays: that account is worth a human decision whoever typed the address.
  */
 export async function findAutoLinkTarget(
   reader: Reader,
   issuer: string,
   email: string,
-  emailVerified: boolean,
 ): Promise<AutoLinkTarget> {
   if (!email) return { kind: 'none', reason: 'no_address' };
-  if (!emailVerified) return { kind: 'none', reason: 'unverified' };
   const rows = await reader
     .select({
       id: users.id,

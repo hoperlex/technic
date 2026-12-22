@@ -176,3 +176,15 @@ an absolute session lifetime (owner decision: after the stage 1b rollout). The h
 feed the network and isolation items are in the runbook section
 [Security checks on the host](../runbook.md#security-checks-on-the-host). Already sent letters keep
 their `?token=` in the proxy logs until those logs rotate.
+
+## Accepted debt, 22 December 2026
+
+| Finding                    | State                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Decision                   |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| One-time links and logging | The su10 sign-in (ADR 0266, release 0.1.151.0266) adds a query that must stay out of logs: `/api/auth/oidc/callback?code=…&state=…&session_state=…`. The API drops it (`loggedUrl`). The shared `infra-nginx` gets a query-free format from the su10 auth team, applied by the owner on the host. The web container's nginx (`spa.conf`, the image's `main` format with `$request`) still writes it to `docker logs`, and its `error_log` writes the request line on a 502. | Kept as is (owner, survey) |
+
+Why this is accepted: the authorization code is single-use and short-lived (Keycloak's access code
+lifespan), and it cannot be exchanged without the client secret and the PKCE verifier, which lives
+only in the encrypted state cookie; the log stays on the host. Closing it is a log format of our own in `spa.conf` (under a name
+other than `main`: it is our own nginx process, so it does not clash with the shared one) that writes
+`/api/auth/` without the query, with a test in `deploy-config.test.ts`.

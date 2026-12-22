@@ -270,7 +270,6 @@ export interface AccessClaims {
   subject: string;
   hasAccess: boolean;
   email: string;
-  emailVerified: boolean;
   sid: string | null;
 }
 
@@ -306,7 +305,6 @@ export async function verifyAccessToken(token: string): Promise<AccessClaims> {
     subject: payload.sub.toLowerCase(),
     hasAccess: hasRole,
     email: typeof payload.email === 'string' ? payload.email : '',
-    emailVerified: payload.email_verified === true,
     sid: typeof payload.sid === 'string' ? payload.sid : null,
   };
 }
@@ -314,7 +312,6 @@ export async function verifyAccessToken(token: string): Promise<AccessClaims> {
 export interface IdClaims {
   subject: string;
   email: string;
-  emailVerified: boolean;
   fullName: string;
   sid: string | null;
 }
@@ -336,7 +333,6 @@ export async function verifyIdToken(token: string, nonce: string | null): Promis
   return {
     subject: payload.sub.toLowerCase(),
     email: text(payload.email),
-    emailVerified: payload.email_verified === true,
     fullName: composed || text(payload.name) || text(payload.preferred_username),
     sid: typeof payload.sid === 'string' ? payload.sid : null,
   };

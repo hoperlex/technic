@@ -20,7 +20,10 @@ export interface KcMemberStub {
   firstName?: string;
   lastName?: string;
   enabled?: boolean;
-  /** su10's word that the address is the person's; the member helper defaults it to `true`. */
+  /**
+   * Sent by the Admin API and ignored by the portal (ADR 0266 decision 5). The member helper defaults
+   * it to `false`, as su10 has it: without SMTP nobody's address is ever marked verified.
+   */
   emailVerified?: boolean;
 }
 
@@ -99,7 +102,7 @@ export function member(overrides: Partial<KcMemberStub> = {}): KcMemberStub {
     firstName: 'Иван',
     lastName: `Тестов-${id.slice(0, 4)}`,
     enabled: true,
-    emailVerified: true,
+    emailVerified: false,
     ...overrides,
   };
 }

@@ -15,12 +15,12 @@ import { findAutoLinkTarget, linkAccountTx, restoreLinkTx } from './identity-lin
  * four outcomes.
  *
  * **Auto-link is the sync's rule, not a copy of it.** `findAutoLinkTarget` and `linkAccountTx` are
- * the functions the group sync calls, and the rule lives there alone: a VERIFIED address (here the
- * token's `email_verified` claim is the flag), exactly one ACTIVE non-archived account with the same
- * `lower(trim(email))`, never an account that holds `users.manage`, no administrator decision on the
- * request, no unlink block (plan A6, owner's decision of 21.12.2026). Anything else is a pending
- * request, not a refusal: a person who typed somebody else's address into a realm that does not
- * verify it takes nobody's portal account and waits for the administrator.
+ * the functions the group sync calls, and the rule lives there alone: exactly one ACTIVE
+ * non-archived account with the same `lower(trim(email))`, never an account that holds
+ * `users.manage`, no administrator decision on the request, no unlink block (plan A6, owner's
+ * decisions of 21.12 and 22.12.2026). The token's `email_verified` is not asked — why is written at
+ * `findAutoLinkTarget`. Anything else is a pending request, not a refusal: the person waits for the
+ * administrator.
  *
  * **Every refusal lands on a page that does not bounce back to su10** (`/no-access`,
  * `/access-requested`, `/login?sso_error=driver_closed`): the person's su10 session is alive, and a
@@ -30,7 +30,6 @@ import { findAutoLinkTarget, linkAccountTx, restoreLinkTx } from './identity-lin
 export interface VerifiedIdentity {
   subject: string;
   email: string;
-  emailVerified: boolean;
   fullName: string;
   sid: string | null;
 }
@@ -117,12 +116,7 @@ async function resolveWithoutLink(issuer: string, identity: VerifiedIdentity): P
       request.autoLinkBlockedAt === null);
   let conflictUserId: string | null = null;
   if (mayAutoLink) {
-    const target = await findAutoLinkTarget(
-      db,
-      issuer,
-      identity.email.trim().toLowerCase(),
-      identity.emailVerified,
-    );
+    const target = await findAutoLinkTarget(db, issuer, identity.email.trim().toLowerCase());
     if (target.kind === 'link') {
       const result = await db.transaction((tx) =>
         linkAccountTx(tx, {

@@ -190,8 +190,9 @@ describe.skipIf(!DB_URL)('su10 sign-in: login and callback (live schema)', () =>
       expect(await auditRows(h, 'sso.login', account.id)).toHaveLength(1);
     });
 
-    it('links by e-mail when the su10 address is verified and the account is the only active one', async () => {
-      const user = realmUser();
+    it('links by e-mail when the account is the only active one, although email_verified is false', async () => {
+      // What su10 sends (no SMTP, auth team A1); the portal does not ask the claim (ADR 0266 decision 5).
+      const user = realmUser({ emailVerified: false });
       const account = await h.makeUser({ email: user.email });
 
       const { location, session } = await h.signIn(user);
@@ -208,22 +209,10 @@ describe.skipIf(!DB_URL)('su10 sign-in: login and callback (live schema)', () =>
       ]);
     });
 
-    it('does not link by e-mail when su10 does not vouch for the address: a request instead', async () => {
-      const user = realmUser({ emailVerified: false });
-      const account = await h.makeUser({ email: user.email });
-
-      const { location, session } = await h.signIn(user);
-
-      expect(location).toBe('/access-requested');
-      expect(session).toBeNull();
-      expect(await linkOf(account.id)).toBeUndefined();
-      expect(await requestOf(user.sub)).toMatchObject({ status: 'pending', origin: 'login' });
-    });
-
     it('never links by e-mail an account that holds users.manage, even with a verified address', async () => {
       // The role matrix says who holds `users.manage`; an administrator's account is a hint for the
-      // administrator, never a target of the automatic link — whoever can create an su10 account with
-      // that address would otherwise sign in as the portal's administrator without a password.
+      // administrator, never a target of the automatic link — an su10 account given that address by
+      // mistake would otherwise sign in as the portal's administrator without a password.
       const user = realmUser({ emailVerified: true });
       const admin = await h.makeUser({ email: user.email, role: 'admin' });
 

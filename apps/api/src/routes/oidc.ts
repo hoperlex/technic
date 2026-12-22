@@ -162,7 +162,6 @@ export default async function oidcRoutes(app: FastifyInstance): Promise<void> {
         identity: {
           subject: id.subject,
           email: id.email || access.email,
-          emailVerified: id.emailVerified || access.emailVerified,
           fullName: id.fullName,
           sid: id.sid ?? access.sid,
         },

@@ -1359,29 +1359,21 @@ describe.skipIf(!DB_URL)('su10 group sync (live schema, stand-in Keycloak)', () 
   });
 
   describe('the auto-link by address', () => {
-    it('does not link by an address su10 has not verified, and links once it is', async () => {
-      const user = await makeUser();
-      const m = member({ email: user.email, emailVerified: false });
-      ctx.stub.members = [m];
+    it('links by the address whatever su10 says of its verification (ADR 0266 decision 5)', async () => {
+      // su10 has no SMTP, so `emailVerified` is false for almost everyone; requiring it sent every
+      // person to the tab. Both values must link the same way.
+      const unverified = await makeUser();
+      const verified = await makeUser();
+      const a = member({ email: unverified.email, emailVerified: false });
+      const b = member({ email: verified.email, emailVerified: true });
+      ctx.stub.members = [a, b];
 
-      const first = await ctx.runPass();
+      const counts = await ctx.runPass();
 
-      expect(first).toMatchObject({ linked: 0, created: 1 });
-      expect(await linkOf(user.id)).toBeUndefined();
-      expect(await requestOf(m.id)).toMatchObject({ status: 'pending' });
-      // The administrator still sees the account as a hint.
-      const list = await ctx.app.inject({
-        method: 'GET',
-        url: '/api/v1/identity-requests?status=pending',
-        ...ctx.admin,
-      });
-      expect(list.json().items[0].hints.map((h: { userId: string }) => h.userId)).toContain(
-        user.id,
-      );
-
-      ctx.stub.members = [{ ...m, emailVerified: true }];
-      expect((await ctx.runPass()).linked).toBe(1);
-      expect(await linkOf(user.id)).toMatchObject({ subject: m.id, source: 'email' });
+      expect(counts).toMatchObject({ linked: 2, created: 0 });
+      expect(await linkOf(unverified.id)).toMatchObject({ subject: a.id, source: 'email' });
+      expect(await linkOf(verified.id)).toMatchObject({ subject: b.id, source: 'email' });
+      expect(await requestOf(a.id)).toMatchObject({ status: 'linked', decided_by: 'auto:email' });
     });
 
     it('never links an account that may manage accounts, whatever the address says', async () => {
@@ -1417,21 +1409,17 @@ describe.skipIf(!DB_URL)('su10 group sync (live schema, stand-in Keycloak)', () 
       expect(linked.statusCode, linked.body).toBe(200);
     });
 
-    it('the shared rule refuses the same two cases for a caller that is not the sync', async () => {
+    it('the shared rule links and refuses the same way for a caller that is not the sync', async () => {
       const { findAutoLinkTarget } = await import('../src/services/sso/identity-links');
       const user = await makeUser();
       const admin = await makeUser({ role: 'admin' });
       const issuer = ENV.OIDC_ISSUER!;
 
-      expect(await findAutoLinkTarget(ctx.db, issuer, user.email.toLowerCase(), true)).toEqual({
+      expect(await findAutoLinkTarget(ctx.db, issuer, user.email.toLowerCase())).toEqual({
         kind: 'link',
         userId: user.id,
       });
-      expect(await findAutoLinkTarget(ctx.db, issuer, user.email.toLowerCase(), false)).toEqual({
-        kind: 'none',
-        reason: 'unverified',
-      });
-      expect(await findAutoLinkTarget(ctx.db, issuer, admin.email.toLowerCase(), true)).toEqual({
+      expect(await findAutoLinkTarget(ctx.db, issuer, admin.email.toLowerCase())).toEqual({
         kind: 'none',
         reason: 'privileged',
       });

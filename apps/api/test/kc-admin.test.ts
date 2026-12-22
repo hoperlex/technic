@@ -212,7 +212,9 @@ describe('group and members', () => {
     expect(calls.filter((c) => c.url.includes('/members'))).toHaveLength(2);
   });
 
-  it('keeps only the seven fields, and only a literal true counts as enabled or verified', async () => {
+  // `emailVerified` comes with every member and is dropped like `attributes`: the auto-link does not
+  // ask it (ADR 0266 decision 5 — su10 has no SMTP, so the flag is false for almost everyone).
+  it('keeps only the six fields, and only a literal true counts as enabled', async () => {
     healthy([
       {
         id: 'a',
@@ -241,10 +243,9 @@ describe('group and members', () => {
         firstName: 'F',
         lastName: 'L',
         enabled: true,
-        emailVerified: true,
       },
-      { id: 'b', ...empty, enabled: false, emailVerified: false },
-      { id: 'c', ...empty, enabled: false, emailVerified: false },
+      { id: 'b', ...empty, enabled: false },
+      { id: 'c', ...empty, enabled: false },
     ]);
   });
 

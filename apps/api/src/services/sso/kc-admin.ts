@@ -27,11 +27,6 @@ export interface KcMember {
   firstName: string | null;
   lastName: string | null;
   enabled: boolean;
-  /**
-   * su10's word that the address belongs to the person. Only a literal `true` counts, like
-   * `enabled`: the auto-link by address trusts nothing less (`findAutoLinkTarget`).
-   */
-  emailVerified: boolean;
 }
 
 /**
@@ -114,7 +109,6 @@ function toMember(raw: unknown): KcMember | null {
     lastName: text(r.lastName),
     // Only a literal `true` counts (plan A10): a missing flag must not turn a person into a member.
     enabled: r.enabled === true,
-    emailVerified: r.emailVerified === true,
   };
 }
 

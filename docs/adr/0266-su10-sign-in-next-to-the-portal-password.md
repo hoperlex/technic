@@ -150,22 +150,30 @@ the tables and the vocabulary decided here and changes none of them.
      account's own access events are strict.
 
 5. **Auto-link (plan A6).** A member gets an account without anyone's decision only when there is no
-   request for the `sub`, or a pending request nobody decided and nothing blocked, the address is
-   VERIFIED in su10, and exactly one ACTIVE non-archived account has the same `lower(trim(email))`. An inactive account (a pending
+   request for the `sub`, or a pending request nobody decided and nothing blocked, and exactly one
+   ACTIVE non-archived account has the same `lower(trim(email))`. An inactive account (a pending
    password registration) is a hint for the administrator, never a link. An account that is active but
    already linked to another `sub` is a conflict: no link, the request is written as pending, and
    `sso.link_conflict` is audited — once, when the request is created, because the conflict is
    re-evaluated every pass and a row every five minutes would drown the audit.
 
-   **Two guards, a deliberate deviation from the standard (owner's decision 21.12.2026: keep both).** (a) An address su10 has not verified
-   (`emailVerified` of the Admin API member, and the `email_verified` claim in stage 3) does not link:
-   it is a string somebody typed, and linking by it would give the account of whoever owns that address
-   in the portal to whoever can make an su10 account with it. The standard says not to REFUSE a
-   sign-in because of `email_verified`; nothing is refused here — the person gets a pending request
-   and the administrator decides. (b) An account that holds `users.manage` is never linked by address
-   whatever it says: the match is a hint and «Привязать» by hand still works. Both live in ONE
-   function, `findAutoLinkTarget` in `identity-links.ts`, which the sync calls and the stage 3 callback
-   calls with its token's claim; `linkAccountTx` re-checks the second under the account lock.
+   **One guard beyond the standard: an account that holds `users.manage` is never linked by address**
+   whatever it says — the match is a hint, and «Привязать» by hand still works (owner's decision
+   21.12.2026). The rule lives in ONE function, `findAutoLinkTarget` in `identity-links.ts`, which the
+   sync and the stage 3 callback both call; `linkAccountTx` re-checks the guard under the account lock.
+
+   **su10's `email_verified` is not asked — changed 22.12.2026, before the release was deployed.** The
+   release was built with a second guard (owner's decision 21.12.2026): an address su10 had not
+   verified (`emailVerified` of the Admin API member, the `email_verified` claim in stage 3) gave a
+   pending request instead of a link, on the reasoning that an unverified address is a string somebody
+   typed. The su10 auth team then answered (A1): in su10 only an administrator sets or changes an
+   address and the login, there is no self-registration, an address is unique in the realm, and
+   `email_verified=false` only means that su10, having no SMTP, never sent a confirmation letter. The
+   guard protected against nothing and sent almost every person to «Заявки на доступ», so the owner
+   lifted it on 22.12.2026; this is what the standard prescribes as well («`email_verified` не
+   проверять»). The address is trusted as far as su10's administrators are, which is why the
+   `users.manage` guard stays. The flag is no longer read at all — not from the Admin API, not from the
+   tokens — so that nothing comes to depend on it again by accident.
    The tab's hints («похожий пользователь») are unlinked non-archived accounts with the same
    address, the same full name, or the same e-mail local part of at least four characters — a
    shorter one («ivn», «a.b») matches half the company.
@@ -334,14 +342,12 @@ where it differs.
     configuration** — and so in the link key `(issuer, sub)` — and `iss` is accepted with or without
     it wherever it is compared (tokens, the discovery document, the response parameter).
 
-18. **Linking is the sync's rule, called with the token's claim.** The callback calls the same
-    functions the sync calls and adds no rule of its own: `findAutoLinkTarget` (decision 5 — a
-    VERIFIED address, exactly one ACTIVE non-archived account with the same `lower(trim(email))`,
-    never an account holding `users.manage`, no administrator decision, no unlink block) with the
-    `email_verified` claim of its token as the verified flag, and `linkAccountTx` with `via: login`.
-    A token whose address su10 did not verify therefore gets a pending request, not a link and not a
-    refusal — the rule lives in one function, so the sync and the sign-in cannot disagree about whom
-    an address points at (owner's decision 21.12.2026). No link and no match: a `login` request, written with `ON CONFLICT DO NOTHING`
+18. **Linking is the sync's rule.** The callback calls the same functions the sync calls and adds
+    no rule of its own: `findAutoLinkTarget` (decision 5 — exactly one ACTIVE non-archived account
+    with the same `lower(trim(email))`, never an account holding `users.manage`, no administrator
+    decision, no unlink block; the token's `email_verified` is not read) and `linkAccountTx` with
+    `via: login`. The rule lives in one function, so the sync and the sign-in cannot disagree about
+    whom an address points at (owner's decisions 21.12 and 22.12.2026). No link and no match: a `login` request, written with `ON CONFLICT DO NOTHING`
     and re-read (a parallel sync or a second tab is not an error), audit `sso.request.create`, and
     `sso.link_conflict` when the address belongs to an account linked to another `sub`. Outcomes: no
     role → `/no-access` with no session and no request; a rejected request → `/no-access`; a request →
@@ -431,6 +437,16 @@ where it differs.
     single-use code and the state), and redaction gains `session_state`, `code_verifier`, the token
     names, `client_secret` and the `query.code` / `query.state` paths. **Bare `code` and `state` are not
     redacted:** they would mask `err.code` (`ECONNREFUSED`, SQLSTATEs, our own codes) in every line. The code logs a step and a status, never a parameter. A test reads what the real request path logs and looks for every secret of the flow.
+
+    **The two nginx in front of the API are outside this decision.** The shared `infra-nginx` gets
+    a query-free log format from the su10 auth team (their answer A6; applied by the owner on the
+    host — runbook «su10 sign-in: deploy of stages 2 and 3»). The web container's own nginx
+    (`technic-web`, `spa.conf`) keeps the image's `main` format, whose `$request` carries the
+    callback's `code`, `state` and `session_state` into `docker logs`; its `error_log` would too on
+    a 502. **An accepted debt (owner's decision 22.12.2026)**: the code is single-use and worthless
+    without the client secret and the PKCE verifier in the encrypted state cookie, and the log stays
+    on the host. Recorded with the other logging findings in the
+    [security report](../reports/security-boundaries-2026-12-21.md).
 
 25. **Configuration and the preflight.** The shape of both groups is judged by one pure module
     (`lib/sso-env.ts`), used by `config.ts` at start and by `check:sso-config`, which `deploy-auto`

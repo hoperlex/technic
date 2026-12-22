@@ -485,7 +485,11 @@ and 3 together (ADR 0077, ADR 0191).
    signs in by password with no change but the button; after an su10 sign-in the next visit to
    `/login` goes straight to su10, and Back from the su10 page shows the form; «Выйти» returns the
    form with the button; a revoked linked employee cannot sign in by password either (D7);
-   `technic-api:3000/metrics` is not reachable from another container on `edge`.
+   `technic-api:3000/metrics` is not reachable from another container on `edge`. And the two
+   checks the su10 auth team asked for (A9): two tabs with the su10 login form — the password typed
+   in the first, then the second tab completes on its own and lands signed in, not on an error; and
+   with a live portal session, a callback without its own state cookie goes to `/`, not to
+   `/login?sso_error=state` (ADR 0266 decision 16: the `returnUrl` lived in the missing cookie).
 6. Report to the SSO administrator: date, image URL, smoke result and the deviations of §8.
 
 Rollback of su10: unset `OIDC_*` and `KC_ADMIN_*` and recreate `technic-api`. su10 sessions then
@@ -509,12 +513,12 @@ need a password reset first. Nothing to roll back on the SSO side.
 6. Smoke 3 in a fresh browser on `/login` is one click on «Войти через su10» (no password); the
    letter «Доступ открыт» links straight into su10. Smoke 4 passes without a click only if the
    vitrine sends its origin as the referrer (A13); otherwise it is the same one click.
-7. Auto-link by e-mail only when su10 reports the e-mail as verified (`emailVerified` of the Admin
-   API, `email_verified` of the token), and never to a portal account that holds `users.manage`;
-   otherwise the person lands in «Заявки на доступ» with the hint «совпала почта» and the
-   administrator links in one click. Accounts created in su10 should be created with the e-mail
-   marked verified; acceptance smoke 2 needs a test account with a verified e-mail. Owner's
-   decision 21.12.2026 (ADR 0266, decision 5).
+7. Auto-link by e-mail never goes to a portal account that holds `users.manage`: that person lands
+   in «Заявки на доступ» with the hint «совпала почта», and the administrator links in one click
+   (owner's decision 21.12.2026, ADR 0266 decision 5). `email_verified` is not checked, as the
+   standard says: the release was built requiring it, and the owner lifted that on 22.12.2026, before
+   the deploy, after the su10 auth team's answer A1 (only an administrator sets an address; the flag
+   is false because su10 has no SMTP).
 
 ## 9. Risks
 
