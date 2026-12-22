@@ -1,8 +1,9 @@
 # ADR 0266. su10 single sign-on next to the portal password: links, access requests and the group sync
 
-- Статус: Принято (21.12.2026) — owner decisions D1–D13 of the survey of 07.12.2026
-  ([plan](../sso-integration-plan.md)); stage 2 (links, access requests, the group sync) and stage 3
-  (the sign-in itself, the su10 session and its recheck, the network change) are built
+- Статус: Реализовано (21.12.2026), release 0.1.151.0266; not deployed — owner decisions D1–D13 of
+  the survey of 07.12.2026 ([plan](../sso-integration-plan.md)); stage 2 (links, access requests, the
+  group sync) and stage 3 (the sign-in itself, the su10 session and its recheck, the network change)
+  are built
 - Домены: доступ, учётки-и-аудит, почта, схема-и-выкат
 - Связано: [ADR 0261](0261-portal-session-cookie-and-csrf.md) (the cookie session this builds on:
   the lock order `users` → `refresh_sessions` → `portal_sessions`, the revoke helpers, the `sso`
@@ -12,7 +13,8 @@
   0077](0077-release-notes.md) (the release entry that stages 2 and 3 share)
 - Миграции: `apps/api/drizzle/0446_sso_identity_links_and_requests.sql` (tables and the column),
   `apps/api/drizzle/0447_sso_access_granted_mail_kind.sql` (the enum value, alone),
-  `apps/api/drizzle/0448_sso_portal_session_columns.sql` (stage 3: the su10 columns of a session)
+  `apps/api/drizzle/0448_sso_portal_session_columns.sql` (stage 3: the su10 columns of a session),
+  `apps/api/drizzle/0449_releases_sso_su10_sign_in.sql` (the release entry both stages share)
 - План: [sso-integration-plan.md](../sso-integration-plan.md), §0 (D1–D13), §1 (A1–A14), §5
 - Область: the schema — [schema.ts](../../apps/api/src/db/schema.ts); the services —
   [kc-admin.ts](../../apps/api/src/services/sso/kc-admin.ts),
