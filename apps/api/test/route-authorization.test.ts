@@ -32,6 +32,12 @@ const PUBLIC_ROUTES = new Set([
   '/api/v1/auth/login',
   '/api/v1/auth/refresh',
   '/api/v1/auth/logout',
+  // su10 sign-in (ADR 0266, stage 3): the settings the login screen reads, and the browser entry and
+  // return of the sign-in itself. The caller has no session yet; the callback's proof is the state
+  // cookie and the verified tokens.
+  '/api/v1/auth/sso',
+  '/api/auth/oidc/login',
+  '/api/auth/oidc/callback',
   // Exchange of a refresh cookie for a portal session (ADR 0261): the caller has no session yet.
   '/api/v1/auth/session',
   // Ссылки из писем (ADR 0072): по ним ходит тот, кто ещё не вошёл, — и войти как раз не может.
@@ -72,6 +78,7 @@ const INTERNAL_ROUTES = new Set([
 /** Маршруты «про себя»: доступны любому вошедшему независимо от роли. */
 const SELF_SERVICE_ROUTES = new Set([
   '/api/v1/auth/me',
+  '/api/v1/auth/logout-all',
   '/api/v1/auth/change-password',
   // Reconciliation binds the original actor in its receipt even if create permission was revoked.
   '/api/v1/vehicle-requests/_create-attempts/reconcile',

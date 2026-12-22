@@ -27,6 +27,8 @@ export * from './portal-session';
 export * from './users';
 // su10 single sign-on: links, access requests, the revocation brake (ADR 0266).
 export * from './sso';
+// su10 sign-in as the browser sees it: entry path, session method, refusal codes (ADR 0266, stage 3).
+export * from './sso-session';
 export * from './objects';
 export * from './departments';
 export * from './counterparties';

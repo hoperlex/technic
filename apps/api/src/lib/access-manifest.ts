@@ -291,9 +291,33 @@ export const ACCESS_MANIFEST = {
       'выход гасит cookie и работает без живой сессии; с живой сессией сам проверяет CSRF и ' +
       'отзывает именно её (ADR 0261, решение 10)',
   },
+  'POST /api/v1/auth/logout-all': {
+    kind: 'authenticated',
+    why:
+      "sign-out of every session of the caller's own account (ADR 0266): self-service, the " +
+      'guard checks the session and CSRF',
+  },
   'GET /api/v1/auth/me': {
     kind: 'authenticated',
     why: 'учётка спрашивает про себя: роль, область и эффективные права',
+  },
+  'GET /api/v1/auth/sso': {
+    kind: 'public',
+    why:
+      'su10 settings for the login screen (ADR 0266): whether to draw the button, the entry path, ' +
+      'the origins that count as arriving from su10; no secret, asked before any sign-in',
+  },
+  'GET /api/auth/oidc/login': {
+    kind: 'public',
+    why:
+      'browser entry of the su10 sign-in (ADR 0266): the caller has no session yet; PKCE, state and ' +
+      'nonce travel in an encrypted cookie; outside /api/v1 and both gates (plan A14)',
+  },
+  'GET /api/auth/oidc/callback': {
+    kind: 'public',
+    why:
+      'return of the su10 sign-in (ADR 0266): the caller has no session yet; the one-time code is ' +
+      'bound to the state cookie, and the tokens are verified against the realm keys',
   },
   'POST /api/v1/auth/password-reset/confirm': {
     kind: 'public',

@@ -145,7 +145,7 @@ const MAIL_TRANSPORT = process.env.MAIL_TRANSPORT === 'smtp' ? 'smtp' : 'log';
 const MAIL_MAX_PER_MINUTE = Number(process.env.MAIL_MAX_PER_MINUTE ?? 60);
 /** Часы рассылок (ADR 0075): раз в минуту спрашиваем API, чьё время наступило. */
 const MAILING_TICK_MS = Number(process.env.MAILING_TICK_INTERVAL_MS ?? 60_000);
-const INTERNAL_API_URL = process.env.INTERNAL_API_URL ?? 'http://technic-api:3000';
+const INTERNAL_API_URL = process.env.INTERNAL_API_URL ?? 'http://technic-api-int:3000';
 const INTERNAL_API_TOKEN = process.env.INTERNAL_API_TOKEN ?? '';
 /**
  * Приём писем от оргтехники (план `docs/office-equipment-mail-telemetry-plan.md`, Э2). Настройки

@@ -181,7 +181,9 @@ describe('deploy-auto: права prod.env', () => {
     const script = readRepoFile(DEPLOY_AUTO);
     const definition = script.indexOf('\nprod_env_bootstrap() {');
     const call = script.indexOf('\nprod_env_bootstrap\n');
-    expect(definition, `${DEPLOY_AUTO}: определение prod_env_bootstrap потеряно`).toBeGreaterThan(0);
+    expect(definition, `${DEPLOY_AUTO}: определение prod_env_bootstrap потеряно`).toBeGreaterThan(
+      0,
+    );
     expect(call, `${DEPLOY_AUTO}: вызов prod_env_bootstrap потерян`).toBeGreaterThan(0);
     expect(
       definition,
@@ -488,5 +490,66 @@ describe('режим техработ: заглушка едет в образе
     }
     // Текст объявления по-русски и на месте: пустая страница формально прошла бы проверки выше.
     expect(page).toMatch(/Технические работы/);
+  });
+});
+
+/**
+ * The network wiring of the su10 sign-in (ADR 0266, plan A4): the API joins `edge` so that it can
+ * reach Keycloak by its public address, and in the same change the things that make that safe — a
+ * pinned `internal` subnet, an alias that exists only on it, `TRUST_PROXY` naming that subnet, and
+ * nginx and the worker using the alias. Each piece alone is a hole or an outage: the API on `edge`
+ * without the subnet trusts a direct caller's `X-Forwarded-For`; the subnet without the alias lets
+ * the web container reach the API at its `edge` address, outside the subnet.
+ */
+describe('the API on the edge network (ADR 0266, plan A4)', () => {
+  const read = (path: string): string => readFileSync(join(repoRoot, path), 'utf8');
+  const code = (text: string): string =>
+    text
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('#'))
+      .join('\n');
+  const compose = code(read('deploy/docker-compose.yml'));
+  const spa = code(read('deploy/nginx/spa.conf'));
+
+  it('technic-api is on both networks, and the alias exists on internal only', () => {
+    const api = /technic-api:\n([\s\S]*?)\n {2}technic-worker:/.exec(compose)![1]!;
+
+    expect(api).toMatch(/networks:\n\s+internal:\n\s+aliases: \[technic-api-int\]\n\s+edge: \{\}/);
+  });
+
+  it('the pinned subnet and TRUST_PROXY come from one variable and one default', () => {
+    const subnet = /subnet: (\$\{INTERNAL_SUBNET:-[0-9./]+\})/.exec(compose)?.[1];
+    const trust = /TRUST_PROXY: (\$\{INTERNAL_SUBNET:-[0-9./]+\})/.exec(compose)?.[1];
+
+    expect(subnet).toBeDefined();
+    expect(trust).toBe(subnet);
+  });
+
+  it('nginx and the worker reach the API by the internal alias, never by the plain service name', () => {
+    expect(spa).not.toMatch(/proxy_pass http:\/\/technic-api:3000/);
+    expect(spa.match(/proxy_pass http:\/\/technic-api-int:3000/g)).toHaveLength(3);
+    expect(compose).toMatch(/INTERNAL_API_URL: http:\/\/technic-api-int:3000/);
+  });
+
+  it('the su10 login image is a static file that the maintenance window does not close', () => {
+    const block = /location = \/sso\/login-side\.svg \{([^}]*)\}/.exec(spa)?.[1] ?? '';
+
+    expect(block).toContain('try_files $uri =404;');
+    expect(block).toContain('add_header Cache-Control "public, max-age=86400" always;');
+    // add_header in a location cancels the server level's, so these are repeated here.
+    expect(block).toContain('add_header X-Content-Type-Options nosniff always;');
+    expect(block).toContain('add_header Referrer-Policy strict-origin-when-cross-origin always;');
+    // Exact, so it is resolved before the catch-all whose `if` answers 503 in the window.
+    expect(spa.indexOf('location = /sso/login-side.svg')).toBeGreaterThan(-1);
+    expect(spa.indexOf('location = /sso/login-side.svg')).toBeLessThan(spa.indexOf('location / {'));
+  });
+
+  it('the su10 entry falls back to a local redirect when the API is down, not to a bare 502', () => {
+    expect(spa).toMatch(
+      /location \^~ \/api\/auth\/oidc\/ \{[^}]*error_page 502 503 504 @oidc_down;/,
+    );
+    expect(spa).toMatch(
+      /location @oidc_down \{\s*absolute_redirect off;\s*return 302 \/login\?sso_error=maintenance;\s*\}/,
+    );
   });
 });

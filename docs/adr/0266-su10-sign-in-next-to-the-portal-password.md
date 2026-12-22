@@ -1,8 +1,8 @@
 # ADR 0266. su10 single sign-on next to the portal password: links, access requests and the group sync
 
 - Статус: Принято (21.12.2026) — owner decisions D1–D13 of the survey of 07.12.2026
-  ([plan](../sso-integration-plan.md)); stage 2 (links, access requests, the group sync) is built,
-  stage 3 (the sign-in itself) is not
+  ([plan](../sso-integration-plan.md)); stage 2 (links, access requests, the group sync) and stage 3
+  (the sign-in itself, the su10 session and its recheck, the network change) are built
 - Домены: доступ, учётки-и-аудит, почта, схема-и-выкат
 - Связано: [ADR 0261](0261-portal-session-cookie-and-csrf.md) (the cookie session this builds on:
   the lock order `users` → `refresh_sessions` → `portal_sessions`, the revoke helpers, the `sso`
@@ -11,14 +11,26 @@
   gate covers `/api/v1` only, so the sync respects maintenance mode itself), [ADR
   0077](0077-release-notes.md) (the release entry that stages 2 and 3 share)
 - Миграции: `apps/api/drizzle/0446_sso_identity_links_and_requests.sql` (tables and the column),
-  `apps/api/drizzle/0447_sso_access_granted_mail_kind.sql` (the enum value, alone)
+  `apps/api/drizzle/0447_sso_access_granted_mail_kind.sql` (the enum value, alone),
+  `apps/api/drizzle/0448_sso_portal_session_columns.sql` (stage 3: the su10 columns of a session)
 - План: [sso-integration-plan.md](../sso-integration-plan.md), §0 (D1–D13), §1 (A1–A14), §5
 - Область: the schema — [schema.ts](../../apps/api/src/db/schema.ts); the services —
   [kc-admin.ts](../../apps/api/src/services/sso/kc-admin.ts),
   [access-sync.ts](../../apps/api/src/services/sso/access-sync.ts),
   [sync-runner.ts](../../apps/api/src/services/sso/sync-runner.ts),
   [identity-links.ts](../../apps/api/src/services/sso/identity-links.ts),
-  [access-mail.ts](../../apps/api/src/services/sso/access-mail.ts); the routes —
+  [access-mail.ts](../../apps/api/src/services/sso/access-mail.ts); stage 3 —
+  [oidc.ts](../../apps/api/src/services/sso/oidc.ts),
+  [sign-in.ts](../../apps/api/src/services/sso/sign-in.ts),
+  [recheck.ts](../../apps/api/src/services/sso/recheck.ts),
+  [login-state.ts](../../apps/api/src/services/sso/login-state.ts),
+  [crypto.ts](../../apps/api/src/services/sso/crypto.ts),
+  [return-url.ts](../../apps/api/src/services/sso/return-url.ts),
+  [oidc.ts routes](../../apps/api/src/routes/oidc.ts),
+  [sso-env.ts](../../apps/api/src/lib/sso-env.ts),
+  [internal-network.ts](../../apps/api/src/lib/internal-network.ts),
+  [logger.ts](../../apps/api/src/logger.ts),
+  [sso-session.ts](../../packages/contracts/src/sso-session.ts); the routes —
   [identity-requests.ts](../../apps/api/src/routes/identity-requests.ts),
   [users.ts](../../apps/api/src/routes/users.ts), [auth.ts](../../apps/api/src/routes/auth.ts); the
   sign-in gate — [sessions.ts](../../apps/api/src/auth/sessions.ts); the configuration —
@@ -151,7 +163,7 @@ the tables and the vocabulary decided here and changes none of them.
    and the administrator decides. (b) An account that holds `users.manage` is never linked by address
    whatever it says: the match is a hint and «Привязать» by hand still works. Both live in ONE
    function, `findAutoLinkTarget` in `identity-links.ts`, which the sync calls and the stage 3 callback
-   must call with its token's claim; `linkAccountTx` re-checks the second under the account lock.
+   calls with its token's claim; `linkAccountTx` re-checks the second under the account lock.
    The tab's hints («похожий пользователь») are unlinked non-archived accounts with the same
    address, the same full name, or the same e-mail local part of at least four characters — a
    shorter one («ivn», «a.b») matches half the company.
@@ -256,8 +268,188 @@ the tables and the vocabulary decided here and changes none of them.
 
 ## Stage 3
 
-(Filled by the stage 3 session: the OIDC routes, the su10 session and its recheck, logout, the login
-screen and the network change, decided on top of the tables and the vocabulary above.)
+Stage 3 is the sign-in itself, built on the tables and the vocabulary above without changing any of
+them. The plan's section 6 is the specification; what follows is what was decided building it, and
+where it differs.
+
+14. **jose and `fetch`, not `openid-client`** (plan A12 left it open). The portal is a confidential
+    client of one realm and makes three calls: the code grant, the refresh grant, the key set.
+    What it needs beyond them is exactly what a library hides: which failures feed the circuit
+    breaker (network, the 5 s timeout, 5xx — never `invalid_grant` and never a missing role), which
+    end a session and which only delay the recheck, and no network wait while a database client is
+    held. `openid-client` would still have left the access token's signature, `azp` and role to the
+    portal, and it validates an id_token's claims without verifying its signature; here both tokens
+    go through one JWKS verification. One dependency fewer on the path every request of a su10
+    session crosses. `fetch` is looked up at call time, so tests replace it.
+
+15. **The entry is two routes outside `/api/v1`, registered at all times.** `GET /api/auth/oidc/login`
+    and `/callback` (A3): the SSO console builds the redirect URI from that path, and both gates
+    (maintenance, client contract) cover `/api/v1` only, which is right for browser navigations that
+    carry no client headers and arrive from su10 as `Sec-Fetch-Site: same-site` (so no session guard
+    is asked). With the group unset, discovery not reached, or the breaker open both answer
+    `302 /login?sso_error=unavailable`, never a raw 404 — a browser with the marker of an earlier su10
+    sign-in meets the form with a message after the rollback. Maintenance mode answers
+    `maintenance` first and touches neither the database nor Keycloak (A14); in the cutover window,
+    when the API container is stopped, nginx does the same (decision 23). Every failure is a redirect
+    to a page that explains it and **never echoes or logs a request parameter**: Keycloak's `error`
+    maps to `access_denied` or `failed`, the rest of the query is dropped. The limit is 120 a minute
+    per address (these are navigations, and a garage signs in behind one address at shift start), and
+    past it the plugin answers `302 /login?sso_error=unavailable`, not the limiter's JSON: a browser
+    that navigated here must not be shown an error object.
+
+16. **One encrypted state cookie per `state`.** `technic_oidc_<first 16 hex of sha256(state)>`,
+    `__Host-` in production, `HttpOnly`, `SameSite=Lax` (the callback is a top-level navigation,
+    which Lax lets through), `Path=/`, `Max-Age` 600, at most five at once — the oldest dropped and
+    cookies that no longer open cleared. The value is AES-256-GCM (`SSO_ENCRYPTION_KEY`) with the
+    cookie's own name as the additional authenticated data, so it carries the PKCE verifier and the
+    nonce without handing them to script, and cannot be replayed under another state's name. Each
+    tab that opened the sign-in comes back with its own state; a state cookie is spent by its
+    callback whatever the outcome, so a replayed callback is a state error. **The cookies are
+    capped by weight as well as count:** the browser sends every one of them with every request, five
+    cookies with a 2000-character `returnUrl` would be ~17 KB and past the header limits of nginx
+    (8 KB) and Node, so `returnUrl` is kept only up to 512 characters (a longer one becomes `/`) and
+    all state cookies together stay under 4 KB, the oldest dropped first. **Deviation from plan
+    §6/the prompt:** «no own state cookie and a live session → the returnUrl» is not possible — the
+    `returnUrl` lived in the missing cookie — so the live session goes to `/` (the plan's own
+    sentence says the same; the task text said `returnUrl`).
+
+17. **What the callback verifies.** `returnUrl` is a path of this portal or `/` (starts with `/`, not
+    `//`, not `/\`, no control characters, at most 512 characters — the plan's 2000 does not fit in a
+    cookie, see decision 16). The `iss` response parameter
+    (RFC 9207) must equal the issuer, and must be present when discovery advertises
+    `authorization_response_iss_parameter_supported`. Both tokens are verified by the realm's keys:
+    RS256, `iss`, `exp` and the presence of `exp`, `iat` and `sub` (10 s of clock tolerance), plus for
+    the access token `azp` equal to the client, a UUID `sub` and `aud` containing the client, for the
+    id_token `aud` containing the client and the login's `nonce`, and the two `sub`s must be the same
+    person. **The access token's `aud` is judged after its role**, because Keycloak's audience resolve
+    puts a client into `aud` only for a user who holds one of its roles: a person without `auto:access`
+    has a token whose `aud` lacks the portal, and that is «no access» (`/no-access`, recheck 403), not a
+    broken token. Signature, issuer, expiry and `azp` are checked first, so such a token is still the
+    realm's, for this client; a token that carries the role but whose `aud` lacks the client contradicts
+    itself and stays `invalid_token`. The key set is read at first use and again for an unknown
+    `kid`, **but not more often than every 10 s**: a stream of forged key ids must not become a
+    stream of requests to Keycloak. **One trailing slash of `OIDC_ISSUER` is stripped in the
+    configuration** — and so in the link key `(issuer, sub)` — and `iss` is accepted with or without
+    it wherever it is compared (tokens, the discovery document, the response parameter).
+
+18. **Linking is the sync's rule, called with the token's claim.** The callback calls the same
+    functions the sync calls and adds no rule of its own: `findAutoLinkTarget` (decision 5 — a
+    VERIFIED address, exactly one ACTIVE non-archived account with the same `lower(trim(email))`,
+    never an account holding `users.manage`, no administrator decision, no unlink block) with the
+    `email_verified` claim of its token as the verified flag, and `linkAccountTx` with `via: login`.
+    A token whose address su10 did not verify therefore gets a pending request, not a link and not a
+    refusal — the rule lives in one function, so the sync and the sign-in cannot disagree about whom
+    an address points at (owner's decision 21.12.2026). No link and no match: a `login` request, written with `ON CONFLICT DO NOTHING`
+    and re-read (a parallel sync or a second tab is not an error), audit `sso.request.create`, and
+    `sso.link_conflict` when the address belongs to an account linked to another `sub`. Outcomes: no
+    role → `/no-access` with no session and no request; a rejected request → `/no-access`; a request →
+    `/access-requested`; an inactive account → `/no-access`; a dismissed driver →
+    `/login?sso_error=driver_closed` (ADR 0102). **Every refusal page is one that does not bounce
+    back to su10**: the person's su10 session is alive and a redirect to the entry would loop.
+    These portal checks run INSIDE the sign-in transaction after the account row is held `FOR SHARE`
+    (the pre-read that chose the path may be stale), in the lock order of ADR 0261: `users`, then the
+    request, then the link, then the session. A valid role token lifts the revocation mark of D7
+    itself (audit `sso.restore`, `via: login`) in that same transaction, so a revocation racing the
+    sign-in either waits for it and ends the session it inserted, or came first and is read.
+
+19. **The session.** `method = 'sso'`, born without a refresh family, idle ≤ 48 h and absolute ≤ 30
+    days (the standard's rules of the contour; the idle deadline never passes the absolute one). The
+    refresh token and the id_token are stored AES-256-GCM encrypted with **the session id as AAD**
+    (migration 0448: `kc_subject`, `kc_sid`, `kc_refresh_token_enc`, `kc_id_token_enc`,
+    `kc_checked_at`, `kc_attempt_at`, `kc_lease_until`); the access token is verified and forgotten.
+    The row id is chosen before the insert because it is the AAD. Any session the browser held is
+    revoked (fixation) — in the transaction when it is this account's own, after the commit when it is
+    another's, by the same function password sign-in uses — and a pre-1b refresh cookie is cleared.
+    `AuthUser` carries `sessionMethod`; **the forced password change does not apply to a su10
+    session** (A7): the builder reports `mustChangePassword: false` for it, so the portal's redirect
+    never fires, and nothing on the server enforces the change for such a session either.
+
+20. **The recheck** runs in `authenticate` for `method = 'sso'`, after every check that needs no
+    network (`Sec-Fetch-Site`, `Origin`, the row, the expected user, CSRF) and before the principal,
+    so a cross-site request never costs Keycloak a call.
+    - **Idle.** A background request (`X-Background: 1`) after `OIDC_ACTIVITY_WINDOW_SEC` without a
+      real action answers 401 `idle` and revokes nothing; only a request that is not background
+      writes the activity and slides the idle deadline. `GET /auth/me` is the exception: it is the
+      session check itself, so it is never answered `idle` — and it is still not an action.
+    - **Due** when `kc_checked_at` is older than `OIDC_RECHECK_SEC`. The grant is bracketed by two
+      single statements and **holds no database client during the HTTP call**: the LEASE is one
+      `UPDATE … RETURNING` (`kc_lease_until` 10 s ahead, `kc_attempt_at` now) that matches only when no
+      lease is live and the last attempt is over 30 s old; then the refresh grant; then one `UPDATE`
+      of the result. A request that does not win the lease does not wait: while the winner is in
+      flight it is served on the current state, and a failed attempt inside the 30 s pacing falls
+      under the offline deadline.
+    - **Outcomes.** `invalid_grant`, a `sub` that differs, a token that fails verification, and an
+      undecryptable stored token revoke the session and answer 401 `session_expired` (audit
+      `sso.recheck_denied` with the reason); no access role revokes and answers 403 `no_access`;
+      Keycloak unreachable (network, 5xx, the 5 s timeout), discovery not reached, or any other
+      answer the client cannot use serve the session until `kc_checked_at + OIDC_MAX_OFFLINE_SEC` and
+      then answer 503 `sso_unavailable` — never `db_unavailable`, which the portal treats as a blip.
+      Nothing is revoked by an outage.
+    - **The breaker** is process-wide: five consecutive failures (network, timeouts, 5xx — and
+      discovery and key set reads, which are the same failures) stop every call for a minute; an
+      answer of any kind, `invalid_grant` included, clears the run.
+    - **Unset configuration** answers 401 `session_expired` for every su10 session and leaves the rows
+      alone, so turning su10 back on finds them subject to the recheck. **A restart in an outage**
+      (discovery not reached) is the outage path, not an unset configuration: the API starts, serves
+      su10 sessions until the offline deadline and retries discovery in the background (A8).
+
+21. **Logout.** `POST /auth/logout` answers `LogoutResultDto`; for a su10 session it carries
+    `endSessionUrl` (`id_token_hint` from the stored token, `client_id`,
+    `post_logout_redirect_uri`) — also for a row a recheck already ended, because the person on the
+    «Нет доступа» page still has a su10 session to leave — and the address falls back to Keycloak's
+    standard path when discovery has not been reached, so leaving works in an outage. A logout with
+    **no session row at all** and su10 configured returns the address too, without a hint: that is
+    «Выйти» on `/no-access` and `/access-requested`, where the person holds no portal session and a
+    live su10 one. A password session gets none. The new
+    `POST /auth/logout-all` (cookie request with CSRF, self-service) revokes every session of the
+    account in both tables and answers the same address for a su10 session.
+
+22. **`GET /auth/sso` and readiness.** The public settings the login screen reads: `enabled` (the group
+    is configured AND discovery has been reached), the entry path, `entryOrigins` (A13) and the
+    account page (`<issuer>/account`). Readiness gains `sso: "ok" | "unavailable"` — informational
+    only, absent when su10 is not configured, never changing a status code or `noteReadiness` (A8).
+
+23. **Network (A4).** `technic-api` joins `edge`, and in the same change the `internal` network gets a
+    pinned subnet (`INTERNAL_SUBNET`, default `10.77.0.0/24`, recreated once in a window), the API an
+    alias that exists only on `internal` (`technic-api-int`) used by nginx and the worker, and
+    `TRUST_PROXY` becomes that subnet. `/metrics`, `/health/*` and `/internal/*` answer only loopback
+    and the subnet: the check reads the TCP peer, not `req.ip` (a direct caller can write any
+    `X-Forwarded-For`), judges the path the ROUTER reads (percent-escapes decoded: `/%6Detrics` is
+    `/metrics` to find-my-way — the maintenance and client-contract gates read paths the same way)
+    and the matched route as well, and is off when `TRUST_PROXY` is a hop count (development, the
+    stand). Because `up` never re-addresses an existing network, `deploy-auto` refuses the deploy
+    before the dump unless `internal` is absent or already on the pinned subnet, and after `up` it
+    probes `/internal/*` from the worker container through the alias (warning on failure); the
+    rollback case of an old web image is in the runbook.
+    `spa.conf` gets `location ^~ /api/auth/oidc/` with `error_page 502 503 504 @oidc_down`, a named
+    location that returns `302 /login?sso_error=maintenance` with `absolute_redirect off` — verified on
+    a running nginx; a local URI in `error_page` would be an internal redirect with no `Location`.
+
+24. **Logs.** The request serializer drops the query string of `/api/auth/*` (the callback's query is the
+    single-use code and the state), and redaction gains `session_state`, `code_verifier`, the token
+    names, `client_secret` and the `query.code` / `query.state` paths. **Bare `code` and `state` are not
+    redacted:** they would mask `err.code` (`ECONNREFUSED`, SQLSTATEs, our own codes) in every line. The code logs a step and a status, never a parameter. A test reads what the real request path logs and looks for every secret of the flow.
+
+25. **Configuration and the preflight.** The shape of both groups is judged by one pure module
+    (`lib/sso-env.ts`), used by `config.ts` at start and by `check:sso-config`, which `deploy-auto`
+    asks of the candidate image next to the client-floor preflight; the preflight prints variable
+    names, never values. The sign-in group is all-or-nothing like the sync group: a partial one stops
+    the start and names the missing; the redirect URI must be on `PUBLIC_ORIGIN`; the key must be 32
+    bytes of strict base64; the tuning numbers (positive integers) and the scopes (`openid` required —
+    without it Keycloak returns no id_token) are parsed by one schema that `config.ts` and the
+    preflight share.
+
+26. **Audit.** Two actions join the account registry: `sso.login` and `sso.recheck_denied`. «Выйти
+    везде» writes `auth.logout_all` like `auth.login` is written today (outside the strict list).
+
+27. **Safe in the migration window.** `0448` adds seven nullable columns; the old image never names
+    them and an `sso` row cannot exist before the new code runs. No file in `apps/api/teardown/`.
+
+**Known limits.** A person who changes their portal password (D1) while signed in through su10 gets a
+password session in place of the su10 one, as every password change replaces the session; the su10
+session at Keycloak is left alone. The key set and the discovery document live in process memory
+only (A8 allows keeping them in the database; a restart in an outage serves sessions without them and
+re-reads both when Keycloak is back).
 
 ## Alternatives
 
@@ -272,6 +464,14 @@ screen and the network change, decided on top of the tables and the vocabulary a
 - **Store the revocation on `users`.** It would put an su10 fact into the account table and make the
   unlink a column reset plus a delete; the link is the natural owner of «this identity lost access»,
   and it disappears with the link on archive without any extra rule.
+- **`openid-client`.** Decision 14: it hides the failure classes the recheck and the breaker are built
+  on, and leaves token verification to the portal anyway.
+- **Hold a database client across the refresh grant** (a transaction with `FOR UPDATE` on the session
+  row, the obvious way to make «one refresh per session»). Rejected: with ten pool clients and a 5 s
+  wait per request, ten slow sessions starve every other request into `db_unavailable` and the ADR
+  0233 self-restart. The lease is the same guarantee without the client.
+- **Revoke a su10 session on a failed recheck.** An outage would sign everyone out of a portal whose
+  password sign-in works; the offline deadline and the password fallback page are the compromise.
 - **Revoke on every pass without a brake.** What the standard describes, and what a re-created group
   would turn into an outage of every linked employee's password. The brake costs one table and two
   buttons.
@@ -295,6 +495,11 @@ screen and the network change, decided on top of the tables and the vocabulary a
   `sso.request.withdraw`, `sso.request.decide`, `sso.unlink`, `sso.revoke`, `sso.restore`,
   `sso.hold_dismiss`), registered with the account actions: six of them name an account as their
   target, and the question the subtab answers is «what happened to this person».
-- Stage 3 can be written against a finished server side: the callback links by the same
-  `linkAccountTx`, lifts the mark by the same rule, and the su10 session method already exists in
-  `portal_sessions`.
+- Stage 3 was written against that finished server side: the callback links by the same
+  `linkAccountTx`, lifts the mark by the same rule, and uses the su10 session method that
+  `portal_sessions` already allowed.
+- The recheck adds one Keycloak round trip (at most 5 s) to one request per su10 session every five
+  minutes, with no database client held; a Keycloak outage degrades su10 sessions after an hour and
+  never touches password sign-in.
+- `technic-api` is visible to the whole `edge` network; the pinned subnet, the alias and the wall on the
+  service paths are what make that acceptable, and they ship in the same change, never after it.

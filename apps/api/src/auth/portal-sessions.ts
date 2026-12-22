@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { and, eq, gt, inArray, isNull, lt } from 'drizzle-orm';
 import { config } from '../config';
 import { db } from '../db/client';
 import { portalSessions } from '../db/schema';
 import { randomToken, sha256hex } from '../lib/crypto';
+import { encryptSso } from '../services/sso/crypto';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -29,6 +31,14 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** A password session lives as long as today's refresh token: 14 days of idle, no absolute cap. */
 const IDLE_TTL_MS = () => config.auth.refreshTtl * 1000;
+
+/**
+ * A su10 session (ADR 0266, stage 3) lives by the SSO realm's rules: 48 h without activity, 30 days
+ * in all — the standard's «Правила контура». Keycloak's own session ends earlier or at the same
+ * time, and the recheck is what notices.
+ */
+const SSO_IDLE_TTL_MS = 48 * 3600_000;
+const SSO_ABSOLUTE_TTL_MS = 30 * 24 * 3600_000;
 
 /** The slide is written at most this often per session. */
 export const TOUCH_THROTTLE_MS = 60_000;
@@ -94,6 +104,52 @@ export async function createPortalSession(
   return { id: row!.id, token, idleExpiresAt };
 }
 
+export interface CreateSsoSessionInput extends CreatePortalSessionInput {
+  kcSubject: string;
+  kcSid: string | null;
+  refreshToken: string;
+  idToken: string | null;
+}
+
+/**
+ * Creates a su10 session (method `sso`). Same contract as {@link createPortalSession}: inside the
+ * transaction that holds `locked`.
+ *
+ * The id is chosen here, before the insert, because it is the AAD of the two stored tokens: a token
+ * encrypted for this row cannot be opened as another row's. `kc_checked_at` starts now — the person
+ * has just been through Keycloak — which is also what delays the first recheck by `OIDC_RECHECK_SEC`.
+ * Deadlines: 48 h idle, 30 days absolute (the idle one never past the absolute one).
+ */
+export async function createSsoPortalSession(
+  tx: Tx,
+  locked: LockedUser,
+  input: CreateSsoSessionInput,
+): Promise<IssuedPortalSession> {
+  const id = randomUUID();
+  const token = randomToken(32);
+  const now = Date.now();
+  const absoluteExpiresAt = new Date(now + SSO_ABSOLUTE_TTL_MS);
+  const idleExpiresAt = new Date(Math.min(now + SSO_IDLE_TTL_MS, absoluteExpiresAt.getTime()));
+  await tx.insert(portalSessions).values({
+    id,
+    userId: locked.id,
+    tokenHash: sha256hex(token),
+    method: 'sso',
+    idleExpiresAt,
+    absoluteExpiresAt,
+    refreshFamilyId: null,
+    reportedAuthVersion: locked.authVersion,
+    ip: input.ip,
+    userAgent: input.userAgent,
+    kcSubject: input.kcSubject,
+    kcSid: input.kcSid,
+    kcRefreshTokenEnc: encryptSso(input.refreshToken, id),
+    kcIdTokenEnc: input.idToken ? encryptSso(input.idToken, id) : null,
+    kcCheckedAt: new Date(now),
+  });
+  return { id, token, idleExpiresAt };
+}
+
 export type PortalSessionRow = typeof portalSessions.$inferSelect;
 
 /** `executor` is the caller's transaction when the lookup must be part of it. */
@@ -109,19 +165,18 @@ export async function findPortalSessionByToken(
 }
 
 /** Why a session row cannot serve a request; `null` when it can. */
-export type PortalSessionRefusal = 'revoked' | 'idle' | 'absolute' | 'method';
+export type PortalSessionRefusal = 'revoked' | 'idle' | 'absolute';
 
 /**
- * A `sso` row cannot exist before stage 3, and the code that must handle it (its recheck, its idle
- * answer) does not exist yet: serving it as a password session would skip all of that, so it is
- * refused.
+ * Whether the row is alive by its own deadlines. A su10 session passes here too: what only the
+ * identity provider can say about it — is the person still allowed in — is the recheck's business
+ * (`services/sso/recheck.ts`), which `authenticate` runs after this.
  */
 export function portalSessionRefusal(
   row: PortalSessionRow,
   now: Date,
 ): PortalSessionRefusal | null {
   if (row.revokedAt) return 'revoked';
-  if (row.method !== 'password') return 'method';
   if (row.idleExpiresAt.getTime() <= now.getTime()) return 'idle';
   if (row.absoluteExpiresAt && row.absoluteExpiresAt.getTime() <= now.getTime()) return 'absolute';
   return null;
@@ -138,11 +193,16 @@ export function portalSessionRefusal(
  * one of them matches.
  */
 export async function touchPortalSession(
-  session: Pick<PortalSessionRow, 'id' | 'lastActivityAt'>,
+  session: Pick<PortalSessionRow, 'id' | 'lastActivityAt'> &
+    Partial<Pick<PortalSessionRow, 'method' | 'absoluteExpiresAt'>>,
   now: Date,
 ): Promise<Date | null> {
   if (now.getTime() - session.lastActivityAt.getTime() < TOUCH_THROTTLE_MS) return null;
-  const idleExpiresAt = new Date(now.getTime() + IDLE_TTL_MS());
+  const ttl = session.method === 'sso' ? SSO_IDLE_TTL_MS : IDLE_TTL_MS();
+  // A su10 session never slides past its absolute end.
+  const idleExpiresAt = new Date(
+    Math.min(now.getTime() + ttl, session.absoluteExpiresAt?.getTime() ?? Infinity),
+  );
   const [row] = await db
     .update(portalSessions)
     .set({ lastActivityAt: now, idleExpiresAt })

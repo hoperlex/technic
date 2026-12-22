@@ -74,6 +74,13 @@ export function stubPortalSessions(
         reportedAuthVersion: 2_147_483_647,
         ip: null,
         userAgent: null,
+        kcSubject: null,
+        kcSid: null,
+        kcRefreshTokenEnc: null,
+        kcIdTokenEnc: null,
+        kcCheckedAt: null,
+        kcAttemptAt: null,
+        kcLeaseUntil: null,
       };
     },
   };

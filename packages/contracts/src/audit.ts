@@ -90,6 +90,10 @@ export const USER_AUDIT_ACTIONS = [
   'sso.revoke',
   'sso.restore',
   'sso.hold_dismiss',
+  // Stage 3: a sign-in through su10, and a recheck that ended a session (the token lost its role, the
+  // `sub` changed or Keycloak ended the session). Both name the account the session belonged to.
+  'sso.login',
+  'sso.recheck_denied',
 ] as const;
 export type UserAuditAction = (typeof USER_AUDIT_ACTIONS)[number];
 
@@ -127,6 +131,8 @@ export const userAuditActionLabels: Record<UserAuditAction, string> = {
   'sso.revoke': 'Доступ отозван в едином входе',
   'sso.restore': 'Доступ в едином входе восстановлен',
   'sso.hold_dismiss': 'Отзыв доступа в едином входе отклонён администратором',
+  'sso.login': 'Вход через единый вход',
+  'sso.recheck_denied': 'Сессия единого входа закрыта перепроверкой',
 };
 
 // ── Действия по назначаемым полномочиям (ADR 0106, этап 3) ──

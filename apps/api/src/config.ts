@@ -15,6 +15,7 @@ import {
   clientFloorStartupError,
   minClientContractSchema,
 } from './lib/client-floor';
+import { signInGroupComplete, ssoEnvIssues, ssoTuningShape } from './lib/sso-env';
 
 /** Потолок длины причины: она едет в `prod.env` и в тело отказа, а не в отчёт. */
 const MAINTENANCE_REASON_MAX_LENGTH = 200;
@@ -429,12 +430,8 @@ const rawSchema = z.object({
   OIDC_CLIENT_SECRET: z.string().optional(),
   OIDC_REDIRECT_URI: z.string().optional(),
   OIDC_POST_LOGOUT_REDIRECT_URI: z.string().optional(),
-  OIDC_SCOPES: emptyAsDefault(z.string().default('openid email profile')),
-  /** The client role in `resource_access.<client>.roles` that means «has access to the portal». */
-  OIDC_ACCESS_ROLE: emptyAsDefault(z.string().default('access')),
-  OIDC_RECHECK_SEC: emptyAsDefault(z.coerce.number().int().positive().default(300)),
-  OIDC_ACTIVITY_WINDOW_SEC: emptyAsDefault(z.coerce.number().int().positive().default(1800)),
-  OIDC_MAX_OFFLINE_SEC: emptyAsDefault(z.coerce.number().int().positive().default(3600)),
+  // The tuning variables are parsed by the schema the deploy preflight runs too (`lib/sso-env.ts`).
+  ...ssoTuningShape,
   /** 32 bytes, base64: encrypts the state cookies and the tokens stored on an su10 session (stage 3). */
   SSO_ENCRYPTION_KEY: z.string().optional(),
   /** Comma-separated origins whose referrer sends `/login` to su10 at once; default the issuer's origin. */
@@ -500,66 +497,83 @@ function resolvePem(value: string | undefined): string | undefined {
 
 const trimmed = (value: string | undefined): string => value?.trim() ?? '';
 
-/** An absolute URL, https in production: Keycloak's address is where a secret is sent. */
-function assertUrl(name: string, value: string, isProd: boolean): void {
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    throw new Error(`${name} должен быть абсолютным адресом (https://…), получено «${value}».`);
-  }
-  if (isProd && parsed.protocol !== 'https:') {
-    throw new Error(`${name} в production должен начинаться с https://, получено «${value}».`);
-  }
-}
-
 /**
- * The su10 variables (ADR 0266): the group sync of stage 2, and the sign-in group of stage 3 as raw
- * values plus whether all of it is set.
+ * The su10 variables (ADR 0266): the group sync of stage 2, and the sign-in group of stage 3.
  *
- * **The sync group is `OIDC_ISSUER` + `KC_ADMIN_API` + `KC_ADMIN_CLIENT_ID` + `KC_ADMIN_CLIENT_SECRET`
- * + `KC_ACCESS_GROUP`, all or nothing.** `OIDC_ISSUER` belongs to both groups (the sync finds the
- * token endpoint through its discovery), so the «partial» test starts from the `KC_*` names: none of
- * them set means the sync is off whatever else is, which keeps a portal with su10 sign-in and no
- * sync — or the reverse of stage 2 alone — from failing on the other group's variables. Any `KC_*`
- * set demands all five, and the error names what is missing, like the SMTP group above: half a
- * configuration would run a sync that never reads, and nobody would hear about it until the first
- * person granted access did not appear in the tab.
+ * **Two groups, each all-or-nothing, judged by `lib/sso-env.ts`** — the same function the deploy
+ * preflight (`scripts/sso-config-check.ts`) calls, so the preflight cannot pass an environment this
+ * start then refuses. The sync group is `OIDC_ISSUER` + the four `KC_*`; the sign-in group is
+ * `OIDC_ISSUER` + `OIDC_CLIENT_ID` + `OIDC_CLIENT_SECRET` + `OIDC_REDIRECT_URI` +
+ * `OIDC_POST_LOGOUT_REDIRECT_URI` + `SSO_ENCRYPTION_KEY`. `OIDC_ISSUER` belongs to both, so the
+ * «partial» test starts from each group's own names: none of a group's own variables set means that
+ * group is off whatever else is, which keeps a portal with su10 sign-in and no sync — or the reverse
+ * — from failing on the other group's variables. Any own variable set demands the whole group, and
+ * the error names what is missing, like the SMTP group above: half a configuration would run a sync
+ * that never reads (nobody would hear about it until the first person granted access did not
+ * appear in the tab) or a sign-in button that always fails.
  */
 function resolveSso(env: z.infer<typeof rawSchema>, isProd: boolean) {
-  // One trailing slash is stripped: the discovery document of Keycloak names the issuer without it,
-  // and the `iss` of every token is compared with this string, so a configured «…/realms/su10/»
-  // would fail that comparison forever — and the issuer is also the key of every link and request.
+  const issues = ssoEnvIssues(
+    {
+      OIDC_ISSUER: env.OIDC_ISSUER,
+      OIDC_CLIENT_ID: env.OIDC_CLIENT_ID,
+      OIDC_CLIENT_SECRET: env.OIDC_CLIENT_SECRET,
+      OIDC_REDIRECT_URI: env.OIDC_REDIRECT_URI,
+      OIDC_POST_LOGOUT_REDIRECT_URI: env.OIDC_POST_LOGOUT_REDIRECT_URI,
+      SSO_ENCRYPTION_KEY: env.SSO_ENCRYPTION_KEY,
+      KC_ADMIN_API: env.KC_ADMIN_API,
+      KC_ADMIN_CLIENT_ID: env.KC_ADMIN_CLIENT_ID,
+      KC_ADMIN_CLIENT_SECRET: env.KC_ADMIN_CLIENT_SECRET,
+      KC_ACCESS_GROUP: env.KC_ACCESS_GROUP,
+    },
+    { publicOrigin: env.PUBLIC_ORIGIN, isProd },
+    // A placeholder in production is refused by the generic secret check in `loadConfig`.
+  ).filter((issue) => issue.problem !== 'placeholder');
+  const raw = (name: string): string => trimmed(process.env[name]);
+  const lines: string[] = [];
+  for (const group of ['sync', 'sign-in'] as const) {
+    const missing = issues
+      .filter((i) => i.group === group && i.problem === 'missing')
+      .map((i) => i.name);
+    if (missing.length > 0) {
+      lines.push(
+        group === 'sync'
+          ? `Сверка группы доступа su10 включается целиком или не включается вовсе: заполните ${missing.join(', ')}.`
+          : `Вход через su10 включается целиком или не включается вовсе: заполните ${missing.join(', ')}.`,
+      );
+    }
+  }
+  for (const issue of issues) {
+    if (issue.problem === 'not_url') {
+      lines.push(
+        `${issue.name} должен быть абсолютным адресом (https://…), получено «${raw(issue.name)}».`,
+      );
+    } else if (issue.problem === 'not_https') {
+      lines.push(
+        `${issue.name} в production должен начинаться с https://, получено «${raw(issue.name)}».`,
+      );
+    } else if (issue.problem === 'origin') {
+      lines.push(`${issue.name} должен начинаться с PUBLIC_ORIGIN (${env.PUBLIC_ORIGIN}).`);
+    } else if (issue.problem === 'key') {
+      lines.push(`${issue.name} должен быть ровно 32 байтами в base64 (openssl rand -base64 32).`);
+    }
+  }
+  if (lines.length > 0) throw new Error(lines.join('\n'));
+
+  // One trailing slash is stripped: `iss` is compared as a string everywhere (tokens, the discovery
+  // document, the `iss` response parameter, the link key `(issuer, sub)`), and an issuer written
+  // `…/realms/su10/` in `prod.env` would otherwise never equal the `…/realms/su10` Keycloak signs.
   const issuer = trimmed(env.OIDC_ISSUER).replace(/\/$/, '');
   const adminApi = trimmed(env.KC_ADMIN_API);
   const adminClientId = trimmed(env.KC_ADMIN_CLIENT_ID);
   const adminClientSecret = trimmed(env.KC_ADMIN_CLIENT_SECRET);
   const group = trimmed(env.KC_ACCESS_GROUP);
+  const syncEnabled = !!(adminApi || adminClientId || adminClientSecret || group);
 
-  const kcAny = adminApi || adminClientId || adminClientSecret || group;
-  let syncEnabled = false;
-  if (kcAny) {
-    const missing = (
-      [
-        ['OIDC_ISSUER', issuer],
-        ['KC_ADMIN_API', adminApi],
-        ['KC_ADMIN_CLIENT_ID', adminClientId],
-        ['KC_ADMIN_CLIENT_SECRET', adminClientSecret],
-        ['KC_ACCESS_GROUP', group],
-      ] as const
-    )
-      .filter(([, value]) => !value)
-      .map(([key]) => key);
-    if (missing.length > 0) {
-      throw new Error(
-        `Сверка группы доступа su10 включается целиком или не включается вовсе: заполните ${missing.join(', ')}.`,
-      );
-    }
-    assertUrl('OIDC_ISSUER', issuer, isProd);
-    assertUrl('KC_ADMIN_API', adminApi, isProd);
-    syncEnabled = true;
-  }
-
+  const entryOrigins = trimmed(env.SSO_ENTRY_ORIGINS)
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
   const oidc = {
     issuer,
     clientId: trimmed(env.OIDC_CLIENT_ID),
@@ -572,25 +586,21 @@ function resolveSso(env: z.infer<typeof rawSchema>, isProd: boolean) {
     activityWindowSec: env.OIDC_ACTIVITY_WINDOW_SEC,
     maxOfflineSec: env.OIDC_MAX_OFFLINE_SEC,
     encryptionKey: trimmed(env.SSO_ENCRYPTION_KEY),
-    entryOrigins: trimmed(env.SSO_ENTRY_ORIGINS)
-      .split(',')
-      .map((origin) => origin.trim())
-      .filter(Boolean),
+    /** Origins whose referrer sends `/login` to su10 at once (plan A13); default the issuer's own. */
+    entryOrigins: entryOrigins.length > 0 ? entryOrigins : issuer ? [new URL(issuer).origin] : [],
   };
-  // Stage 3 validates the group (the redirect URI against `PUBLIC_ORIGIN`, the key length) and fails
-  // a partial one at start. Here it is only «is everything there», which is what the letter «Доступ
-  // открыт» asks before it promises a button that works.
-  const oidcConfigured = !!(
-    oidc.issuer &&
-    oidc.clientId &&
-    oidc.clientSecret &&
-    oidc.redirectUri &&
-    oidc.postLogoutRedirectUri &&
-    oidc.encryptionKey
-  );
+  // The group validated above is either fully set or not at all.
+  const oidcConfigured = signInGroupComplete({
+    OIDC_ISSUER: issuer,
+    OIDC_CLIENT_ID: oidc.clientId,
+    OIDC_CLIENT_SECRET: oidc.clientSecret,
+    OIDC_REDIRECT_URI: oidc.redirectUri,
+    OIDC_POST_LOGOUT_REDIRECT_URI: oidc.postLogoutRedirectUri,
+    SSO_ENCRYPTION_KEY: oidc.encryptionKey,
+  });
 
   return {
-    /** Raw sign-in variables for stage 3; `configured` — every required one is set. */
+    /** Sign-in variables; `configured` — the whole group is set and validated. */
     oidc: { ...oidc, configured: oidcConfigured },
     /** The group sync of stage 2. `enabled` is false when no `KC_*` is set. */
     sync: {

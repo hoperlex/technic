@@ -2,6 +2,7 @@ import fp from 'fastify-plugin';
 import type { FastifyPluginCallback } from 'fastify';
 import { config } from '../config';
 import { AppError } from './errors';
+import { routedPath } from './request-path';
 
 /**
  * Гейт минимальной версии клиента (ADR 0146, решение 7; план
@@ -112,8 +113,8 @@ const EXEMPT_PATHS: ReadonlySet<string> = new Set([
 
 /** Путь запроса без строки запроса и без хвостового слэша. */
 function pathOf(url: string): string {
-  const cut = url.indexOf('?');
-  const path = cut === -1 ? url : url.slice(0, cut);
+  // The router's own reading of the path (`lib/request-path.ts`): `/api/%76%31/…` is `/api/v1/…` to it.
+  const path = routedPath(url);
   return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
 }
 

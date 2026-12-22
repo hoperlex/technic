@@ -144,6 +144,17 @@ describe('область гейта', () => {
     expect(isGatedPath('/api/v1/auth/logout')).toBe(false);
   });
 
+  it('the router decodes the path, and so does the gate: an escaped spelling is the same path', () => {
+    // find-my-way reads `/api/%76%31/…` as `/api/v1/…`; a gate that matched the raw text would let the
+    // escaped spelling reach the route past the gate (and past the maintenance announcement).
+    expect(isGatedPath('/api/%76%31/service-requests')).toBe(true);
+    expect(isGatedPath('/%61pi/v1/auth/me')).toBe(true);
+    // The exemptions are read the same way, so the escaped spelling of a retired door stays exempt.
+    expect(isGatedPath('/api/v1/auth/log%6Fut')).toBe(false);
+    expect(isGatedPath('/api/v1/auth/refresh%2F')).toBe(true); // `%2F` stays escaped, as in the router
+    expect(isGatedPath('/%68ealth/ready')).toBe(false);
+  });
+
   it('здоровье, метрики и внутренний контур гейту не подлежат вовсе', () => {
     // `/health/*` дёргает healthcheck контейнера обычным `fetch` без заголовков: под гейтом в
     // фазе B исправный `api` числился бы больным. `/internal/*` ходит worker — не браузер.

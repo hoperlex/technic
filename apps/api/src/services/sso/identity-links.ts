@@ -199,7 +199,7 @@ export interface LinkAccountInput {
   /** The administrator; `null` for the automatic link of the sync. */
   actorUserId: string | null;
   /** Where the link came from, for the audit row: `kc_sync` for the sync, the action otherwise. */
-  via: 'kc_sync' | 'link' | 'create_user';
+  via: 'kc_sync' | 'link' | 'create_user' | 'login';
   guard: LinkGuard;
   /** The automatic link and the sync demand an active account; a hand link may take a registrant. */
   requireActive: boolean;
@@ -620,6 +620,7 @@ export async function sweepRevokedLinkSessionsTx(tx: Tx, userId: string): Promis
 export async function restoreLinkTx(
   tx: Tx,
   link: { id: string; userId: string },
+  via: 'kc_sync' | 'login' = 'kc_sync',
 ): Promise<boolean> {
   const [lifted] = await tx
     .update(identityLinks)
@@ -632,7 +633,7 @@ export async function restoreLinkTx(
     action: 'sso.restore',
     entityType: 'user',
     entityId: link.userId,
-    metadata: { via: 'kc_sync' },
+    metadata: { via },
   });
   return true;
 }

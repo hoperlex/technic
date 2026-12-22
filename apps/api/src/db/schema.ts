@@ -1595,6 +1595,21 @@ export const portalSessions = pgTable(
     reportedAuthVersion: integer('reported_auth_version').notNull(),
     ip: text('ip'),
     userAgent: text('user_agent'),
+    // ── su10 sign-in (ADR 0266, stage 3, migration 0448): NULL on a password session ──
+    /** The `sub` the session was opened for; the recheck compares every refreshed token with it. */
+    kcSubject: uuid('kc_subject'),
+    /** Keycloak's own session id, for matching a log line with the SSO administrator's side. */
+    kcSid: text('kc_sid'),
+    /** Refresh token, AES-256-GCM with the session id as AAD (`services/sso/crypto.ts`). */
+    kcRefreshTokenEnc: text('kc_refresh_token_enc'),
+    /** id_token, same encryption; kept only to be the `id_token_hint` of the logout. */
+    kcIdTokenEnc: text('kc_id_token_enc'),
+    /** The last successful recheck, or the sign-in. */
+    kcCheckedAt: timestamp('kc_checked_at', { withTimezone: true }),
+    /** The last recheck attempt of any outcome: paces retries at 30 s. */
+    kcAttemptAt: timestamp('kc_attempt_at', { withTimezone: true }),
+    /** The lease of the one refresh grant in flight; taken by one atomic UPDATE. */
+    kcLeaseUntil: timestamp('kc_lease_until', { withTimezone: true }),
   },
   (t) => ({
     tokenHashIdx: uniqueIndex('portal_sessions_token_hash_unique').on(t.tokenHash),

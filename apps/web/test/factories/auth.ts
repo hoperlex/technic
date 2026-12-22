@@ -34,6 +34,7 @@ export function authUser(overrides: Partial<AuthUser> = {}): AuthUser {
     role,
     isActive: true,
     mustChangePassword: false,
+    sessionMethod: 'password',
     constructionObjectIds: [],
     departmentIds: [],
     departmentObjectIds: [],

@@ -1,6 +1,12 @@
 import fp from 'fastify-plugin';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { AUTH_CHANGED_HEADER, can, type Permission } from '@technic/contracts';
+import {
+  AUTH_CHANGED_HEADER,
+  BACKGROUND_HEADER,
+  can,
+  type Permission,
+  type SessionMethod,
+} from '@technic/contracts';
 import {
   assertCookieOrigin,
   assertCsrfToken,
@@ -17,6 +23,7 @@ import {
   touchPortalSession,
   type PortalSessionRow,
 } from './portal-sessions';
+import { recheckSsoSession } from '../services/sso/recheck';
 import { loadPrincipal, type Principal } from './principal';
 
 /**
@@ -47,6 +54,8 @@ export type AuthzGuard = ((req: FastifyRequest) => Promise<void>) & { authz: str
  */
 export interface RequestPortalSession {
   id: string;
+  /** How the session was opened (ADR 0266): `/auth/me` reports it and the su10 paths branch on it. */
+  method: SessionMethod;
   /** The version the row had been told about when this request read it. */
   reportedAuthVersion: number;
   /** The deadline the browser's cookies must carry: moved forward when this request wrote the slide. */
@@ -104,7 +113,12 @@ async function slidePortalSession(
   row: PortalSessionRow,
   rawToken: string,
   now: Date,
+  background: boolean,
 ): Promise<Date> {
+  // A su10 session slides only on a request somebody is waiting for (plan §4: last activity is
+  // written by requests not marked as background), so an abandoned tab cannot keep it alive. A
+  // password session is extended by any request, as before.
+  if (background && row.method === 'sso') return row.idleExpiresAt;
   const slid = await touchPortalSession(row, now);
   if (!slid) return row.idleExpiresAt;
   setPortalSessionCookies(reply, { id: row.id, token: rawToken, idleExpiresAt: slid });
@@ -123,11 +137,15 @@ async function slidePortalSession(
  *     the wrong account;
  *  4. for an unsafe method, `X-CSRF-Token`. It needs the session id, so it runs right after the
  *     lookup and before anything is written, which is what makes a refusal safe to retry;
- *  5. the principal;
- *  6. the slide of the idle deadline (throttled, and the cookies are set again when it was written);
- *  7. `X-Auth-Changed` when the rights are newer than the tab's last report.
+ *  5. for a su10 session, the recheck against Keycloak (ADR 0266): the idle answer for a stale
+ *     background request, the lease and the refresh grant when the last check is older than
+ *     `OIDC_RECHECK_SEC`. It may revoke the session or refuse the request;
+ *  6. the principal;
+ *  7. the slide of the idle deadline (throttled, and the cookies are set again when it was written);
+ *  8. `X-Auth-Changed` when the rights are newer than the tab's last report.
  *
- * A refused request writes nothing: every refusal is thrown before step 6.
+ * A refused request writes nothing: every refusal is thrown before step 7 — except the recheck's own
+ * writes, which are its verdict (a revocation, the lease, the new check time).
  *
  * **The epoch does not apply.** `AUTH_EPOCH_SINCE` kills access tokens; this path has none (ADR
  * 0157, decision 5).
@@ -161,16 +179,32 @@ async function authenticateSession(req: FastifyRequest, reply: FastifyReply): Pr
 
   if (unsafe) assertCsrfToken(req, row.id);
 
+  // The su10 recheck is the only step that talks to another server, so it comes after every check
+  // that needs no network: a request from another site or without CSRF never costs Keycloak a call.
+  const background = req.headers[BACKGROUND_HEADER.toLowerCase()] === '1';
+  // `GET /auth/me` is the session check itself: the tab asks it to learn whether it is signed in, so
+  // answering it with `idle` would tell a live session that it is not. It is still not an action —
+  // `background` stays as the request marked it, and the idle deadline does not slide for it.
+  const isSessionCheck = req.method === 'GET' && req.routeOptions?.url === '/api/v1/auth/me';
+  if (row.method === 'sso') {
+    await recheckSsoSession(row, { now, background, exemptFromIdle: isSessionCheck });
+  }
+
   const principal = await loadPrincipal(row.userId);
   if (!principal) throw err.unauthorized('Сессия недействительна');
 
-  const idleExpiresAt = await slidePortalSession(reply, row, rawToken, now);
+  const idleExpiresAt = await slidePortalSession(reply, row, rawToken, now, background);
 
   // The tab learns of a rights change without waiting for a 401. The request is never refused for
   // it: with a session read on every request the rights used here are already the fresh ones.
   if (principal.authVersion > row.reportedAuthVersion) reply.header(AUTH_CHANGED_HEADER, '1');
 
-  req.portalSession = { id: row.id, idleExpiresAt, reportedAuthVersion: row.reportedAuthVersion };
+  req.portalSession = {
+    id: row.id,
+    method: row.method as SessionMethod,
+    idleExpiresAt,
+    reportedAuthVersion: row.reportedAuthVersion,
+  };
   req.principal = principal;
 }
 

@@ -11,11 +11,22 @@ x-common-env: &common-env
     - ${ENV_FILE:-/etc/technic-portal/prod.env}
   environment:
     NODE_ENV: production
-    # Число ХОПОВ, а не `true`: внешний infra-nginx перезаписывает X-Forwarded-For адресом клиента,
-    # nginx контейнера веба передаёт его не дописывая себя, — до API доходит ровно один адрес.
-    # С `true` Fastify доверял бы всей цепочке, и клиент подставлял бы себе любой req.ip, обходя
-    # лимиты входа, регистрации и почтовых ручек.
-    TRUST_PROXY: ${TRUST_PROXY:-1}
+    # TRUST_PROXY — ПОДСЕТЬ внутренней сети, а не число хопов (ADR 0266, план A4). С тех пор как
+    # technic-api вошёл в сеть edge (вход через su10 ходит в Keycloak по публичному адресу, а до него
+    # с этого сервера дотянуться можно только через edge), до `technic-api:3000` достаёт любой
+    # контейнер общего хоста. Счёт хопов этого уже не держит: прямой гость сам допишет
+    # X-Forwarded-For и пройдёт мимо лимита входа по адресу. Подсеть же отвечает на оба вопроса: чьим
+    # заголовкам верить (контейнерам портала — nginx веба) и кого пускать на /metrics, /health/* и
+    # /internal/* (их — и loopback; healthcheck ходит по loopback). Fastify не верит XFF от адреса
+    # вне подсети, а `isInternalPeer` не пускает его на служебные пути.
+    #
+    # Одна переменная на обе стороны: подсеть задаёт и ipam сети internal (внизу), и это значение.
+    # Менять её можно только вместе с пересозданием сети (runbook, «Выкат этапов 2 и 3 su10»).
+    TRUST_PROXY: ${INTERNAL_SUBNET:-10.77.0.0/24}
+    # worker ходит в API по алиасу, который есть ТОЛЬКО во внутренней сети: у API две сети, и
+    # простое имя сервиса может разрешиться в адрес edge, а адрес из edge не из подсети.
+    # `environment` перекрывает `env_file`, поэтому устаревшее значение в prod.env не мешает.
+    INTERNAL_API_URL: http://technic-api-int:3000
     # Пол версии клиента (ADR 0146, решение 7) здесь НАМЕРЕННО не объявлен, хотя умолчание у него
     # есть и равно `1`: его держит сам сервер (`MIN_CLIENT_CONTRACT` в `apps/api/src/config.ts`), а
     # значение приходит из `prod.env`. Строка `MIN_CLIENT_CONTRACT: ${MIN_CLIENT_CONTRACT:-1}` в
@@ -68,8 +79,16 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
-    # Только internal: снаружи API через technic-web (/api → technic-api).
-    networks: [internal]
+    # internal — для technic-web и worker, и ТОЛЬКО там живёт алиас `technic-api-int`: на него
+    # указывают spa.conf веба и worker, так их соединения приходят с адреса подсети (см. TRUST_PROXY).
+    # edge — чтобы вход через su10 дотянулся до Keycloak: auth.su10.ru и auto.su10.ru — один хост, и
+    # из контейнера до своего публичного адреса не достать, а у infra-nginx в этой сети есть алиас с
+    # именем хоста входа (hairpin, тот же сертификат). Цена — API виден всей сети edge; её закрывают
+    # подсеть в TRUST_PROXY и стена на служебных путях (`apps/api/src/lib/internal-network.ts`).
+    networks:
+      internal:
+        aliases: [technic-api-int]
+      edge: {}
 
   technic-worker:
     <<: *common-env
@@ -420,5 +439,14 @@ services:
 networks:
   internal:
     driver: bridge
+    # Подсеть закреплена (ADR 0266, план A4): от неё зависят TRUST_PROXY и стена служебных путей API,
+    # а у сети без ipam адреса контейнеров меняются при каждом пересоздании. Существующую сеть
+    # compose сам не перенастроит — её пересоздают один раз, в окне (runbook, «Выкат этапов 2 и 3
+    # su10», шаг «сеть internal»). Подсеть вне диапазонов, из которых docker нарезает свои сети
+    # (172.16/12 и 192.168/16), чтобы не пересечься с чужими; при пересечении `network create`
+    # отказывает, и нужную подсеть задают переменной INTERNAL_SUBNET в окружении compose.
+    ipam:
+      config:
+        - subnet: ${INTERNAL_SUBNET:-10.77.0.0/24}
   edge:
     external: true

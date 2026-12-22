@@ -8,10 +8,12 @@ import { randomToken, sha256hex } from '../lib/crypto';
 import { logger } from '../logger';
 import {
   createPortalSession,
+  createSsoPortalSession,
   findPortalSessionByToken,
   revokePortalSession,
   revokePortalSessionsOfFamilyTx,
   revokePortalSessionsOfUsersTx,
+  type CreateSsoSessionInput,
   type IssuedPortalSession,
   type LockedUser,
   type PortalSessionRow,
@@ -238,6 +240,43 @@ export async function issuePortalSession(
     if (own && !own.revokedAt && own.expiresAt.getTime() >= Date.now()) {
       await consume(tx, own.id, portal.id);
     }
+    const otherAccountSessionId = await revokeReplacedPortalSession(
+      tx,
+      replacesSessionToken,
+      userId,
+      portal,
+    );
+    return { issued: portal, otherAccountSessionId };
+  });
+  revokeOtherAccountSessionAfterCommit(otherAccountSessionId);
+  return issued;
+}
+
+/**
+ * Opens a su10 session after the callback has verified the tokens and linked the account (ADR 0266,
+ * stage 3). The same shape as {@link issuePortalSession}, and for the same reasons: the account row
+ * is taken `FOR SHARE` first (lock order, `users` → session tables), `beforeIssue` runs under that
+ * lock — the callback lifts a revocation mark and re-reads the link there, so a revocation racing
+ * the sign-in either waits for it (and revokes the session this inserts) or came first (and is read)
+ * — and the session the browser held is revoked in the same transaction when it is this account's
+ * own, after the commit when it is another's (`revokeReplacedPortalSession`; session fixation: the
+ * sign-in never inherits a session the browser already had).
+ *
+ * No refresh row is read or consumed: a su10 session is born without a family and a browser holding
+ * a pre-1b refresh cookie gets it cleared by the route.
+ */
+export async function issueSsoSession(
+  userId: string,
+  input: Omit<CreateSsoSessionInput, 'ip' | 'userAgent'>,
+  ctx: { ip?: string; userAgent?: string },
+  replacesSessionToken: string | null | undefined,
+  beforeIssue?: (tx: Tx) => Promise<void>,
+): Promise<IssuedPortalSession> {
+  const { issued, otherAccountSessionId } = await db.transaction(async (tx) => {
+    const locked = await lockUserShared(tx, userId);
+    if (!locked) throw err.unauthorized('Сессия недействительна');
+    if (beforeIssue) await beforeIssue(tx);
+    const portal = await createSsoPortalSession(tx, locked, { ...input, ...ctx });
     const otherAccountSessionId = await revokeReplacedPortalSession(
       tx,
       replacesSessionToken,

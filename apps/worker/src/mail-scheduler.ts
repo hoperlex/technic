@@ -14,7 +14,7 @@
  */
 
 export interface SchedulerDeps {
-  /** База API: внутри сети это `http://technic-api:3000`. */
+  /** База API: внутри сети это `http://technic-api-int:3000`. */
   apiBaseUrl: string;
   internalToken: string;
   log: (meta: Record<string, unknown>, msg: string) => void;

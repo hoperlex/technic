@@ -9,11 +9,14 @@ import {
   isPermission,
   isPersonScopedRole,
   loginSchema,
+  type LogoutResultDto,
   NEUTRAL_MAIL_RESPONSE,
   passwordResetConfirmSchema,
   passwordResetRequestSchema,
   registerSchema,
   resendVerificationSchema,
+  SSO_LOGIN_PATH,
+  type SsoConfigDto,
   TEMPORARY_PASSWORD_EXPIRED_ERROR_CODE,
   TEMPORARY_PASSWORD_EXPIRED_MESSAGE,
   verifyEmailSchema,
@@ -63,6 +66,8 @@ import {
 } from '../services/user-scopes';
 import { enabledFeatures } from '../services/feature-flags';
 import { assertPasswordSignInAllowedTx } from '../services/sso/identity-links';
+import { decryptSso } from '../services/sso/crypto';
+import { discoveryReached, endSessionUrl, ensureDiscovery } from '../services/sso/oidc';
 import { assertEmailFree, asEmailConflict } from '../services/user-email';
 import { assertMailEnabled, queueMail } from '../services/mail';
 import {
@@ -154,6 +159,28 @@ const RESEND_COOLDOWN_MS = 5 * 60_000;
 async function throttledByAccount(userId: string, purpose: 'verify_email' | 'password_reset') {
   const last = await lastIssuedAt(userId, purpose);
   return last !== null && Date.now() - last.getTime() < RESEND_COOLDOWN_MS;
+}
+
+/**
+ * The `endSessionUrl` of a logout, or nothing.
+ *
+ * - A su10 session (live or already ended by a recheck): the stored id_token is the `id_token_hint`;
+ *   one that cannot be opened (a row from another key) still yields the URL, only without the hint,
+ *   so Keycloak asks the person to confirm instead of failing.
+ * - **No session row at all** (no cookie, an unknown one) with su10 configured: the URL without a
+ *   hint. This is «Выйти» on `/no-access` and `/access-requested`, the pages of a person su10 let
+ *   in but the portal did not — they hold no portal session, and their su10 session is alive; the
+ *   button must end it too, or the next visit to the login screen would take them straight back.
+ * - A password session: nothing. Signing out of the portal is all a password user asked for.
+ */
+function ssoLogoutTarget(
+  row: { id: string; method: string; kcIdTokenEnc: string | null } | undefined,
+): { endSessionUrl?: string } {
+  if (!config.sso.oidc.configured) return {};
+  if (!row) return { endSessionUrl: endSessionUrl(null) };
+  if (row.method !== 'sso') return {};
+  const idToken = row.kcIdTokenEnc ? decryptSso(row.kcIdTokenEnc, row.id) : null;
+  return { endSessionUrl: endSessionUrl(idToken) };
 }
 
 export default async function authRoutes(app: FastifyInstance): Promise<void> {
@@ -608,7 +635,7 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
       entityType: 'user',
       entityId: u.id,
     });
-    return { user: makeAuthUser(u, await enabledFeatures(db)) };
+    return { user: makeAuthUser({ ...u, sessionMethod: 'password' }, await enabledFeatures(db)) };
   });
 
   /**
@@ -711,7 +738,7 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
    * The refresh cookie is not read: a refresh token left alive after 1b is consumed by the exchange
    * or expires, and a family the session was not born with is not this logout's to end.
    */
-  r.post('/logout', async (req, reply) => {
+  r.post('/logout', async (req, reply): Promise<LogoutResultDto> => {
     assertCookieOrigin(req);
     const rawSession = readPortalSessionCookie(req);
     // Row-free checks first, as the guard does (decision 5): a request that carries a session cookie
@@ -724,7 +751,56 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
     }
     clearRefreshCookie(reply);
     clearPortalSessionCookies(reply);
-    return { ok: true };
+    // A su10 session is also ended at Keycloak, by the browser's own navigation (the portal holds
+    // no way to do it for the person): the answer carries the address. It is built for a row that
+    // already ended too — a person who pressed «Выйти» on the «Нет доступа» page after a recheck
+    // revoked their session still has a live su10 session to leave.
+    return { ok: true, ...ssoLogoutTarget(row) };
+  });
+
+  /**
+   * «Выйти везде» (plan §6, «Logout»): every session of the account in both tables, and for a su10
+   * session the current tab leaves su10 too. A cookie request like any other unsafe one, so the
+   * guard's CSRF check applies; the cookies are cleared with the revocation.
+   */
+  r.post(
+    '/logout-all',
+    { preHandler: [app.authenticate] },
+    async (req, reply): Promise<LogoutResultDto> => {
+      const principal = requirePrincipal(req);
+      const rawSession = readPortalSessionCookie(req);
+      const row = rawSession ? await findPortalSessionByToken(rawSession) : undefined;
+      await revokeAllForUser(principal.id);
+      clearRefreshCookie(reply);
+      clearPortalSessionCookies(reply);
+      await writeAudit({
+        actorUserId: principal.id,
+        action: 'auth.logout_all',
+        entityType: 'user',
+        entityId: principal.id,
+      });
+      return { ok: true, ...ssoLogoutTarget(row) };
+    },
+  );
+
+  /**
+   * The public face of the su10 sign-in for the login screen: whether to draw the button and send
+   * the marker or referrer visits to su10, where the entry is, which origins count as «arrived from
+   * su10» (plan A13), and where the person changes their su10 password. Carries no secret and no
+   * address the page cannot already see.
+   *
+   * `enabled` needs discovery reached, not only the variables: a button that leads to a refusal is
+   * worse than none. Asking triggers the first attempt (and, within its retry pacing, later ones).
+   */
+  r.get('/sso', { config: captchaRateLimit }, async (): Promise<SsoConfigDto> => {
+    const configured = config.sso.oidc.configured;
+    if (configured) await ensureDiscovery();
+    return {
+      enabled: configured && discoveryReached(),
+      loginPath: SSO_LOGIN_PATH,
+      entryOrigins: configured ? config.sso.oidc.entryOrigins : [],
+      accountUrl: configured ? `${config.sso.oidc.issuer}/account` : null,
+    };
   });
 
   /**
@@ -750,7 +826,10 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
         idleExpiresAt: session.idleExpiresAt,
       });
     }
-    return makeAuthUser(principal, await enabledFeatures(db));
+    return makeAuthUser(
+      { ...principal, sessionMethod: session?.method ?? 'password' },
+      await enabledFeatures(db),
+    );
   });
 
   r.post(
@@ -831,7 +910,12 @@ export default async function authRoutes(app: FastifyInstance): Promise<void> {
           entityId: u.id,
         });
       }
-      return { user: makeAuthUser({ ...u, mustChangePassword: false }, await enabledFeatures(db)) };
+      return {
+        user: makeAuthUser(
+          { ...u, mustChangePassword: false, sessionMethod: 'password' },
+          await enabledFeatures(db),
+        ),
+      };
     },
   );
 }

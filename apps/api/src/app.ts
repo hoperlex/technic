@@ -87,6 +87,8 @@ import auditRoutes from './routes/audit';
 import analyticsRoutes from './routes/analytics';
 import releasesRoutes from './routes/releases';
 import manualsRoutes from './routes/manuals';
+import oidcRoutes from './routes/oidc';
+import { internalNetworksOf, internalOnlyHook } from './lib/internal-network';
 
 /**
  * Parses `TRUST_PROXY` for Fastify's `trustProxy` option. Besides `true`/`false`, a list of
@@ -125,21 +127,36 @@ export interface BuildAppOptions {
    * проверка прав, а получить это из готового приложения Fastify больше неоткуда.
    */
   onRoute?: (route: RouteOptions) => void;
+  /** A logger of the test's own: the log-content tests read what the real request path writes. */
+  logger?: typeof logger;
 }
 
 export async function buildApp(options: BuildAppOptions = {}) {
   const app = Fastify({
-    loggerInstance: logger,
-    // In production a hop count (`TRUST_PROXY=1`), never a blanket `true`. The outer nginx
+    loggerInstance: options.logger ?? logger,
+    // In production a hop count or the subnet of the trusted proxies (compose names the pinned
+    // `internal` subnet since the su10 sign-in, ADR 0266), never a blanket `true`. The outer nginx
     // overwrites X-Forwarded-For with the client address, dropping whatever the client sent, and
     // the web nginx passes it on without appending itself — exactly one address reaches the API,
-    // and exactly one hop is trusted. With `true` a client could append any `req.ip` and bypass
-    // every address limit (docs/smart-captcha-plan.md, §6). The count does not identify the
-    // caller: a peer reaching the web listener directly is still trusted (security review 21.12).
+    // and only the proxies' own hops are trusted. With `true` a client could append any `req.ip`
+    // and bypass every address limit (docs/smart-captcha-plan.md, §6). A hop count does not
+    // identify the caller: a peer reaching the web listener directly is still trusted (security
+    // review 21.12); the subnet form narrows that to the internal network.
     trustProxy: parseTrustProxy(process.env.TRUST_PROXY, config.isProd),
     genReqId: (req) => (req.headers['x-request-id'] as string) || randomUUID(),
     bodyLimit: 1_048_576, // 1 МБ — файлы грузятся напрямую в S3, не через API
   }).withTypeProvider<ZodTypeProvider>();
+
+  /*
+   * The outer wall of the service routes (ADR 0266, plan A4), BEFORE everything else: the API sits on
+   * the shared `edge` network since the su10 sign-in, and `/metrics`, `/health/*` and `/internal/*`
+   * must answer only the internal network and loopback. `TRUST_PROXY` names the internal subnet when
+   * it is a CIDR; with a hop count (development, the stand) there is no wall, as before.
+   */
+  const internalNetworks = internalNetworksOf(
+    parseTrustProxy(process.env.TRUST_PROXY, config.isProd),
+  );
+  if (internalNetworks) app.addHook('onRequest', internalOnlyHook(internalNetworks));
 
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
@@ -189,6 +206,10 @@ export async function buildApp(options: BuildAppOptions = {}) {
 
   await app.register(healthRoutes);
   await app.register(authRoutes, { prefix: '/api/v1/auth' });
+  // The su10 sign-in entry (ADR 0266, stage 3). Outside `/api/v1` on purpose: the SSO console builds
+  // the redirect URI from this path, and both gates cover `/api/v1` only. Always registered — with
+  // su10 unset the routes redirect to the login form with a message instead of answering 404.
+  await app.register(oidcRoutes, { prefix: '/api/auth/oidc' });
   await app.register(usersRoutes, { prefix: '/api/v1/users' });
   // Выдача и отзыв полномочия — тот же префикс учёток, свой файл: цель операции — человек (журнал и
   // `authVersion` пишутся ему), а порядок блокировок у неё обратный порядку правки учётки — сначала

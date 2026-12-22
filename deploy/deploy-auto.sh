@@ -868,6 +868,35 @@ health_check() {
 }
 
 # ---------------------------------------------------------------------------
+# The worker reaches the API's internal routes (ADR 0266, plan A4). Since stage 3 the API sits on two
+# networks and refuses `/internal/*`, `/metrics` and `/health/*` to every peer outside the pinned
+# `internal` subnet (`apps/api/src/lib/internal-network.ts`). The worker is one of those peers and
+# reaches the API by the alias that exists on `internal` only (`technic-api-int`). If the alias or
+# the subnet is wrong, the portal looks perfectly healthy — the container healthcheck runs on
+# loopback — while every mailing, auto-close and device-mail pass of the worker gets a 403 or no
+# answer, and nobody is told.
+#
+# The probe is a request WITHOUT the internal token from inside the worker container, to the route
+# the scheduler asks every minute: 401 means it reached the handler (the wall let it through and the
+# token check refused it, as it should); 403 is the wall, anything else — no connection, no such
+# name — is the alias. Retries for the seconds the worker needs to come up. It only warns: the
+# rollout is done and `--previous` is not the cure for a network setting, but the line must be loud.
+# ---------------------------------------------------------------------------
+worker_internal_smoke() {
+  local out
+  for _ in 1 2 3 4 5 6; do
+    out="$("${COMPOSE[@]}" exec -T technic-worker node -e \
+      "fetch(process.env.INTERNAL_API_URL+'/internal/mail/schedules/due').then(r=>{console.log(r.status);process.exit(r.status===401||r.status===200?0:1)}).catch(e=>{console.log('network: '+e.message);process.exit(1)})" \
+      2>&1)" && { log "worker -> /internal/* через technic-api-int: ответ $out (дошёл до обработчика)"; return 0; }
+    sleep 5
+  done
+  warn "worker НЕ достаёт /internal/* через technic-api-int (последний ответ: ${out:-нет}). Рассылки, автозакрытие и приём писем"
+  warn "оргтехники молчат, хотя health зелёный. 403 — адрес worker вне подсети TRUST_PROXY, нет соединения — алиас."
+  warn "Проверить: docker network inspect technic_internal; docker inspect technic-api; runbook, «su10 sign-in: deploy of stages 2 and 3»."
+  return 1
+}
+
+# ---------------------------------------------------------------------------
 # PUBLIC_ORIGIN against the address people actually open (HEALTH_EXTERNAL).
 #
 # On /auth/refresh the API compares the browser's Origin with PUBLIC_ORIGIN byte for byte
@@ -2992,6 +3021,66 @@ else
   fail "$REASON"
 fi
 
+# su10 configuration preflight (ADR 0266, stage 3). The API refuses to start in production on a
+# half-set su10 group, a malformed address, an encryption key that is not 32 bytes or a redirect URI
+# outside PUBLIC_ORIGIN — and left to the API that refusal surfaces at the health check, after the
+# dump and the migrations, with the old containers replaced. Asked here, before anything has
+# changed, it names the variables. Shape only, no network (that discovery answers from inside the
+# container is the runbook's separate step); the answer never contains a value, so it is safe in
+# this log. Asked of the CANDIDATE image through the `migrate` service, like the floor above, and
+# with the same rule: an answer is a marker line WITH its exit code, anything else refuses.
+log "предпроверка настроек su10 (образ кандидата $COMMIT_SHA)"
+set +e
+SSO_RAW="$("${COMPOSE[@]}" run --rm -T migrate \
+  pnpm --silent --filter @technic/api check:sso-config)"
+sso_rc=$?
+set -e
+SSO_TEXT="$(printf '%s\n' "$SSO_RAW" | { grep -vxE 'sso-config (pass|refused)' || true; } | sed '/^[[:space:]]*$/d')"
+if [ "$sso_rc" -eq 0 ] && printf '%s\n' "$SSO_RAW" | grep -qx 'sso-config pass'; then
+  printf '%s\n' "$SSO_TEXT" | sed 's/^/  /'
+elif [ "$sso_rc" -eq 3 ] && printf '%s\n' "$SSO_RAW" | grep -qx 'sso-config refused'; then
+  printf '%s\n' "$SSO_TEXT" | sed 's/^/  /' >&2
+  REASON="предпроверка настроек su10 отказала: с настройками из $PROD_ENV technic-api этого релиза не стартовал бы — ничего не изменено, список переменных напечатан выше (значения не печатаются)"
+  fail "$REASON"
+else
+  [ -z "$SSO_TEXT" ] || printf '%s\n' "$SSO_TEXT" | tail -n 20 | sed 's/^/  /' >&2
+  REASON="предпроверку настроек su10 выполнить не удалось (код $sso_rc, ответа нет) — ничего не изменено. Повторить вручную: TAG=$COMMIT_SHA ${COMPOSE[*]} run --rm -T migrate pnpm --silent --filter @technic/api check:sso-config"
+  fail "$REASON"
+fi
+
+# Network preflight (ADR 0266, stage 3, plan A4): the pinned subnet of the `internal` network.
+# `TRUST_PROXY` and the wall around `/internal/*`, `/metrics` and `/health/*` are that subnet, and
+# `docker compose up` does NOT re-address a network that exists — it keeps the old one and starts the
+# containers on it. The API then comes up healthy (loopback) on an `internal` network whose addresses
+# are not in the subnet it trusts: the web container's X-Forwarded-For stops being believed (every
+# client becomes the web container for the rate limits) and the worker is refused at `/internal/*`.
+# So the mismatch is refused HERE, before the dump and the migrations, with the window instruction.
+#
+# The real name of the network is found by the compose labels (not assumed), and the wanted subnet is
+# what compose itself resolves from `INTERNAL_SUBNET` (the shell or deploy/.env), read from the
+# rendered config. Absent network: fine, compose creates it with the pinned subnet.
+INTERNAL_NET="$(docker network ls --filter label=com.docker.compose.project=technic \
+  --filter label=com.docker.compose.network=internal --format '{{.Name}}' | head -n 1 || true)"
+INTERNAL_WANT="$("${COMPOSE[@]}" config 2>/dev/null | sed -n 's/^[[:space:]]*-[[:space:]]*subnet:[[:space:]]*//p' | head -n 1 || true)"
+INTERNAL_WANT="${INTERNAL_WANT:-${INTERNAL_SUBNET:-10.77.0.0/24}}"
+if [ -z "$INTERNAL_NET" ]; then
+  log "сеть internal: ещё нет — создастся с подсетью $INTERNAL_WANT"
+else
+  INTERNAL_HAVE="$(docker network inspect "$INTERNAL_NET" --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null || true)"
+  if printf '%s\n' "$INTERNAL_HAVE" | tr ' ' '\n' | grep -qxF "$INTERNAL_WANT"; then
+    log "сеть $INTERNAL_NET: подсеть $INTERNAL_WANT — как закреплено"
+  else
+    warn "сеть $INTERNAL_NET живёт с подсетью «${INTERNAL_HAVE:-<неизвестна>}», а релиз закрепляет $INTERNAL_WANT."
+    warn "docker compose up не переадресует существующую сеть. Один раз, в окне:"
+    warn "  deploy-auto --maintenance=on"
+    warn "  ${COMPOSE[*]} down                      # удаляет контейнеры и сеть internal; edge внешняя, остаётся"
+    warn "  затем повторить этот выкат (сеть создастся заново с подсетью $INTERNAL_WANT)."
+    warn "Если подсеть занята другой сетью хоста — задайте INTERNAL_SUBNET в deploy/.env (runbook, «su10 sign-in: deploy of stages 2 and 3»)."
+    REASON="сеть internal не на закреплённой подсети ($INTERNAL_WANT): выкат остановлен до дампа и миграций, ничего не изменено — инструкция окна напечатана выше"
+    fail "$REASON"
+  fi
+fi
+
 # Captcha preflight — the release gate right after the client floor one: both are cheaper than
 # everything below and touch neither the database nor the containers. It runs from the CANDIDATE
 # image (TAG already equals $COMMIT_SHA), because `:latest` points at the previous release until
@@ -3247,6 +3336,9 @@ write_release_state "$CURRENT_BEFORE" "$COMMIT_SHA"
 
 # health гейтит «благословение» :latest, но НЕ откатывает автоматически.
 if health_check; then
+  # The worker's way to the API's internal routes (stage 3 network, plan A4): health is loopback and
+  # cannot see it. A warning, not a failure — see the function.
+  worker_internal_smoke || true
   # Релиз состоялся: сервисы подняты и здоровы на этом образе, «полусобранным» он больше не
   # считается. Метка снимается ДО завершения перехода — иначе отказ второго чтения журнала увёл бы
   # recover в `docker rmi` образа, на котором прямо сейчас работают сервисы.

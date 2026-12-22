@@ -145,13 +145,60 @@ describe('the su10 variables in the configuration', () => {
     expect(config.sso.sync.enabled).toBe(false);
   });
 
-  it('every sign-in variable together makes sign-in configured; one missing does not', async () => {
-    expect((await loadConfig(SIGN_IN_GROUP)).sso.oidc.configured).toBe(true);
-    expect(
-      (await loadConfig({ ...SIGN_IN_GROUP, SSO_ENCRYPTION_KEY: '' })).sso.oidc.configured,
-    ).toBe(false);
+  it('every sign-in variable together makes sign-in configured', async () => {
+    const config = await loadConfig(SIGN_IN_GROUP);
+
+    expect(config.sso.oidc.configured).toBe(true);
     // A portal with sign-in and no sync starts: the groups are independent.
-    expect((await loadConfig(SIGN_IN_GROUP)).sso.sync.enabled).toBe(false);
+    expect(config.sso.sync.enabled).toBe(false);
+  });
+
+  it('a partial sign-in group stops the start and names every missing variable', async () => {
+    await expect(loadConfig({ ...SIGN_IN_GROUP, SSO_ENCRYPTION_KEY: '' })).rejects.toThrow(
+      /Вход через su10 включается целиком или не включается вовсе: заполните SSO_ENCRYPTION_KEY\./,
+    );
+    await expect(loadConfig({ OIDC_CLIENT_ID: 'portal' })).rejects.toThrow(
+      /заполните OIDC_ISSUER, OIDC_CLIENT_SECRET, OIDC_REDIRECT_URI, OIDC_POST_LOGOUT_REDIRECT_URI, SSO_ENCRYPTION_KEY/,
+    );
+  });
+
+  it('refuses scopes without openid and tuning numbers that are not positive integers', async () => {
+    await expect(loadConfig({ ...SIGN_IN_GROUP, OIDC_SCOPES: 'email profile' })).rejects.toThrow(
+      /OIDC_SCOPES/,
+    );
+    await expect(loadConfig({ ...SIGN_IN_GROUP, OIDC_RECHECK_SEC: '0' })).rejects.toThrow(
+      /OIDC_RECHECK_SEC/,
+    );
+    expect((await loadConfig({ ...SIGN_IN_GROUP, OIDC_SCOPES: 'openid' })).sso.oidc.scopes).toBe(
+      'openid',
+    );
+  });
+
+  it('the redirect URI must live on PUBLIC_ORIGIN, and the key must be 32 bytes of base64', async () => {
+    await expect(
+      loadConfig({
+        ...SIGN_IN_GROUP,
+        OIDC_REDIRECT_URI: 'https://elsewhere.test/api/auth/oidc/callback',
+      }),
+    ).rejects.toThrow(
+      /OIDC_REDIRECT_URI должен начинаться с PUBLIC_ORIGIN \(https:\/\/portal.test\)/,
+    );
+    await expect(
+      loadConfig({ ...SIGN_IN_GROUP, SSO_ENCRYPTION_KEY: Buffer.alloc(16, 1).toString('base64') }),
+    ).rejects.toThrow(/SSO_ENCRYPTION_KEY должен быть ровно 32 байтами в base64/);
+    await expect(
+      loadConfig({ ...SIGN_IN_GROUP, SSO_ENCRYPTION_KEY: 'not base64 at all!' }),
+    ).rejects.toThrow(/SSO_ENCRYPTION_KEY должен быть ровно 32 байтами/);
+  });
+
+  it('a trailing slash of the issuer is stripped, and the entry origins default to its origin', async () => {
+    const config = await loadConfig({
+      ...SIGN_IN_GROUP,
+      OIDC_ISSUER: `${SIGN_IN_GROUP.OIDC_ISSUER}/`,
+    });
+
+    expect(config.sso.oidc.issuer).toBe(SIGN_IN_GROUP.OIDC_ISSUER);
+    expect(config.sso.oidc.entryOrigins).toEqual(['https://sso.example.invalid']);
   });
 
   it('blank values count as unset, and an empty number takes its default', async () => {

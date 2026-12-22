@@ -6,6 +6,7 @@ import {
   permissionsFor,
   type Role,
   type RoleAddon,
+  type SessionMethod,
 } from '@technic/contracts';
 
 /**
@@ -26,6 +27,8 @@ export interface AuthUserSource {
   role: Role | null;
   isActive: boolean;
   mustChangePassword: boolean;
+  /** How the session of this response was opened; `/auth/me` reads it from the session row. */
+  sessionMethod: SessionMethod;
   /** Account objects (ADR 0039): the portal narrows the object filter to them and prefills the form. */
   constructionObjectIds: string[];
   /** Account departments (ADR 0040): the second scope axis, used instead of objects, not with them. */
@@ -104,7 +107,10 @@ export function makeAuthUser(u: AuthUserSource, features: FeatureFlagKey[]): Aut
     phone: u.phone,
     role: u.role,
     isActive: u.isActive,
-    mustChangePassword: u.mustChangePassword,
+    // The forced password change belongs to password sessions only (plan A7): a person who signed
+    // in through su10 never chose a portal password and does not need one to work.
+    mustChangePassword: u.sessionMethod === 'sso' ? false : u.mustChangePassword,
+    sessionMethod: u.sessionMethod,
     constructionObjectIds: u.constructionObjectIds,
     departmentIds: u.departmentIds,
     departmentObjectIds: u.departmentObjectIds,

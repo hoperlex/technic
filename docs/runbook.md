@@ -480,6 +480,161 @@ psql "$DATABASE_URL" -c "select created_at, entity_id from audit_log where actio
 hides them — so linked employees sign in by password again. People created from a request need a
 password reset first if their temporary password expired. Nothing to roll back on the su10 side.
 
+### su10 sign-in: deploy of stages 2 and 3 (ADR 0266)
+
+Stages 2 and 3 ship together, with one release entry, **never before stage 1b is serving** (the
+cookie session; ADR 0261). Stage 2 is the group sync above; stage 3 is the sign-in itself: the buttons
+`/api/auth/oidc/login` and `/callback`, the su10 session with its recheck, the logout and the network
+change below. Migrations `0446`–`0448` are additive: the previous release keeps working on them.
+
+**What switches the sign-in on.** Six variables in `prod.env`, all or none: `OIDC_ISSUER`,
+`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`
+(`https://auto.su10.ru/api/auth/oidc/callback`, on `PUBLIC_ORIGIN`), `OIDC_POST_LOGOUT_REDIRECT_URI`
+(`https://auto.su10.ru/login`) and `SSO_ENCRYPTION_KEY` (32 random bytes in base64,
+`openssl rand -base64 32`, generated on the server and never written anywhere else). Optional, with
+defaults: `OIDC_SCOPES` («openid email profile»), `OIDC_ACCESS_ROLE` («access»), `OIDC_RECHECK_SEC`
+(300), `OIDC_ACTIVITY_WINDOW_SEC` (1800), `OIDC_MAX_OFFLINE_SEC` (3600), `SSO_ENTRY_ORIGINS` (the
+origin of the issuer). A half-set group, an address that is not absolute (and not https in
+production), a redirect URI outside `PUBLIC_ORIGIN`, a key that is not 32 bytes: `technic-api` **does
+not start** and names the variables. The group sync of stage 2 is a group of its own (above); either
+works without the other.
+
+**The preflight.** `deploy-auto` asks the candidate image for the same verdict before it changes
+anything, next to the client-floor preflight, and stops the deploy on a refusal:
+
+```bash
+TAG=<sha> docker compose -f deploy/docker-compose.yml -p technic run --rm -T migrate \
+  pnpm --silent --filter @technic/api check:sso-config
+```
+
+It prints variable NAMES and what is wrong with them — never a value — and ends with
+`sso-config pass` (exit 0) or `sso-config refused` (exit 3). It judges the shape only; it does not
+call Keycloak.
+
+**The window step: the `internal` network gets a pinned subnet.** From this release `technic-api` is
+on two networks, and `TRUST_PROXY` is the subnet of `internal` (default `10.77.0.0/24`, variable
+`INTERNAL_SUBNET`) — the same value pins the network (`ipam`) and tells the API whom to believe and
+whom to let reach `/metrics`, `/health/*` and `/internal/*`. An existing network is not re-addressed
+by `up`; it is recreated once, with the portal stopped. **`deploy-auto` guards this itself:** before
+the dump and the migrations it finds the network by its compose labels and refuses the deploy — with
+the instruction below printed — unless the network is absent or lives on the subnet the release pins
+(`INTERNAL_SUBNET`, as compose renders it). Without the guard `up` would keep the old network and the
+API would start healthy on addresses it does not trust.
+
+```bash
+# 0. The default subnet must not overlap a network of the host. A line printed here that contains
+#    10.77.0. means «choose another»: put INTERNAL_SUBNET=<cidr> into deploy/.env (not committed,
+#    read by every compose call from that directory) before step 1.
+docker network ls -q | xargs docker network inspect \
+  --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}' | grep -F '10.77.0.'
+# 1. In the announced window (deploy-auto --maintenance=on), take the portal down. `down` removes the
+#    containers and technic_internal; `edge` is external and stays.
+docker compose -f deploy/docker-compose.yml -p technic down
+docker network ls | grep technic_internal   # prints nothing
+# 2. Deploy as usual: deploy-auto brings the stack up and creates the network with the pinned subnet.
+docker network inspect technic_internal --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'  # 10.77.0.0/24
+```
+
+**Discovery from inside the container** (the portal and Keycloak are one host, reached through the
+`edge` network and the front nginx; no `extra_hosts`, no internal issuer):
+
+```bash
+docker exec technic-api node -e "fetch(process.env.OIDC_ISSUER+'/.well-known/openid-configuration').then(r=>{console.log(r.status);process.exit(r.status===200?0:1)}).catch(e=>{console.error(e.message);process.exit(1)})"
+```
+
+Expected `200`. Anything else: the API is not on `edge` (`docker inspect technic-api` lists both
+networks), or the issuer is wrong. An API that cannot reach it still starts — the button stays off.
+
+**Smoke after the deploy** (no secrets; `<N>` is the serving client contract, `deploy-auto
+--client-floor` prints it):
+
+```bash
+# 1. The settings the login screen reads: "enabled":true once discovery has been reached.
+curl -s https://auto.su10.ru/api/v1/auth/sso -H 'X-Client-Contract: <N>'
+# 2. The entry answers 302 to the realm with PKCE S256, and sets one state cookie.
+curl -si 'https://auto.su10.ru/api/auth/oidc/login?returnUrl=/' \
+  | grep -iE '^(HTTP/|location:|set-cookie: __Host-technic_oidc_)' | sed -E 's/(state|nonce|code_challenge)=[^&]*/\1=…/g'
+#    Location starts with https://auth.su10.ru/realms/su10/protocol/openid-connect/auth and carries
+#    code_challenge_method=S256.
+# 3. An access token is still no credential (1b), and a foreign Origin is still refused.
+curl -s https://auto.su10.ru/api/v1/auth/me -H 'X-Client-Contract: <N>' -H 'Authorization: Bearer x' \
+  | grep -c '"code":"bearer_refused"'
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://auto.su10.ru/api/v1/auth/refresh \
+  -H 'Origin: https://evil.example'
+# 4. The service paths are closed to the rest of the shared host: from another container on edge.
+docker run --rm --network edge curlimages/curl -s -o /dev/null -w '%{http_code}\n' http://technic-api:3000/metrics
+docker run --rm --network edge curlimages/curl -s -o /dev/null -w '%{http_code}\n' http://technic-api:3000/health/live
+# 5. The healthcheck of the container itself (loopback) still passes.
+docker inspect --format '{{.State.Health.Status}}' technic-api
+# 5b. deploy-auto already did this after `up`; by hand: the worker reaches /internal/* by the alias.
+#     401 = reached the handler (no token sent); 403 = the wall, the worker is outside the subnet;
+#     anything else = the alias does not resolve.
+docker exec technic-worker node -e "fetch(process.env.INTERNAL_API_URL+'/internal/mail/schedules/due').then(r=>console.log(r.status)).catch(e=>console.log('network: '+e.message))"
+# 6. Readiness carries the informational field: {"status":"ready","sso":"ok"}.
+docker exec technic-api node -e "fetch('http://127.0.0.1:3000/health/ready').then(r=>r.text()).then(console.log)"
+```
+
+Expected: check 1 `enabled:true`; check 2 a 302 and one `__Host-technic_oidc_…` cookie; check 3 `1` and
+`403`; check 4 both `403`; check 5 `healthy`; check 5b `401`; check 6 `"sso":"ok"`. Then the person-level smokes of
+the plan (§7 item 5) in a browser.
+
+**What the log and the readiness say.**
+
+- «Единый вход: discovery недоступен, кнопка выключена до следующей попытки» (warning) — Keycloak could
+  not be reached for discovery; the API keeps serving, password sign-in is untouched, `"sso":"unavailable"`
+  in readiness, the next attempt follows the next request that needs it (at most one per 10 s).
+- «Единый вход: Keycloak не отвечает, перепроверки приостановлены на минуту» (warning) — five failures
+  in a row (network, the 5 s timeout, 5xx; never `invalid_grant` or a missing role) opened the breaker.
+  Sessions are served on their last check until `OIDC_MAX_OFFLINE_SEC`; after it a request answers 503
+  `sso_unavailable` and the portal offers «Войти по паролю портала». Nothing is revoked by an outage.
+- «Единый вход: перепроверка сессии не удалась» (warning) with the session id and the reason — one
+  recheck failed; the retry is paced at 30 s per session.
+- Audit `sso.recheck_denied` (`reason`: `invalid_grant`, `no_access`, `subject_mismatch`,
+  `invalid_token`, `undecryptable`) — a session was ended by the recheck; `sso.login` — a sign-in.
+
+```bash
+# su10 sessions at a glance: live ones, and how stale their last check is
+psql "$DATABASE_URL" -c "select count(*) filter (where revoked_at is null and idle_expires_at > now()) as live, max(now() - kc_checked_at) filter (where revoked_at is null and idle_expires_at > now()) as stalest_check from portal_sessions where method = 'sso';"
+```
+
+**Rotating the secrets.** `OIDC_CLIENT_SECRET`: change it in `prod.env` and in Keycloak together and
+recreate `technic-api`; until they agree the token endpoint answers `invalid_client`, which is neither
+an answer about the session nor an outage — sessions are served until `OIDC_MAX_OFFLINE_SEC` and then 503. `SSO_ENCRYPTION_KEY`: a new key makes every stored token unreadable, so each su10 session ends at
+its next recheck (audit `undecryptable`) and the people sign in through su10 again; password
+sessions are untouched. Nobody loses data.
+
+**Never run an old `technic-web` image against the new API.** The old `spa.conf` proxies
+`http://technic-api:3000`, and since stage 3 that name has two addresses: `technic-web` is on `internal`
+and `edge`, `technic-api` is on both, and Docker's DNS may answer with the `edge` one. The API then sees
+the web container at an address outside the pinned subnet and stops believing its `X-Forwarded-For`:
+every visitor becomes «the web container», so all the per-address limits (the password form's ten a
+minute, registration) are shared by the whole portal — people are refused «too many attempts» without
+having made any — and `/internal/*` reached through it is refused. The cause is a web image older than
+this release, whatever the API's version; typical moments are `deploy-auto --previous`, a web-only
+rollback and a `--cutover` revert.
+
+- **Check:** `docker exec technic-web getent hosts technic-api` — an address inside the pinned subnet
+  (`docker network inspect technic_internal`) is fine; an `edge` one is the case. Symptom in the log:
+  `req.ip` of every request is the same address; `429` on `/auth/login` for people who tried once.
+- **Fix:** run the web image of this release (or newer) together with whatever API image is serving:
+  `TAG=<sha of this release> docker compose -f deploy/docker-compose.yml -p technic up -d --force-recreate technic-web`.
+  The web image does not depend on the API's schema, so it is safe to keep it forward while the API is
+  rolled back. The rollback of su10 (below) keeps the new web on purpose.
+- **Only if the old web image must run** (an emergency, hours): widen `TRUST_PROXY` for the API to the
+  `edge` subnet too — `docker network inspect edge` for its subnet, then in the compose environment
+  `TRUST_PROXY=<internal subnet>,<edge subnet>` and recreate `technic-api`. That restores the client
+  address and re-opens exactly the hole the pinned subnet closes (any container on `edge` can set
+  `X-Forwarded-For`), so it is undone the moment the new web is back.
+
+**Rollback of su10.** Unset the `OIDC_*` group (and `SSO_ENCRYPTION_KEY`, and the `KC_*` group) and
+recreate `technic-api`: `docker compose -f deploy/docker-compose.yml -p technic up -d --force-recreate
+technic-api`. su10 sessions then answer 401 `session_expired` (their rows are left alone), the login
+entry answers `/login?sso_error=unavailable`, and password sign-in is exactly what it was. The
+network change stays: it is harmless without the sign-in and rolling it back would repeat the window
+step above. Nothing to roll back on the su10 side. A code-only `--previous` is NOT the rollback: the
+migrations are not undone by it, and the old image refuses a newer schema (see «Limit of code-only
+`--previous`»).
+
 ### A migration fails with `canceling statement due to lock timeout`
 
 A migration that takes a strong lock on a live table (ACCESS EXCLUSIVE or SHARE ROW EXCLUSIVE; in

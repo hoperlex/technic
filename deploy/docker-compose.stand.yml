@@ -84,8 +84,8 @@ services:
     restart: unless-stopped
     networks: [edge]
 
-  # Имя сервиса — не косметика: spa.conf внутри образа веба проксирует /api/ на `technic-api:3000`
-  # жёстко, и стенд обязан дать этот DNS-алиас. Отличается только container_name — чтобы стенд не
+  # Алиас — не косметика: spa.conf внутри образа веба проксирует /api/ на `technic-api-int:3000`
+  # жёстко, и стенд обязан дать этот DNS-алиас (ниже, в сетях). Отличается только container_name — чтобы стенд не
   # конфликтовал с боевым compose, если оба когда-нибудь окажутся на одной машине.
   technic-api:
     <<: *stand-env
@@ -110,8 +110,11 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
-    # Только internal: снаружи api доступен исключительно через оба nginx, как в бою.
-    networks: [internal]
+    # Только internal: снаружи api доступен исключительно через оба nginx, как в бою. Алиас
+    # `technic-api-int` — тот, на который указывает spa.conf (в бою он только во внутренней сети).
+    networks:
+      internal:
+        aliases: [technic-api-int]
 
   technic-web:
     image: technic-stand-web:${TAG:-latest}

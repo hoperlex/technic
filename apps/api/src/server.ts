@@ -7,6 +7,7 @@ import { assertMigrationsApplied } from './db/migration-check';
 import { assertStockFrozenEmpty } from './db/stock-frozen';
 import { armReadinessWatch, readinessStreak } from './lib/readiness-watch';
 import { logger } from './logger';
+import { ensureDiscovery } from './services/sso/oidc';
 import { startAccessSyncLoop, stopAccessSyncLoop } from './services/sso/sync-runner';
 
 /**
@@ -103,6 +104,11 @@ async function main(): Promise<void> {
   // when the KC_* group is configured. Not awaited — an open port must not depend on Keycloak — and
   // its timer is unref'd and guarded against a second start, like the canary above.
   startAccessSyncLoop();
+
+  // The su10 discovery (plan A8): one attempt at start, not awaited and never fatal. An unreachable
+  // Keycloak keeps the sign-in button off and su10 sessions on the outage path; password sign-in
+  // must come up whatever Keycloak does. Later attempts follow the first request that needs it.
+  if (config.sso.oidc.configured) void ensureDiscovery();
 
   const shutdown = async (signal: string): Promise<void> => {
     logger.info({ signal }, 'Плавная остановка');

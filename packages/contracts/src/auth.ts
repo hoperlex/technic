@@ -6,6 +6,7 @@ import type { FeatureFlagKey } from './feature-flags';
 import type { RoleAddon } from './role-addons';
 import type { Role } from './enums';
 import type { Permission } from './permissions';
+import type { SessionMethod } from './sso-session';
 import { passwordIdentityIssue, passwordSchema } from './password';
 import { personNameFields, type PersonNameParts } from './person-name';
 import {
@@ -189,6 +190,12 @@ export interface AuthUser extends PersonNameParts {
   role: Role | null;
   isActive: boolean;
   mustChangePassword: boolean;
+  /**
+   * How the current session was opened (ADR 0266). The portal keeps its su10 marker and skips the
+   * forced password change for `sso` (plan A7); the server reports `mustChangePassword: false` for
+   * such a session, so the redirect never fires.
+   */
+  sessionMethod: SessionMethod;
   /**
    * Объекты учётки (ADR 0039): область видимости объектной роли. Портал по ним сужает фильтр
    * объекта и подставляет объект в форму заявки; наименования берутся из справочника, который
