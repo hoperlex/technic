@@ -71,23 +71,19 @@ export interface RequestCustomerInput {
   /** Historical filters keep inactive sites in their choices. */
   includeInactiveObjects?: boolean;
   /**
-   * Откуда берутся объекты: `'scope'` — справочник по **прямой** оси учётки (заказ грузоперевозки,
-   * Р3); `'place'` — по площадочной оси (заказ спецтехники, ADR 0201): у объектной роли свои
-   * объекты, у роли отдела площадки её отделов, у роли без оси весь справочник; `'wide'` —
-   * справочник целиком, потому что оси у смотрящего нет вовсе (оргтехника, Р6); готовая площадка —
-   * объект выбранной единицы (оргтехника, Р11); `null` — единицу ещё не выбрали, площадки нет.
+   * Where the objects come from. One field, not flags beside it: the values answer the same
+   * question and exclude each other.
    *
-   * `'place'` отличается от `'scope'` ровно ролью отдела: там объектов ей не показывают вовсе, а
-   * здесь показывают закреплённые площадки — заказчиком спецтехники стоит объект, и отдел
-   * выбирает из своих. Отдельным значением, а не признаком рядом: оба отвечают на вопрос «откуда
-   * объекты» и исключают друг друга.
-   *
-   * `'wide'` заведён отдельным значением, а не признаком рядом, потому что отвечает на тот же
-   * вопрос «откуда объекты» и исключает прочие ответы. Сужать состав по оси роли он не должен
-   * дважды: сквозная область модуля (`GRANT_MODULE_WIDE_SCOPE`) снимает ось целиком — и у
-   * отдельской роли, которой объекты обычно не показывают вовсе, и у объектной, которой их
-   * показывают по привязкам. Решает это потребитель: знание о том, чья это область и в каком
-   * модуле, есть у него, а здесь его взять неоткуда.
+   * - `'scope'` — the directory narrowed by the account's **direct** axis: a department role gets
+   *   no objects at all (mechanization requester);
+   * - `'place'` — by the place axis (both types of a vehicle order, ADR 0201): an object role gets
+   *   its objects, a department role the sites of its departments, a role without an axis the whole
+   *   directory;
+   * - `'wide'` — the whole directory, because the viewer has no axis at all (office equipment, R6):
+   *   the module-wide scope (`GRANT_MODULE_WIDE_SCOPE`) removes it, for a department role and an
+   *   object role alike. The consumer decides that — it knows whose scope and in which module;
+   * - a ready site — the object of the chosen office equipment unit (R11);
+   * - `null` — no unit chosen yet, so there is no site.
    */
   objects?: 'scope' | 'wide' | 'place' | RequestCustomerSite | null;
   /**

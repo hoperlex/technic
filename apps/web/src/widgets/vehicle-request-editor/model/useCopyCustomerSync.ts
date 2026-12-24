@@ -14,11 +14,10 @@ interface Input {
 /**
  * The customer of a copy is offered one render later than the rest of its values, and that delay
  * is the whole point: the composition of the picker follows the request kind standing in the FORM
- * (place axis for on-site equipment, scope plus departments for freight), and inside the click
+ * (places alone for on-site equipment, places plus departments for freight), and inside the click
  * that opens the copy the form still holds the kind of the previous opening. Asked there, the
- * question "is this customer on offer to me" is answered about the wrong kind — a department with
- * its own places (ADR 0201) copying an equipment order was told it had no objects at all, and the
- * place it is entitled to never reached the required field.
+ * question "is this customer on offer to me" is answered about the wrong kind: departments are on
+ * offer for freight and not for on-site equipment.
  *
  * Here the picker has already switched to the source kind, so one and the same rule answers for
  * the form and for the copy; the directory may also still have been loading at the click, and that

@@ -33,6 +33,7 @@ import { requestTypeChangeHandler } from './requestTypeChange';
 import { useRequestEditorCalendar } from './useRequestEditorCalendar';
 import { useCopyClassificationSync } from './useCopyClassificationSync';
 import { useCopyCustomerSync } from './useCopyCustomerSync';
+import { useSoleCustomerSync } from './useSoleCustomerSync';
 import { useVehicleRequestLocalDraft } from './useVehicleRequestLocalDraft';
 import { useVehicleRequestDraftRecovery } from './useVehicleRequestDraftRecovery';
 import { useSuggestedRequestObjectIds } from './useSuggestedRequestObjectIds';
@@ -107,9 +108,9 @@ export function useVehicleRequestEditorState({ canChangeStatus }: VehicleRequest
   const customer = useRequestCustomerOptions({
     // On-site equipment knows no departments (R4): the "Departments" group is absent, and a
     // department already in the field is removed by the form (K8). Objects follow the place axis
-    // (ADR 0201): a department role is offered its sites — the ones the server accepts the order
-    // on.
-    objects: isSpecial ? 'place' : 'scope',
+    // for both types (ADR 0201): a department role is offered its sites — on freight next to its
+    // departments, because the server accepts either as the customer.
+    objects: 'place',
     departments: isSpecial ? 'none' : 'scope',
     saved: savedCustomer,
   });
@@ -270,11 +271,6 @@ export function useVehicleRequestEditorState({ canChangeStatus }: VehicleRequest
     setRecord(null);
     setCopy(null);
     const nextOperationId = resetWindow();
-    // Site staff create requests only for their site, department staff only from their department:
-    // the customer is filled when the account has a single option, and the field is then locked.
-    // The form sets it, not the field: a disabled `AutoSelect` deliberately does not fill itself
-    // (R3a, K6).
-    if (customer.soleCustomerKey) form.setFieldsValue({ customerKey: customer.soleCustomerKey });
     // A department has one request type — fill it so the field does not ask a choice that does not
     // exist.
     if (requestTypeOptions.length === 1) {
@@ -345,6 +341,8 @@ export function useVehicleRequestEditorState({ canChangeStatus }: VehicleRequest
 
   // The copied customer is filled once the picker follows the source kind (`useCopyCustomerSync`).
   useCopyCustomerSync({ copy, customer, form });
+  // After the copy sync: the copied customer, when on offer, is already in the field.
+  useSoleCustomerSync({ open, soleCustomerKey: customer.soleCustomerKey, form });
 
   return {
     backdated,

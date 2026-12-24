@@ -431,12 +431,14 @@ permission whose cell is `forbidden` is dropped where the account's permissions 
   (`department_construction_objects`), а не по одному полю карточки. Неделю обе роли отдела читают,
   но не ведут: неделя описывает занятость площадки, а решает по ней штаб — и читают они её по тому
   же набору, то есть тем шире, чем больше у отдела площадок (ниже, «Следствие набора площадок»).
-- **У отдела с площадками в «Заказе ТС» две оси сразу** ([ADR 0201](adr/0201-department-special-equipment.md)):
-  свои заявки (заказчик — отдел) **и** заявки своих площадок (заказчик — объект). Отсюда три
-  следствия: «работу на площадке» он заказывает сам, выбирая объект из закреплённых; заявки своих
-  площадок видит и правит наравне со штабом, пока они «Новые»; руководитель отдела их визирует, а
-  собственную — самим заведением. Коридор типов при этом остался областью, а не правом: отдел без
-  площадок отвечает как прежде — только грузоперевозки.
+- **A department with sites has two axes in vehicle orders at once**
+  ([ADR 0201](adr/0201-department-special-equipment.md)): its own requests (the customer is the
+  department) **and** the requests of its sites (the customer is the object). Three consequences: it
+  orders on-site work itself, picking one of its sites, and may name a site as the customer of a
+  freight request too; it sees and edits the requests of its sites like the site staff do, while
+  they are "new"; the department head approves them, and their own one by the fact of creating it.
+  The type corridor remains a scope, not a permission: a department without sites answers as before —
+  freight only.
 - **`shtab` и `rukstroy` различаются двумя правами** — `vehicleRequests.approve` и
   `weeklyRequests.approve` ([ADR 0031](adr/0031-rukstroy-waste-requests.md)), то есть визой заявки
   и визой недельного пакета. Раздельными оставлены намеренно: организационно это разные люди.

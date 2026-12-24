@@ -585,7 +585,8 @@ describe.skipIf(!DB_URL)('заказчик заявки: отдел наравн
         ORDER BY vt.sort_order
         LIMIT 1`);
       const row = rows.rows[0];
-      if (!row) throw new Error('В справочнике нет активного типа спецтехники: миграции не применены');
+      if (!row)
+        throw new Error('В справочнике нет активного типа спецтехники: миграции не применены');
       special = { typeId: row.type_id, categoryId: row.category_id };
 
       foreignObjectId = await createObject('OBJ2', 'Заказчик-Г площадка (тест)');
@@ -634,6 +635,24 @@ describe.skipIf(!DB_URL)('заказчик заявки: отдел наравн
       const approved = await setApproval(office.id, office.version, ctx.headAuth);
       expect(approved.statusCode, approved.body).toBe(200);
       expect(approved.json().approvedAt).toBeTruthy();
+    });
+
+    // The portal offers the sites of a department in the freight form too, so the server side of
+    // that choice is pinned here: the own site is accepted, another one is refused.
+    it('takes a freight order of the department on its site and refuses a foreign site', async () => {
+      // A requester orders in advance (ADR 0104), so the day has a margin.
+      const later = { scheduledAt: `${shiftDateKey(ctx.today, 3)}T09:00:00+03:00` };
+      const own = await post(freightPayload({ objectId: ctx.objectId }, later), ctx.headAuth);
+      expect(own.statusCode, own.body).toBe(201);
+      expect(own.json().objectId).toBe(ctx.objectId);
+      expect(own.json().departmentId).toBeNull();
+      expect(own.json().approvedAt).toBeTruthy();
+
+      const foreign = await post(
+        freightPayload({ objectId: foreignObjectId }, later),
+        ctx.headAuth,
+      );
+      expect(foreign.statusCode, foreign.body).toBe(403);
     });
 
     it('в списке отдела видны заказы его площадки, а чужой площадки — нет', async () => {

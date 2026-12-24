@@ -104,11 +104,13 @@
 
 ### 5. Портал спрашивает ту же ось, что сервер
 
-Хук площадочной области переименован из `useWasteObjectScope` в `usePlaceObjectScope`: по ней ходят
-уже три модуля, и имя, называющее один из них, читалось бы как запрет применять её в двух
-остальных. Подбор заказчика получил режим `objects: 'place'` — состав группы «Объекты» по
-площадочной оси; форма спецтехники просит именно его, а грузоперевозка остаётся на прямой оси, где
-у отдела заказчиком стоит он сам.
+The place-scope hook is renamed from `useWasteObjectScope` to `usePlaceObjectScope`: three modules
+already follow it, and a name that mentions one of them read as a ban on using it in the other two.
+The customer picker got the mode `objects: 'place'` — the "Objects" group follows the place axis.
+
+Amended 24.12.2026 (owner's request): the freight form asks for that mode too. A department role is
+offered its sites next to its departments, as decision 2 and the server already allowed; before,
+the freight form stayed on the direct axis, so a department could not name its site there at all.
 
 Правило «правит только Новую» портал теперь спрашивает предикатом обеих осей
 (`isPlaceScopedRole`), как его спрашивает сервер: раньше вкладка сверялась с одной объектной осью и

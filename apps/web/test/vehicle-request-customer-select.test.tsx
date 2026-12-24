@@ -123,7 +123,7 @@ const WORKING_FREIGHT = freightRequest({
   vehicleCategorySpecs: null,
 });
 
-function renderTab(over: RouteMap = {}): HttpMock {
+function renderTab(over: RouteMap = {}, user = authUser()): HttpMock {
   const http = mockHttp({
     'GET /vehicle-requests/summary': () => json(vehicleSummary({ new: 1, confirmed: 1 })),
     'GET /vehicle-requests/feed': () => json(vehicleFeed([DEPARTMENT_FREIGHT, WORKING_FREIGHT])),
@@ -136,7 +136,7 @@ function renderTab(over: RouteMap = {}): HttpMock {
       json({ ...DEPARTMENT_FREIGHT, ...(body as object) }, 201),
     ...over,
   });
-  renderWithUser(<VehicleRequestsTab />, { user: authUser() });
+  renderWithUser(<VehicleRequestsTab />, { user });
   return http;
 }
 
@@ -292,6 +292,73 @@ describe('форма: заказчиком становится подразде
     await waitFor(() => expect(customerValue()).toBeNull());
     const options = await openSelectOptions(CUSTOMER_FIELD);
     expect(options.map((o) => o.textContent)).toEqual(['ОБ-1 — ЖК Северный', 'ОБ-2 — ЖК Южный']);
+  });
+});
+
+/** A department head whose department has the given sites (ADR 0201). */
+function departmentHead(departmentObjectIds: string[]) {
+  return authUser({
+    role: 'department_head',
+    departmentIds: ['dep-1'],
+    departmentObjectIds,
+    constructionObjectIds: [],
+  });
+}
+
+async function openCreate(): Promise<void> {
+  fireEvent.click(await screen.findByText('Создать заявку'));
+  await screen.findByText('Новая заявка на автотехнику');
+}
+
+function customerLocked(): boolean {
+  return formItem(CUSTOMER_FIELD).querySelector('.ant-select-disabled') !== null;
+}
+
+describe('the department role (ADR 0201)', () => {
+  it('freight offers the department sites next to the department', async () => {
+    renderTab({}, departmentHead(['obj-1', 'obj-2']));
+    await openCreateFreight();
+
+    await waitFor(() => expect(customerLocked()).toBe(false));
+    const options = await openSelectOptions(CUSTOMER_FIELD);
+    expect(options.map((o) => o.textContent)).toEqual([
+      'ОБ-1 — ЖК Северный',
+      'ОБ-2 — ЖК Южный',
+      'СНБ — Снабжение',
+    ]);
+  });
+
+  it('a type switch that drops the customer fills the only one left', async () => {
+    renderTab({}, departmentHead(['obj-1']));
+    await openCreateFreight();
+    await selectOption(CUSTOMER_FIELD, 'СНБ — Снабжение');
+
+    await selectOption('Тип заявки', 'Техника для работы на объекте');
+
+    await waitFor(() => expect(customerValue()).toBe('ОБ-1 — ЖК Северный'));
+    expect(customerLocked()).toBe(true);
+  });
+
+  it('a directory that arrives after the form is opened still fills the locked field', async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    renderTab(
+      {
+        'GET /departments': async () => {
+          await held;
+          return json(list([DEPARTMENT]));
+        },
+      },
+      departmentHead([]),
+    );
+    await openCreate();
+    expect(customerValue()).toBeNull();
+
+    release();
+
+    await waitFor(() => expect(customerValue()).toBe('СНБ — Снабжение'));
   });
 });
 
