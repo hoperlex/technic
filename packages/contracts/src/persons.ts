@@ -646,8 +646,22 @@ export const createDriverSchema = z
     jobTitle: jobTitleSchema.optional().default('Водитель'),
     employedSince: dateOnlySchema.nullable().optional(),
     license: driverLicenseInputSchema.optional(),
+    /**
+     * The other credential kind, entered in the same form: a person may hold both, and the form
+     * offers them independently of the job title (ADR 0095, amendment of 24.12.2026). A separate
+     * field rather than an array keeps bodies of already open tabs valid.
+     */
+    secondLicense: driverLicenseInputSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine((d) => !d.secondLicense || d.secondLicense.credentialType !== d.license?.credentialType, {
+    message: 'Два документа одного вида за один раз не заводятся',
+    path: ['secondLicense'],
+  })
+  .refine((d) => !d.secondLicense || d.license, {
+    message: 'Второй документ присылают вместе с первым',
+    path: ['secondLicense'],
+  });
 export type CreateDriverInput = z.infer<typeof createDriverSchema>;
 export type CreateDriverBody = z.input<typeof createDriverSchema>;
 

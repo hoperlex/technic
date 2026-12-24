@@ -322,6 +322,20 @@ describe('заведение водителя', () => {
   it('лишнее поле отклоняется, а не молча теряется', () => {
     expect(createDriverSchema.safeParse({ ...VALID_DRIVER, role: 'admin' }).success).toBe(false);
   });
+
+  it('takes a second document only next to a first one of another kind', () => {
+    const tractor = { credentialType: 'tractor_license', number: '1', categories: [] };
+    const other = { ...tractor, number: '2' };
+    const driver = {
+      number: '3',
+      categories: [{ categoryId: '00000000-0000-4000-8000-000000000001' }],
+    };
+    const parse = (extra: object) => createDriverSchema.safeParse({ ...VALID_DRIVER, ...extra });
+
+    expect(parse({ license: driver, secondLicense: tractor }).success).toBe(true);
+    expect(parse({ license: tractor, secondLicense: other }).success).toBe(false);
+    expect(parse({ secondLicense: tractor }).success).toBe(false);
+  });
 });
 
 describe('email водителя', () => {

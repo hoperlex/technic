@@ -829,6 +829,17 @@ export default async function driversRoutes(app: FastifyInstance): Promise<void>
             'license.number',
           );
         }
+        // Same transaction: a card left with one document of the two entered would read as saved.
+        if (body.secondLicense) {
+          await insertLicense(
+            tx,
+            person!.id,
+            credentialTypeIds,
+            body.secondLicense,
+            p.id,
+            'secondLicense.number',
+          );
+        }
         return person!.id;
       });
 

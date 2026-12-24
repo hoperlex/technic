@@ -164,6 +164,22 @@ DTO документа получил `credentialTypeCode`, список `licens
 появятся в самом бланке. Комментарий в коде про «портал не ведёт удостоверение тракториста-машиниста»
 при этом сменился: ведёт, а бланк не печатает.
 
+### 9. The driver card edits the job title; documents are chosen, not derived (24.12.2026)
+
+The owner asked for the card to be brought up to date: the form now has a specialty field (the job
+title) with suggestions taken from titles already on cards (`GET /drivers/job-titles`), and free text
+for a new one. This revokes the backlog item «Правка должности в карточке портала» below. No job
+title dictionary appears — decision 1 stands. An edit sends the title only when it was changed; a
+later directory import may overwrite it.
+
+The create form offers both credential kinds as independent checkboxes, whatever the title says, and
+may save both at once (`createDriverSchema.secondLicense`, one transaction) or neither.
+
+Decisions 3, 4 and 6 are unchanged: which document the waybill prints and which one the document
+set asks for is still decided by the job title. A title unknown to `JOB_TITLE_CREDENTIALS` (say
+«Тракторист», typed by hand) therefore still asks for a driver license even when only a tractor
+certificate is entered.
+
 ## Последствия
 
 - **Фильтр «Полный комплект» меняет смысл для машинистов, и часть карточек сменит сторону фильтра.**

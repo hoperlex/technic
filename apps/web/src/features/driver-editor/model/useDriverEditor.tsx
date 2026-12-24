@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { App, Form } from 'antd';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { formatSnils, type DriverDto } from '@technic/contracts';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CREDENTIAL_TYPE_CODES, formatSnils, type DriverDto } from '@technic/contracts';
 import {
   driverErrorMessage as errorMessage,
+  driverJobTitlesQuery,
   driverKeys,
   driversApi,
   type DriverDocumentActions,
@@ -13,9 +14,28 @@ import { garageKeys } from '@entities/garage';
 import { departmentKeys } from '@entities/department';
 import { userAccountKeys } from '@entities/user-account';
 import { DriverEditorModal } from '../ui/DriverEditorModal';
-import type { DriverFormValues } from './types';
+import type { DriverDocumentFormValues, DriverFormValues } from './types';
 
 const DATE = 'YYYY-MM-DD';
+
+const documentBody = (values: DriverDocumentFormValues) => ({
+  series: values.series ?? '',
+  number: values.number,
+  issuedOn: values.issuedOn?.format(DATE) ?? null,
+  expiresOn: values.expiresOn?.format(DATE) ?? null,
+  categories: (values.categoryIds ?? []).map((categoryId) => ({ categoryId })),
+});
+
+/** The checked documents in the dictionary order; unchecked blocks are not sent at all. */
+function documentsBody(values: DriverFormValues) {
+  const [license, secondLicense] = CREDENTIAL_TYPE_CODES.flatMap((credentialType) => {
+    const filled = values.documents?.[credentialType];
+    return values.documentTypes?.includes(credentialType) && filled
+      ? [{ credentialType, ...documentBody(filled) }]
+      : [];
+  });
+  return { ...(license ? { license } : {}), ...(secondLicense ? { secondLicense } : {}) };
+}
 
 interface Options {
   documentActions: DriverDocumentActions;
@@ -42,14 +62,15 @@ export function useDriverEditor({ documentActions }: Options): DriverEditorContr
   const [open, setOpen] = useState(false);
   const [record, setRecord] = useState<DriverDto | null>(null);
   const [form] = Form.useForm<DriverFormValues>();
-  // The create form asks only for a driver license: the job title is not chosen here, and a new
-  // person is created as a driver (createDriverSchema). A tractor credential is added as a second
-  // step through the «Новое удостоверение» dialog, where the kind is asked explicitly.
   const driverLicenseOptions = useLicenseCategoryOptions('driver_license');
+  const tractorLicenseOptions = useLicenseCategoryOptions('tractor_license');
+  // Suggestions are the titles already present on cards: there is no job title dictionary.
+  const { data: jobTitles } = useQuery({ ...driverJobTitlesQuery(), enabled: open });
 
   const create = () => {
     setRecord(null);
     form.resetFields();
+    form.setFieldsValue({ jobTitle: 'Водитель', documentTypes: ['driver_license'] });
     setOpen(true);
   };
 
@@ -64,6 +85,7 @@ export function useDriverEditor({ documentActions }: Options): DriverEditorContr
       phone: driver.phone,
       email: driver.email,
       personnelNo: driver.personnelNo,
+      jobTitle: driver.jobTitle,
       comment: driver.comment,
     });
     setOpen(true);
@@ -81,23 +103,16 @@ export function useDriverEditor({ documentActions }: Options): DriverEditorContr
         personnelNo: values.personnelNo ?? '',
         comment: values.comment ?? '',
       };
-      if (record) return driversApi.update(record.id, { ...base, version: record.version });
-      return driversApi.create({
-        ...base,
-        ...(values.license
-          ? {
-              license: {
-                series: values.license.series ?? '',
-                number: values.license.number,
-                issuedOn: values.license.issuedOn?.format(DATE) ?? null,
-                expiresOn: values.license.expiresOn?.format(DATE) ?? null,
-                categories: (values.license.categoryIds ?? []).map((categoryId) => ({
-                  categoryId,
-                })),
-              },
-            }
-          : {}),
-      });
+      const jobTitle = values.jobTitle?.trim() ?? '';
+      if (record) {
+        return driversApi.update(record.id, {
+          ...base,
+          // Only a changed title is sent: the update writes it into every open employment.
+          ...(jobTitle === record.jobTitle ? {} : { jobTitle }),
+          version: record.version,
+        });
+      }
+      return driversApi.create({ ...base, jobTitle, ...documentsBody(values) });
     },
     onSuccess: () => {
       message.success('Сохранено');
@@ -132,7 +147,11 @@ export function useDriverEditor({ documentActions }: Options): DriverEditorContr
         record={record}
         form={form}
         documentActions={editorDocumentActions}
-        driverLicenseOptions={driverLicenseOptions}
+        categoryOptions={{
+          driver_license: driverLicenseOptions,
+          tractor_license: tractorLicenseOptions,
+        }}
+        jobTitles={(jobTitles ?? []).map((item) => item.jobTitle)}
         pending={save.isPending}
         onCancel={() => setOpen(false)}
         onSubmit={(values) => save.mutate(values)}

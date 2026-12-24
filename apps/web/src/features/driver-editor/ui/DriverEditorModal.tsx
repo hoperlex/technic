@@ -1,6 +1,17 @@
-import { DatePicker, Form, Input, Select, Typography, type FormInstance } from 'antd';
+import {
+  AutoComplete,
+  Checkbox,
+  DatePicker,
+  Form,
+  Input,
+  Select,
+  Typography,
+  type FormInstance,
+} from 'antd';
 import {
   CREDENTIAL_TYPE_CODES,
+  type CredentialTypeCode,
+  credentialTypeLabels,
   EMAIL_FORMAT_MESSAGE,
   type DriverDto,
   isValidSnils,
@@ -25,7 +36,8 @@ interface Props {
   record: DriverDto | null;
   form: FormInstance<DriverFormValues>;
   documentActions: DriverDocumentActions;
-  driverLicenseOptions: Option[];
+  categoryOptions: Record<CredentialTypeCode, Option[]>;
+  jobTitles: string[];
   pending: boolean;
   onCancel: () => void;
   onSubmit: (values: DriverFormValues) => void;
@@ -45,17 +57,54 @@ const snilsRules = [
   },
 ];
 
+/** Requisites of one document in the create form. */
+function DocumentFields({ type, options }: { type: CredentialTypeCode; options: Option[] }) {
+  const name = (field: string) => ['documents', type, field];
+  // Only a driver license is worthless without categories (driverLicenseInputSchema).
+  const isDriverLicense = type === 'driver_license';
+  return (
+    <>
+      <Typography.Title level={5}>{credentialTypeLabels[type]}</Typography.Title>
+      <Form.Item name={name('series')} label="Серия">
+        <Input placeholder="99 39" />
+      </Form.Item>
+      <Form.Item name={name('number')} label="Номер" rules={[{ required: true }]}>
+        <Input placeholder="482645" />
+      </Form.Item>
+      <Form.Item name={name('issuedOn')} label="Дата выдачи">
+        <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" />
+      </Form.Item>
+      <Form.Item name={name('expiresOn')} label="Действительно до">
+        <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" />
+      </Form.Item>
+      <Form.Item
+        name={name('categoryIds')}
+        label="Категории"
+        rules={[{ required: isDriverLicense }]}
+      >
+        <Select
+          mode="multiple"
+          options={options}
+          placeholder={isDriverLicense ? 'B, C, CE' : 'B, C, D, E'}
+        />
+      </Form.Item>
+    </>
+  );
+}
+
 /** Person editor; document commands remain ports owned by the document-management feature. */
 export function DriverEditorModal({
   open,
   record,
   form,
   documentActions,
-  driverLicenseOptions,
+  categoryOptions,
+  jobTitles,
   pending,
   onCancel,
   onSubmit,
 }: Props) {
+  const documentTypes = Form.useWatch('documentTypes', form) ?? [];
   return (
     <FormModal
       title={record ? 'Карточка водителя' : 'Новый водитель'}
@@ -83,6 +132,18 @@ export function DriverEditorModal({
           extra="Обязательный реквизит путевого листа"
         >
           <Input placeholder="112-233-445 95" />
+        </Form.Item>
+        <Form.Item name="jobTitle" label="Специальность" rules={[{ required: !record }]}>
+          <AutoComplete
+            options={jobTitles.map((value) => ({ value }))}
+            // A title already in the field must not narrow the list to itself.
+            showSearch={{
+              filterOption: (input, option) =>
+                jobTitles.includes(input) ||
+                String(option?.value).toLowerCase().includes(input.toLowerCase()),
+            }}
+            placeholder="Выберите из списка или впишите"
+          />
         </Form.Item>
         <Form.Item name="personnelNo" label="Табельный номер">
           <Input />
@@ -116,28 +177,21 @@ export function DriverEditorModal({
 
         {!record && (
           <>
-            {/* A new person is created as a driver (createDriverSchema), so the credential kind is
-                not asked here: the job title comes from HR, not from this form (ADR 0095). A
-                tractor credential is added as a second step through «Новое удостоверение». */}
-            <Typography.Title level={5}>Водительское удостоверение</Typography.Title>
-            <Typography.Paragraph type="secondary" style={{ marginTop: -8 }}>
-              Без документа водитель не попадёт в выбор при переводе заявки в работу.
-            </Typography.Paragraph>
-            <Form.Item name={['license', 'series']} label="Серия">
-              <Input placeholder="99 39" />
+            <Form.Item
+              name="documentTypes"
+              label="Документы"
+              extra="Без документа водитель не попадёт в выбор при переводе заявки в работу."
+            >
+              <Checkbox.Group
+                options={CREDENTIAL_TYPE_CODES.map((code) => ({
+                  value: code,
+                  label: credentialTypeLabels[code],
+                }))}
+              />
             </Form.Item>
-            <Form.Item name={['license', 'number']} label="Номер">
-              <Input placeholder="482645" />
-            </Form.Item>
-            <Form.Item name={['license', 'issuedOn']} label="Дата выдачи">
-              <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" />
-            </Form.Item>
-            <Form.Item name={['license', 'expiresOn']} label="Действительно до">
-              <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" />
-            </Form.Item>
-            <Form.Item name={['license', 'categoryIds']} label="Категории">
-              <Select mode="multiple" options={driverLicenseOptions} placeholder="B, C, CE" />
-            </Form.Item>
+            {CREDENTIAL_TYPE_CODES.filter((type) => documentTypes.includes(type)).map((type) => (
+              <DocumentFields key={type} type={type} options={categoryOptions[type]} />
+            ))}
           </>
         )}
       </Form>

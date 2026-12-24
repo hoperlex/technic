@@ -31,6 +31,7 @@ describe('department head names carried from driver edits', () => {
   it('refreshes the department after a driver name is saved to the linked account', async () => {
     const http = mockHttp({
       'GET /drivers/license-categories': () => json([]),
+      'GET /drivers/job-titles': () => json([]),
       'PATCH /drivers/:id': () => json(machinist()),
     });
     const { queryClient } = renderWithUser(<DriverActions />);
